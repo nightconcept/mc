@@ -47,6 +47,56 @@ static int (*bc_sys_sigaction)(int, const struct sigaction *, struct sigaction *
 static pid_t (*bc_sys_fork)(void);
 
 // ---------------------------------------------------------------------------
+// Signals that arrive while their thread is inside the checker (waiting for
+// or holding the region lock, or in the C library's allocator) are queued
+// and their handlers run when the thread leaves; a handler then never finds
+// its own thread holding a lock it needs, nor the allocator half-updated.
+// A signal already queued is not queued twice.
+
+#define BC_PENDING 8
+
+struct bc_pending {
+    volatile int sig;
+    int info;
+    siginfo_t si;
+};
+
+struct bc_posix_thread {
+    struct bc_thread base; // first: the record is also a struct bc_thread
+    volatile int busy;
+    volatile int queued;
+    struct bc_pending pending[BC_PENDING];
+};
+
+static pthread_key_t bc_key;
+static volatile int bc_key_made;
+
+static void bc_run_pending(struct bc_posix_thread *p);
+
+static struct bc_posix_thread *bc_self(void)
+{
+    return bc_key_made ? (struct bc_posix_thread *)pthread_getspecific(bc_key) : 0;
+}
+
+// bcheck.c's fast read of the thread's state (the record starts with it).
+#define BC_THREAD_PEEK() (bc_key_made ? (struct bc_thread *)pthread_getspecific(bc_key) : 0)
+
+static struct bc_posix_thread *bc_enter(void)
+{
+    struct bc_posix_thread *p = bc_self();
+
+    if (p)
+        ++p->busy;
+    return p;
+}
+
+static void bc_leave(struct bc_posix_thread *p)
+{
+    if (p && --p->busy == 0 && p->queued)
+        bc_run_pending(p);
+}
+
+// ---------------------------------------------------------------------------
 // Bootstrap pool: allocations made before the real allocator is known. Each
 // piece has a 16-byte header holding its size; nothing is ever reused, so
 // the memory is zero as calloc requires.
@@ -81,29 +131,65 @@ static void *bc_pool_take(size_t n)
 
 static void *bc_real_malloc(size_t n)
 {
-    return bc_sys_malloc ? bc_sys_malloc(n) : bc_pool_take(n);
+    struct bc_posix_thread *me;
+    void *r;
+
+    if (!bc_sys_malloc)
+        return bc_pool_take(n);
+    me = bc_enter();
+    r = bc_sys_malloc(n);
+    bc_leave(me);
+    return r;
 }
 
 static void *bc_real_calloc(size_t count, size_t size)
 {
-    return bc_sys_calloc ? bc_sys_calloc(count, size) : bc_pool_take(count * size);
+    struct bc_posix_thread *me;
+    void *r;
+
+    if (!bc_sys_calloc)
+        return bc_pool_take(count * size);
+    me = bc_enter();
+    r = bc_sys_calloc(count, size);
+    bc_leave(me);
+    return r;
 }
 
 static void *bc_real_realloc(void *p, size_t n)
 {
-    return bc_sys_realloc ? bc_sys_realloc(p, n) : 0;
+    struct bc_posix_thread *me;
+    void *r;
+
+    if (!bc_sys_realloc)
+        return 0;
+    me = bc_enter();
+    r = bc_sys_realloc(p, n);
+    bc_leave(me);
+    return r;
 }
 
 static void bc_real_free(void *p)
 {
-    if (!bc_in_pool(p) && bc_sys_free)
-        bc_sys_free(p);
+    struct bc_posix_thread *me;
+
+    if (bc_in_pool(p) || !bc_sys_free)
+        return;
+    me = bc_enter();
+    bc_sys_free(p);
+    bc_leave(me);
 }
 
 static void *bc_real_memalign(size_t align, size_t n)
 {
-    if (bc_sys_memalign)
-        return bc_sys_memalign(align, n);
+    struct bc_posix_thread *me;
+    void *r;
+
+    if (bc_sys_memalign) {
+        me = bc_enter();
+        r = bc_sys_memalign(align, n);
+        bc_leave(me);
+        return r;
+    }
     if (!bc_sys_malloc && align <= 16)
         return bc_pool_take(n);
     return 0; // macOS has no memalign
@@ -111,34 +197,73 @@ static void *bc_real_memalign(size_t align, size_t n)
 
 // ---------------------------------------------------------------------------
 // Locks. The region lock remembers its holder: a thread that re-enters the
-// checker while holding it (a signal handler, a fork handler, code between
+// checker while holding it (a fork handler, code between
 // __bound_checking_lock/unlock) does not wait for itself; bc_lock_take
-// returns 0 and the caller treats the memory as unknown.
+// returns 0 and the caller treats the memory as unknown. Signal handlers
+// wait (see bc_enter above) from before the lock is taken until after it is
+// released.
 
 static pthread_mutex_t bc_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile int bc_mutex_held;
+static int bc_mutex_locked; // the holder took bc_mutex (not in solo mode)
 static pthread_t bc_mutex_holder;
+// Solo: no second thread has run yet, so the region lock needs no mutex.
+// Cleared for good by pthread_create before the new thread starts, or when
+// a thread created some other way first gets its state.
+static volatile int bc_solo = 1;
+static struct bc_posix_thread *bc_mutex_busy; // the holder's record, for bc_leave
 static pthread_mutex_t bc_say_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static int bc_lock_mine(void)
 {
-    return bc_mutex_held && pthread_equal(bc_mutex_holder, pthread_self());
+    return bc_mutex_held && (bc_solo || pthread_equal(bc_mutex_holder, pthread_self()));
 }
 
 static int bc_lock_take(void)
 {
+    struct bc_posix_thread *me;
+
     if (bc_lock_mine())
         return 0;
-    pthread_mutex_lock(&bc_mutex);
-    bc_mutex_holder = pthread_self();
+    me = bc_enter();
+    if (bc_solo) {
+        bc_mutex_locked = 0;
+    } else {
+        pthread_mutex_lock(&bc_mutex);
+        bc_mutex_holder = pthread_self();
+        bc_mutex_locked = 1;
+    }
+    bc_mutex_busy = me;
     bc_mutex_held = 1;
     return 1;
 }
 
+// Leaves solo mode. If this thread holds the region lock without the mutex
+// (e.g. inside __bound_checking_lock), the mutex is taken now.
+static void bc_end_solo(void)
+{
+    if (!bc_solo)
+        return;
+    if (bc_mutex_held && !bc_mutex_locked) {
+        pthread_mutex_lock(&bc_mutex);
+        bc_mutex_holder = pthread_self();
+        bc_mutex_locked = 1;
+    }
+    bc_solo = 0;
+}
+
 static void bc_lock_drop(void)
 {
+    struct bc_posix_thread *me = bc_mutex_busy;
+
+    int locked = bc_mutex_locked;
+
+    bc_mutex_busy = 0;
     bc_mutex_held = 0;
-    pthread_mutex_unlock(&bc_mutex);
+    bc_mutex_locked = 0;
+    if (locked)
+        pthread_mutex_unlock(&bc_mutex);
+    bc_leave(me);
 }
 
 // Reports from different threads must not interleave.
@@ -155,8 +280,7 @@ static void bc_say_unlock(void)
 // ---------------------------------------------------------------------------
 // Per-thread state, in a pthread key; released when the thread ends.
 
-static pthread_key_t bc_key;
-static volatile int bc_key_made;
+static int bc_main_seen; // the first thread's state was made
 
 static void bc_thread_gone(void *v)
 {
@@ -172,7 +296,8 @@ static void bc_thread_gone(void *v)
 
 static struct bc_thread *bc_thread_peek(void)
 {
-    return bc_key_made ? (struct bc_thread *)pthread_getspecific(bc_key) : 0;
+    struct bc_posix_thread *p = bc_self();
+    return p ? &p->base : 0;
 }
 
 static struct bc_thread *bc_thread_get(void)
@@ -181,7 +306,11 @@ static struct bc_thread *bc_thread_get(void)
 
     if (t || !bc_key_made || bc_phase != BC_READY)
         return t;
-    t = (struct bc_thread *)bc_real_calloc(1, sizeof *t);
+    // A thread that did not come through our pthread_create.
+    if (bc_solo && bc_main_seen)
+        bc_end_solo();
+    bc_main_seen = 1;
+    t = (struct bc_thread *)bc_real_calloc(1, sizeof(struct bc_posix_thread));
     if (!t)
         bc_die("bounds checker: out of memory for thread state");
     pthread_setspecific(bc_key, t);
@@ -297,30 +426,85 @@ static void bc_platform_exit(struct bc_thread *t)
 static bc_plain_handler bc_user_plain[BC_NSIG];
 static bc_info_handler bc_user_info[BC_NSIG];
 
+// Runs the program's handler for sig with checking off for this thread.
+static void bc_call_user(int sig, siginfo_t *info, void *context)
+{
+    struct bc_posix_thread *p = bc_self();
+    bc_plain_handler plain = sig > 0 && sig < BC_NSIG ? bc_user_plain[sig] : 0;
+    bc_info_handler full = sig > 0 && sig < BC_NSIG ? bc_user_info[sig] : 0;
+
+    if (p)
+        ++p->base.depth;
+    if (info && full)
+        full(sig, info, context);
+    else if (plain)
+        plain(sig);
+    if (p)
+        --p->base.depth;
+}
+
+// Queues sig if this thread is inside the checker; 1 when queued.
+static int bc_defer(int sig, siginfo_t *info)
+{
+    struct bc_posix_thread *p = bc_self();
+    int i, n;
+
+    if (!p || !p->busy)
+        return 0;
+    n = p->queued;
+    for (i = 0; i < n && i < BC_PENDING; ++i)
+        if (p->pending[i].sig == sig)
+            return 1;
+    // A handler for another signal may interrupt this one: each takes its own slot.
+    i = __atomic_fetch_add(&p->queued, 1, 5); // 5: sequentially consistent
+    if (i < BC_PENDING) {
+        p->pending[i].info = info != 0;
+        if (info)
+            p->pending[i].si = *info;
+        p->pending[i].sig = sig;
+    }
+    return 1;
+}
+
+// Runs the queued handlers, oldest first, each with its signal blocked as
+// the kernel would have done; errno is kept for the interrupted code.
+static void bc_run_pending(struct bc_posix_thread *p)
+{
+    struct bc_pending got[BC_PENDING];
+    sigset_t all, old, during;
+    int i, n, saved = errno;
+
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    n = p->queued < BC_PENDING ? p->queued : BC_PENDING;
+    for (i = 0; i < n; ++i) {
+        got[i] = p->pending[i];
+        p->pending[i].sig = 0;
+    }
+    p->queued = 0;
+    pthread_sigmask(SIG_SETMASK, &old, 0);
+    for (i = 0; i < n; ++i) {
+        if (!got[i].sig)
+            continue;
+        during = old;
+        sigaddset(&during, got[i].sig);
+        pthread_sigmask(SIG_SETMASK, &during, 0);
+        bc_call_user(got[i].sig, got[i].info ? &got[i].si : 0, 0);
+        pthread_sigmask(SIG_SETMASK, &old, 0);
+    }
+    errno = saved;
+}
+
 static void bc_on_plain(int sig)
 {
-    struct bc_thread *t = bc_thread_get();
-    bc_plain_handler h = sig > 0 && sig < BC_NSIG ? bc_user_plain[sig] : 0;
-
-    if (t)
-        ++t->depth;
-    if (h)
-        h(sig);
-    if (t)
-        --t->depth;
+    if (!bc_defer(sig, 0))
+        bc_call_user(sig, 0, 0);
 }
 
 static void bc_on_info(int sig, siginfo_t *info, void *context)
 {
-    struct bc_thread *t = bc_thread_get();
-    bc_info_handler h = sig > 0 && sig < BC_NSIG ? bc_user_info[sig] : 0;
-
-    if (t)
-        ++t->depth;
-    if (h)
-        h(sig, info, context);
-    if (t)
-        --t->depth;
+    if (!bc_defer(sig, info))
+        bc_call_user(sig, info, context);
 }
 
 static int bc_is_disposition(void *h)
@@ -422,9 +606,15 @@ pid_t fork(void)
     bc_say_lock();
     pid = bc_sys_fork();
     if (pid == 0) {
+        struct bc_posix_thread *me = bc_mutex_busy;
+
         pthread_mutex_init(&bc_mutex, 0);
         pthread_mutex_init(&bc_say_mutex, 0);
+        bc_mutex_busy = 0;
         bc_mutex_held = 0;
+        bc_mutex_locked = 0;
+        if (held)
+            bc_leave(me);
     } else {
         bc_say_unlock();
         if (held)
@@ -478,6 +668,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &old);
     s->mask = old;
+    bc_end_solo();
     rc = bc_sys_pthread_create(thread, attr, bc_thread_main, s);
     pthread_sigmask(SIG_SETMASK, &old, 0);
     if (rc != 0)
