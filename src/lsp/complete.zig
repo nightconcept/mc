@@ -276,7 +276,7 @@ fn callShape(s: csyntax.Symbol) @FieldType(Candidate, "call") {
     return null;
 }
 
-const c_keywords = [_][]const u8{
+pub const c_keywords = [_][]const u8{
     "auto",     "break",  "case",   "char",     "const",    "continue", "default",   "do",
     "double",   "else",   "enum",   "extern",   "float",    "for",      "goto",      "if",
     "inline",   "int",    "long",   "register", "restrict", "return",   "short",     "signed",

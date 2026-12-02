@@ -378,6 +378,37 @@ pub const Index = struct {
         return out.items;
     }
 
+    /// Every project file plus the open buffers outside the project's
+    /// source dirs, each once.
+    pub fn projectViews(self: *Index, arena: std.mem.Allocator, docs: *documents.Store) ![]View {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var views: std.ArrayList(View) = .empty;
+        for (try self.projectFiles()) |path| {
+            try seen.put(arena, try normalize(arena, path), {});
+            if (try self.file(arena, docs, path)) |v| try views.append(arena, v);
+        }
+        for (docs.map.values()) |*doc| {
+            if (doc.path) |p| if (seen.contains(try normalize(arena, p))) continue;
+            try views.append(arena, try self.document(arena, doc));
+        }
+        return views.items;
+    }
+
+    /// Whether `path` belongs to the project itself: under the project
+    /// root, outside hidden directories (`.mccache`, `.git`, ...) and the
+    /// system header directories. Package caches live outside the root.
+    pub fn inProject(self: *const Index, arena: std.mem.Allocator, path: []const u8) !bool {
+        const p = try normalize(arena, path);
+        for (self.cfg.system_include_dirs) |dir| {
+            if (isUnder(p, try normalize(arena, dir))) return false;
+        }
+        const root = try normalize(arena, self.cfg.project_root);
+        if (!isUnder(p, root)) return false;
+        var parts = std.mem.tokenizeAny(u8, p[root.len..], "/\\");
+        while (parts.next()) |part| if (part[0] == '.') return false;
+        return true;
+    }
+
     pub const IncludeEntry = struct {
         name: []const u8,
         directory: bool,
@@ -428,18 +459,7 @@ pub const Index = struct {
     /// workspace/symbol: fuzzy-ish matches of `query` over every project file.
     pub fn search(self: *Index, arena: std.mem.Allocator, docs: *documents.Store, query: []const u8, limit: usize) ![]Match {
         var matches: std.ArrayList(Match) = .empty;
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-        var views: std.ArrayList(View) = .empty;
-        for (try self.projectFiles()) |path| {
-            try seen.put(arena, try normalize(arena, path), {});
-            if (try self.file(arena, docs, path)) |v| try views.append(arena, v);
-        }
-        // Open buffers outside the project's source dirs count too.
-        for (docs.map.values()) |*doc| {
-            if (doc.path) |p| if (seen.contains(try normalize(arena, p))) continue;
-            try views.append(arena, try self.document(arena, doc));
-        }
-        for (views.items) |v| {
+        for (try self.projectViews(arena, docs)) |v| {
             for (v.file.symbols) |s| {
                 const score = fuzzyScore(query, s.name) orelse continue;
                 try matches.append(arena, .{ .view = v, .symbol = s, .score = score });
@@ -473,9 +493,10 @@ fn addFile(a: std.mem.Allocator, path: []const u8, found: *std.ArrayList([]const
     try found.append(a, path);
 }
 
-const Namespace = enum { ordinary, tag, member, any };
+/// Which C name space an identifier lives in.
+pub const Namespace = enum { ordinary, tag, member, any };
 
-fn matchesNamespace(s: csyntax.Symbol, ns: Namespace) bool {
+pub fn matchesNamespace(s: csyntax.Symbol, ns: Namespace) bool {
     return switch (ns) {
         .ordinary => !s.tag and s.kind != .field,
         .tag => s.tag,
@@ -524,6 +545,14 @@ pub fn fuzzyScore(query: []const u8, name: []const u8) ?u8 {
     return if (qi == query.len) 3 else null;
 }
 
+/// `path` is `dir` or inside it (both normalized).
+fn isUnder(path: []const u8, dir: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, dir)) return false;
+    if (path.len == dir.len) return true;
+    const sep = path[dir.len];
+    return sep == '/' or sep == '\\' or (dir.len > 0 and (dir[dir.len - 1] == '/' or dir[dir.len - 1] == '\\'));
+}
+
 /// A path key that compares equal for the same file: `..` resolved, and on
 /// Windows case-folded with `\` separators.
 pub fn normalize(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
@@ -534,7 +563,7 @@ pub fn normalize(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
     return resolved;
 }
 
-fn isKeyword(w: []const u8) bool {
+pub fn isKeyword(w: []const u8) bool {
     const words = [_][]const u8{
         "auto",   "break",    "case",     "char",     "const", "continue", "default", "do",     "double",
         "else",   "enum",     "extern",   "float",    "for",   "goto",     "if",      "inline", "int",
