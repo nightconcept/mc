@@ -15,6 +15,7 @@ pub const style = @import("style.zig");
 pub const config = @import("config.zig");
 pub const verify = @import("verify.zig");
 pub const includes = @import("includes.zig");
+pub const yaml = @import("yaml.zig");
 
 pub const RunArgs = struct {
     args: []const [:0]const u8,

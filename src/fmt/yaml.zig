@@ -1,8 +1,13 @@
-//! The YAML subset `.clang-format` files use: block maps and lists by
-//! indentation, flow maps and lists (`{A: 1, B: [x, y]}`), plain, single- and
-//! double-quoted scalars, `#` comments, and `---` / `...` document markers.
-//! Anchors, tags, multi-line scalars and the rest of YAML are not supported:
-//! anything the parser does not understand is an error, reported with its line.
+//! The YAML subset `.clang-format` and `.clang-tidy` files use: block maps
+//! and lists by indentation, flow maps and lists (`{A: 1, B: [x, y]}`),
+//! plain, single- and double-quoted scalars, `#` comments, and `---` / `...`
+//! document markers, plus the multi-line scalars `.clang-tidy`'s `Checks` is
+//! often written with: block scalars (`|`, `>`, with `-`/`+` chomping), plain
+//! scalars continued on more-indented lines, and quoted scalars that span
+//! lines. Anchors, tags and the rest of YAML are not supported: anything the
+//! parser does not understand is an error, reported with its line.
+//!
+//! Shared by `mc fmt` and `mc lint` (exported as `fmt.yaml`).
 
 const std = @import("std");
 
@@ -32,7 +37,8 @@ const Line = struct {
 
 /// Parse `src` into its documents; each document is a map (an empty document
 /// is an empty map). Strings in the result point into `src` or `arena`.
-pub fn parse(arena: std.mem.Allocator, src: []const u8, diag: *Diagnostic) Error![]const Node {
+pub fn parse(arena: std.mem.Allocator, src_in: []const u8, diag: *Diagnostic) Error![]const Node {
+    const src = try foldScalars(arena, src_in);
     var docs: std.ArrayList(Node) = .empty;
     var lines: std.ArrayList(Line) = .empty;
     var it = std.mem.splitScalar(u8, src, '\n');
@@ -62,6 +68,133 @@ pub fn parse(arena: std.mem.Allocator, src: []const u8, diag: *Diagnostic) Error
     }
     if (lines.items.len > 0) try docs.append(arena, try parseDoc(arena, lines.items, diag));
     return docs.items;
+}
+
+/// Rewrite multi-line scalars onto one line each, as double-quoted scalars,
+/// so the line-based parser below sees one `key: value` per line. The lines
+/// a scalar used become blank lines, so error line numbers stay right.
+fn foldScalars(arena: std.mem.Allocator, src: []const u8) Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, src, '\n');
+    while (it.next()) |raw| try lines.append(arena, std.mem.trimEnd(u8, raw, "\r"));
+    const ls = lines.items;
+    var i: usize = 0;
+    while (i < ls.len) : (i += 1) {
+        const line = ls[i];
+        const body = std.mem.trimStart(u8, line, " ");
+        const indent = line.len - body.len;
+        const item_off: usize = if (std.mem.startsWith(u8, body, "- ")) 2 else 0;
+        const kv = keyOf(body[item_off..]) orelse {
+            try out.appendSlice(arena, line);
+            try out.append(arena, '\n');
+            continue;
+        };
+        const value = std.mem.trimEnd(u8, stripComment(kv.rest), " \t");
+        const head = line[0 .. line.len - kv.rest.len];
+        // Block scalar: `|`, `>`, `|-`, `>+`, ...
+        if (value.len >= 1 and value.len <= 3 and (value[0] == '|' or value[0] == '>')) {
+            const folded = value[0] == '>';
+            var parts: std.ArrayList([]const u8) = .empty;
+            var j = i + 1;
+            var block_indent: ?usize = null;
+            while (j < ls.len) : (j += 1) {
+                const b = std.mem.trimStart(u8, ls[j], " ");
+                if (b.len == 0) {
+                    try parts.append(arena, "");
+                    continue;
+                }
+                const bi = ls[j].len - b.len;
+                if (bi <= indent) break;
+                if (block_indent == null) block_indent = bi;
+                try parts.append(arena, ls[j][@min(bi, block_indent.?)..]);
+            }
+            while (parts.items.len > 0 and parts.items[parts.items.len - 1].len == 0) parts.items.len -= 1;
+            try out.appendSlice(arena, head);
+            try appendQuoted(arena, &out, parts.items, if (folded) ' ' else '\n');
+            try out.append(arena, '\n');
+            for (i + 1..j) |_| try out.append(arena, '\n');
+            i = j - 1;
+            continue;
+        }
+        // Quoted scalar left open at the end of the line.
+        if (value.len > 0 and (value[0] == '\'' or value[0] == '"') and !quoteCloses(value)) {
+            var joined: std.ArrayList(u8) = .empty;
+            try joined.appendSlice(arena, value);
+            var j = i + 1;
+            while (j < ls.len) : (j += 1) {
+                try joined.append(arena, ' ');
+                try joined.appendSlice(arena, std.mem.trim(u8, ls[j], " \t"));
+                if (quoteCloses(joined.items)) break;
+            }
+            if (j == ls.len) {
+                try out.appendSlice(arena, line);
+                try out.append(arena, '\n');
+                continue;
+            }
+            try out.appendSlice(arena, head);
+            try out.appendSlice(arena, joined.items);
+            try out.append(arena, '\n');
+            for (i + 1..j + 1) |_| try out.append(arena, '\n');
+            i = j;
+            continue;
+        }
+        // Plain scalar continued on more-indented lines.
+        if (value.len > 0 and value[0] != '{' and value[0] != '[' and value[0] != '\'' and value[0] != '"') {
+            var parts: std.ArrayList([]const u8) = .empty;
+            try parts.append(arena, value);
+            var j = i + 1;
+            while (j < ls.len) : (j += 1) {
+                const b = std.mem.trimStart(u8, ls[j], " ");
+                if (b.len == 0 or b[0] == '#') break;
+                if (ls[j].len - b.len <= indent + item_off) break;
+                if (keyOf(b) != null or std.mem.startsWith(u8, b, "- ")) break;
+                try parts.append(arena, std.mem.trimEnd(u8, stripComment(b), " \t"));
+            }
+            if (j > i + 1) {
+                try out.appendSlice(arena, head);
+                try appendQuoted(arena, &out, parts.items, ' ');
+                try out.append(arena, '\n');
+                for (i + 1..j) |_| try out.append(arena, '\n');
+                i = j - 1;
+                continue;
+            }
+        }
+        try out.appendSlice(arena, line);
+        try out.append(arena, '\n');
+    }
+    return out.items;
+}
+
+fn quoteCloses(text: []const u8) bool {
+    const q = text[0];
+    var k: usize = 1;
+    while (k < text.len) : (k += 1) {
+        if (q == '"' and text[k] == '\\') {
+            k += 1;
+            continue;
+        }
+        if (text[k] == q) {
+            if (q == '\'' and k + 1 < text.len and text[k + 1] == '\'') {
+                k += 1;
+                continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn appendQuoted(arena: std.mem.Allocator, out: *std.ArrayList(u8), parts: []const []const u8, sep: u8) Error!void {
+    try out.append(arena, '"');
+    for (parts, 0..) |p, n| {
+        if (n > 0) try out.appendSlice(arena, if (sep == '\n') "\\n" else " ");
+        for (p) |c| {
+            if (c == '"' or c == '\\') try out.append(arena, '\\');
+            try out.append(arena, c);
+        }
+    }
+    try out.append(arena, '"');
 }
 
 /// `line` without a trailing `# comment` (a `#` at the start or after
@@ -339,6 +472,39 @@ test "block maps, nested maps, lists and documents" {
     try std.testing.expectEqualStrings("^<.*\\.h>", cats[0].get("Regex").?.scalar);
     try std.testing.expectEqualStrings("2", cats[1].get("Priority").?.scalar);
     try std.testing.expectEqualStrings("1", docs[1].get("AlignTrailingComments").?.get("OverEmptyLines").?.scalar);
+}
+
+test "multi-line scalars as .clang-tidy writes Checks" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diagnostic = .{};
+    const docs = try parse(arena,
+        \\Checks: >
+        \\  -*,
+        \\  bugprone-*,
+        \\
+        \\  readability-braces-around-statements
+        \\WarningsAsErrors: '*,
+        \\   -bugprone-macro-parentheses'
+        \\HeaderFilterRegex: src/.*
+        \\Lit: |-
+        \\  a
+        \\  b
+        \\Plain: -*,
+        \\  cert-*
+        \\CheckOptions:
+        \\  - key: readability-braces-around-statements.ShortStatementLines
+        \\    value: 2
+        \\
+    , &diag);
+    const d = docs[0];
+    try std.testing.expectEqualStrings("-*, bugprone-*,  readability-braces-around-statements", d.get("Checks").?.scalar);
+    try std.testing.expectEqualStrings("*, -bugprone-macro-parentheses", d.get("WarningsAsErrors").?.scalar);
+    try std.testing.expectEqualStrings("src/.*", d.get("HeaderFilterRegex").?.scalar);
+    try std.testing.expectEqualStrings("a\nb", d.get("Lit").?.scalar);
+    try std.testing.expectEqualStrings("-*, cert-*", d.get("Plain").?.scalar);
+    try std.testing.expectEqualStrings("2", d.get("CheckOptions").?.list[0].get("value").?.scalar);
 }
 
 test "flow style and syntax errors" {

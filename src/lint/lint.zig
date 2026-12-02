@@ -300,5 +300,4 @@ test {
     _ = engine;
     _ = nolint;
     _ = source;
-    _ = @import("yaml.zig");
 }

@@ -22,7 +22,7 @@
 
 const std = @import("std");
 const toml = @import("toml");
-const yaml = @import("yaml.zig");
+const yaml = @import("fmt").yaml;
 
 pub const Option = struct { key: []const u8, value: []const u8 };
 

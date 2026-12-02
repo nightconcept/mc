@@ -214,9 +214,8 @@ package sources. Outside a project clang-tidy runs with no flags (`--`).
   (`lintBuffer`) and the clang-tidy escape hatch.
 - `config.zig`: `.clang-tidy` discovery and parsing, the `[lint]` overlay,
   glob lists.
-- `yaml.zig`: a copy of `src/fmt/yaml.zig` with block and multi-line
-  scalars added (a Zig file can belong to only one module; to merge once
-  the formatter settles).
+- YAML: `src/fmt/yaml.zig`, shared with `mc fmt` (imported as
+  `fmt.yaml`).
 - `nolint.zig`: `NOLINT` comment scanning.
 - `source.zig`: the analysed file: tokens (`src/cparse`), bracket matches,
   joined operators, function bodies and their statement tree.

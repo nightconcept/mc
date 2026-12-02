@@ -99,10 +99,10 @@ configuration and wins over `.clang-tidy`.
    engine reports findings in the files it lints, never in included
    headers (clang-tidy's default header filter also shows none).
 
-The YAML parser is a copy of `src/fmt/yaml.zig` with block scalars and
-multi-line quoted/plain scalars added (`.clang-tidy` files use `Checks: >`
-or `|` blocks often). A Zig file can belong to only one module and
-`src/fmt` is the formatter's; merge the two once both settle.
+The YAML parser is `src/fmt/yaml.zig`, shared with the formatter (`lint`
+imports it as `fmt.yaml`); it has block scalars and multi-line
+quoted/plain scalars (`.clang-tidy` files use `Checks: >` or `|` blocks
+often).
 
 ### Output and exit codes
 
