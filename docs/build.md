@@ -87,10 +87,27 @@ header root, not a `node_modules` directory: if the package contains
 GitHub and Forgejo need no special configuration: both are ordinary Git URL
 hosts. Checkouts live in a disposable shared platform cache under
 `mc/packages/` (or `MC_PACKAGE_CACHE_DIR` for an explicit override), never
-in a project-local vendor directory.
+in a project-local vendor directory. Each checkout is a directory named by
+16 hex digits of a hash of its URL and revision (checkouts made by older
+`mc` versions, named by the full 64-digit hash, are still used). The cache
+layout is not part of `mc.lock`.
 
 When Git fails, `mc add`/`mc update`/a build print the Git command and
 Git's own error output under mc's message.
+
+#### Long paths on Windows
+
+Every Git command mc runs on Windows gets `-c core.longpaths=true`, so a
+package whose files sit deep in the cache checks out past the 260-character
+`MAX_PATH`. Checkouts are fetched with `git init` + `git fetch` rather than
+`git clone` (clone hands its index-pack an explicit `GIT_DIR`, which Git for
+Windows rejects past about 220 characters even with `core.longpaths`), and
+the short directory names leave room for a cache path of about 210
+characters. Past that, Git itself cannot enter the directory; mc then
+suggests a shorter `MC_PACKAGE_CACHE_DIR`. Compiling a package file whose
+full path is over 260 characters can still fail: tcc opens files through
+the C runtime, which is limited to `MAX_PATH` unless the process is marked
+long-path aware.
 
 ### Passthrough mode (`mc build <args>`)
 

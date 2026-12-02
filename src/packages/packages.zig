@@ -241,26 +241,39 @@ fn resolveRevision(io: std.Io, allocator: std.mem.Allocator, url: []const u8) ![
 }
 
 fn ensureCheckout(io: std.Io, allocator: std.mem.Allocator, cache_root: []const u8, url: []const u8, revision: []const u8) ![]const u8 {
-    const key = try cacheKey(allocator, url, revision);
-    const final = try std.fs.path.join(allocator, &.{ cache_root, key });
-    const marker = try std.fs.path.join(allocator, &.{ final, ".mc-complete" });
-    if (std.Io.Dir.cwd().readFileAlloc(io, marker, allocator, .limited(128))) |recorded| {
-        if (std.mem.eql(u8, recorded, revision)) return final;
-        return error.LockIntegrityMismatch;
-    } else |_| {}
+    // Checkouts made before the short layout keep working under their
+    // full-hash directory names, so an existing cache is not fetched again.
+    const legacy = try std.fs.path.join(allocator, &.{ cache_root, try cacheDigest(allocator, url, revision) });
+    if (try completedCheckout(io, allocator, legacy, revision)) return legacy;
+    const final = try std.fs.path.join(allocator, &.{ cache_root, try cacheKey(allocator, url, revision) });
+    if (try completedCheckout(io, allocator, final, revision)) return final;
     try std.Io.Dir.createDirPath(.cwd(), io, cache_root);
-    const temp = try std.fmt.allocPrint(allocator, "{s}.tmp-{d}", .{ final, processId() });
+    const temp = try std.fmt.allocPrint(allocator, "{s}.t{d}", .{ final, processId() });
     std.Io.Dir.cwd().deleteTree(io, temp) catch {};
-    try gitStatus(io, allocator, &.{ "clone", "--no-checkout", urlBase(url), temp });
-    try gitStatus(io, allocator, &.{ "-C", temp, "checkout", "--detach", revision });
+    // `init` + `fetch` instead of `clone`: clone hands its index-pack an
+    // explicit GIT_DIR, which Git for Windows rejects past ~220 characters
+    // ("'$GIT_DIR' too big") even with core.longpaths; a discovered one is fine.
+    try gitStatus(io, allocator, &.{ "init", "-q", temp });
+    try gitStatus(io, allocator, &.{ "-C", temp, "fetch", "-q", "--tags", urlBase(url), "+refs/heads/*:refs/remotes/origin/*" });
+    try gitStatus(io, allocator, &.{ "-C", temp, "checkout", "-q", "--detach", revision });
     var dir = try std.Io.Dir.cwd().openDir(io, temp, .{});
     try dir.writeFile(io, .{ .sub_path = ".mc-complete", .data = revision });
     dir.close(io);
     std.Io.Dir.cwd().rename(temp, std.Io.Dir.cwd(), final, io) catch |err| {
+        const marker = try std.fs.path.join(allocator, &.{ final, ".mc-complete" });
         if (!fileExists(io, marker)) return err;
         std.Io.Dir.cwd().deleteTree(io, temp) catch {};
     };
     return final;
+}
+
+/// Whether `dir` is a finished checkout of `revision` (its `.mc-complete`
+/// marker); a marker for another revision means the cache is corrupt.
+fn completedCheckout(io: std.Io, allocator: std.mem.Allocator, dir: []const u8, revision: []const u8) !bool {
+    const marker = try std.fs.path.join(allocator, &.{ dir, ".mc-complete" });
+    const recorded = std.Io.Dir.cwd().readFileAlloc(io, marker, allocator, .limited(128)) catch return false;
+    if (std.mem.eql(u8, recorded, revision)) return true;
+    return error.LockIntegrityMismatch;
 }
 
 fn processId() u32 {
@@ -290,10 +303,13 @@ pub fn lastGitFailure() ?GitFailure {
     return last_git_failure;
 }
 
-/// The argv mc runs for `git <args>`.
+/// The argv mc runs for `git <args>`. On Windows every invocation gets
+/// `-c core.longpaths=true`, so a deep package cache (or a package with
+/// deep paths) does not hit MAX_PATH during checkout.
 fn gitArgv(allocator: std.mem.Allocator, args: []const []const u8) ![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(allocator, "git");
+    if (builtin.os.tag == .windows) try argv.appendSlice(allocator, &.{ "-c", "core.longpaths=true" });
     try argv.appendSlice(allocator, args);
     return argv.items;
 }
@@ -484,7 +500,16 @@ fn valueFor(line: []const u8, key: []const u8) ?[]const u8 {
     if (line.len < start + 1 or line[line.len - 1] != '\"') return null;
     return line[start .. line.len - 1];
 }
+/// The cache directory name for one locked checkout: 16 hex digits of
+/// `cacheDigest`. Short on purpose, since Git on Windows has hard path
+/// limits that `core.longpaths` does not lift; the lock never records it.
 fn cacheKey(allocator: std.mem.Allocator, url: []const u8, revision: []const u8) ![]const u8 {
+    const digest = try cacheDigest(allocator, url, revision);
+    return digest[0..16];
+}
+/// SHA-256 of `url\nrevision` in hex: the cache directory name before the
+/// short layout, still looked up so older caches are reused.
+fn cacheDigest(allocator: std.mem.Allocator, url: []const u8, revision: []const u8) ![]const u8 {
     const input = try std.fmt.allocPrint(allocator, "{s}\n{s}", .{ url, revision });
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(input, &digest, .{});
@@ -561,4 +586,26 @@ test "lock parser requires immutable fields" {
     const entries = try parseLock(std.testing.allocator, lock);
     defer freeLockEntries(std.testing.allocator, entries);
     try std.testing.expectEqualStrings("abcdef0", entries[0].revision);
+}
+test "cache keys are short and keep the legacy digest as a prefix" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const digest = try cacheDigest(a, "https://github.com/acme/json", "abcdef0");
+    try std.testing.expectEqual(@as(usize, 64), digest.len);
+    const key = try cacheKey(a, "https://github.com/acme/json", "abcdef0");
+    try std.testing.expectEqual(@as(usize, 16), key.len);
+    try std.testing.expectEqualStrings(digest[0..16], key);
+    try std.testing.expect(!std.mem.eql(u8, key, try cacheKey(a, "https://github.com/acme/json", "abcdef1")));
+}
+test "git gets core.longpaths on Windows only" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const argv = try gitArgv(arena_state.allocator(), &.{ "init", "-q", "x" });
+    const expected: []const []const u8 = if (builtin.os.tag == .windows)
+        &.{ "git", "-c", "core.longpaths=true", "init", "-q", "x" }
+    else
+        &.{ "git", "init", "-q", "x" };
+    try std.testing.expectEqual(expected.len, argv.len);
+    for (expected, argv) |e, got| try std.testing.expectEqualStrings(e, got);
 }

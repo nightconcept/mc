@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run zig unit tests and mc CLI smoke tests."""
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -211,29 +212,39 @@ def package_init_test(tmp):
     assert 'kind = "package"' in (package_dir / "mc.toml").read_text()
 
 
+def make_git_package(tmp, name, files):
+    """A local bare Git repository holding one `kind = "package"` project
+    (`files` maps relative paths to contents); returns its file:// URL."""
+    remote_src = tmp / f"{name}-src"
+    remote = tmp / f"{name}.git"
+    remote_src.mkdir(parents=True)
+    (remote_src / "mc.toml").write_text(
+        f'[project]\nname = "{name}"\nkind = "package"\n\n[package]\nsources = ["src/**/*.c"]\ninclude_dirs = ["include"]\n'
+    )
+    for rel, text in files.items():
+        (remote_src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (remote_src / rel).write_text(text)
+    subprocess.run(["git", "init"], cwd=remote_src, check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=remote_src, check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.name=mc", "-c", "user.email=mc@example.test", "commit", "-m", "initial"], cwd=remote_src, check=True, capture_output=True)
+    subprocess.run(["git", "clone", "--bare", str(remote_src), str(remote)], check=True, capture_output=True)
+    return remote.as_uri()
+
+
 def package_dependency_test(tmp):
     """`mc add file://...` locks a package whose exported header is usable by name."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
-    remote_src = tmp / "json-src"
-    remote = tmp / "json.git"
-    (remote_src / "src").mkdir(parents=True)
-    (remote_src / "include" / "mc-json").mkdir(parents=True)
-    (remote_src / "mc.toml").write_text(
-        '[project]\nname = "mc-json"\nkind = "package"\n\n[package]\nsources = ["src/**/*.c"]\ninclude_dirs = ["include"]\n'
-    )
-    (remote_src / "include" / "mc-json" / "json.h").write_text("int json_answer(void);\n")
-    (remote_src / "src" / "json.c").write_text("int json_answer(void) { return 42; }\n")
-    subprocess.run(["git", "init"], cwd=remote_src, check=True, capture_output=True)
-    subprocess.run(["git", "add", "."], cwd=remote_src, check=True)
-    subprocess.run(["git", "-c", "user.name=mc", "-c", "user.email=mc@example.test", "commit", "-m", "initial"], cwd=remote_src, check=True, capture_output=True)
-    subprocess.run(["git", "clone", "--bare", str(remote_src), str(remote)], check=True, capture_output=True)
+    url = make_git_package(tmp, "mc-json", {
+        "include/mc-json/json.h": "int json_answer(void);\n",
+        "src/json.c": "int json_answer(void) { return 42; }\n",
+    })
 
     app = tmp / "json-app"
     (app / "src").mkdir(parents=True)
     (app / "src" / "main.c").write_text('#include <mc-json/json.h>\nint main(void) { return json_answer() == 42 ? 0 : 1; }\n')
     (app / "mc.toml").write_text('[project]\nname = "json-app"\n')
-    env = {**os.environ, "MC_PACKAGE_CACHE_DIR": str(tmp / "package-cache")}
-    url = remote.as_uri()
+    cache = tmp / "package-cache"
+    env = {**os.environ, "MC_PACKAGE_CACHE_DIR": str(cache)}
     res = subprocess.run([str(mc_bin), "add", url], cwd=app, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert "tree_hash = \"sha256:" in (app / "mc.lock").read_text()
@@ -260,6 +271,50 @@ def package_dependency_test(tmp):
     res = subprocess.run([str(mc_bin), "test"], cwd=app, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "1 passed, 0 failed (1 file, " in res.stdout, res.stdout
+
+    # Checkouts are named by 16 hex digits of sha256(url\nrevision); one made
+    # by an older mc under the full 64-digit name is still used, not refetched.
+    (checkout,) = [p for p in cache.iterdir() if p.is_dir()]
+    assert len(checkout.name) == 16, checkout.name
+    revision = re.search(r'revision = "([0-9a-f]+)"', lock).group(1)
+    legacy = cache / hashlib.sha256(f"{url}\n{revision}".encode()).hexdigest()
+    assert legacy.name.startswith(checkout.name)
+    checkout.rename(legacy)
+    res = subprocess.run([str(mc_bin), "build", "--locked"], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert [p.name for p in cache.iterdir()] == [legacy.name], list(cache.iterdir())
+
+    # A Git failure shows the command and Git's own error output.
+    res = subprocess.run([str(mc_bin), "add", (tmp / "missing.git").as_uri()], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 1, res.stderr
+    assert "Git could not resolve or fetch the dependency\n  $ git " in res.stderr and "ls-remote" in res.stderr, res.stderr
+    assert "fatal:" in res.stderr or "does not appear to be a git repository" in res.stderr, res.stderr
+
+    package_long_path_test(tmp, url, lock)
+
+
+def package_long_path_test(tmp, url, short_lock):
+    """Windows: `mc add` into a package cache whose path is ~200 characters
+    (MAX_PATH is 260) works, and writes the same mc.lock as a short cache."""
+    if not IS_WINDOWS:
+        return
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    base = tmp / "deep-cache"
+    cache = base / ("d" * (200 - len(str(base)) - 1))
+    assert len(str(cache)) == 200, len(str(cache))
+    app = tmp / "deep-app"
+    (app / "src").mkdir(parents=True)
+    (app / "src" / "main.c").write_text('#include <mc-json/json.h>\nint main(void) { return json_answer(); }\n')
+    (app / "mc.toml").write_text('[project]\nname = "json-app"\n')
+    env = {**os.environ, "MC_PACKAGE_CACHE_DIR": str(cache)}
+    res = subprocess.run([str(mc_bin), "add", url], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert (app / "mc.lock").read_text() == short_lock
+    res = subprocess.run([str(mc_bin), "run", "--locked"], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 42, res.stdout + res.stderr
+    # Python's rmtree may trip over the deep checkout; clean it up with the
+    # extended-length prefix so the temp directory removal does not.
+    shutil.rmtree("\\\\?\\" + str(base), ignore_errors=True)
 
 
 def test_command_test(tmp):
