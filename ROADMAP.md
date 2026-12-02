@@ -96,8 +96,9 @@ needs no external tools. The clangd bridge stays available behind
 
 - [x] `mc add` works from deep cache paths on Windows (init+fetch, shorter
       cache dirs, `core.longpaths`) and shows Git's error output.
-- [ ] Mark `mc.exe` long-path aware (manifest) so tcc can open >260-char
-      package paths.
+- [x] `mc.exe` manifest: long-path aware (needs `LongPathsEnabled=1`) and
+      UTF-8 active code page (non-ASCII paths; `mc run` programs see ACP
+      65001 — user to confirm that trade-off).
 
 ### Shipping 0.1.0
 - [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
