@@ -57,10 +57,14 @@ MC_SYM(alloca):
 #elif defined(__aarch64__)
 
 // AAPCS64: size in X0, return address stays in X30. Only X0 and SP change.
+// "sub sp, sp, x0" needs the extended-register form of SUB (register 31 is
+// SP there, XZR in the shifted-register form tcc's assembler picks), so it
+// is written as its A64 encoding: sf=1 op=1 S=0 01011 00 1 Rm=0
+// option=011 (UXTX) imm3=0 Rn=31 Rd=31.
 MC_SYM(alloca):
     add     x0, x0, #15
     and     x0, x0, #-16
-    sub     sp, sp, x0
+    .int    0xcb2063ff              // sub sp, sp, x0
     mov     x0, sp
     ret
 

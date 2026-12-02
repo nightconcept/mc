@@ -68,7 +68,7 @@ MC_SYM(__bound_alloca):
 MC_SYM(__bound_alloca):
     add     x16, x0, #16            // size + 1, rounded up to 16
     and     x16, x16, #-16
-    sub     sp, sp, x16
+    .int    0xcb3063ff              // sub sp, sp, x16 (extended-register form, see stackalloc.S)
     mov     x1, x0                  // size
     mov     x0, sp                  // block
     stp     x29, x30, [sp, #-16]!
