@@ -522,19 +522,24 @@ fn cachePathFor(
 fn prepareRuntime(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map) ![]const u8 {
     const cache = try cachePathFor(arena, env, builtin.os.tag, @tagName(builtin.cpu.arch));
 
+    // The cache path is keyed by tcc version only, but the runtime also
+    // carries mc's own headers (<mc/test.h>), so stamp the marker with a hash
+    // of the embedded archive and re-extract whenever it differs.
+    const stamp = try std.fmt.allocPrint(arena, "{s}-{x}", .{ tcc_version, std.hash.Wyhash.hash(0, runtime_archive) });
     const marker = try std.fs.path.join(arena, &.{ cache, ".complete" });
-    Io.Dir.access(.cwd(), io, marker, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            try Io.Dir.createDirPath(.cwd(), io, cache);
-            var dir = try Io.Dir.openDir(.cwd(), io, cache, .{});
-            defer dir.close(io);
-            var reader: Io.Reader = .fixed(runtime_archive);
-            // ponytail: concurrent first runs may race; add a cache lock if this is observed in practice.
-            try std.tar.extract(io, dir, &reader, .{});
-            try dir.writeFile(io, .{ .sub_path = ".complete", .data = tcc_version });
-        },
-        else => return err,
-    };
+    const current = Io.Dir.cwd().readFileAlloc(io, marker, arena, .limited(256)) catch null;
+    if (current == null or !eql(current.?, stamp)) {
+        // A marker proves the directory is an mc runtime cache, so a stale
+        // one is safe to wipe (tar extraction refuses to overwrite files).
+        if (current != null) try Io.Dir.cwd().deleteTree(io, cache);
+        try Io.Dir.createDirPath(.cwd(), io, cache);
+        var dir = try Io.Dir.openDir(.cwd(), io, cache, .{});
+        defer dir.close(io);
+        var reader: Io.Reader = .fixed(runtime_archive);
+        // ponytail: concurrent first runs may race; add a cache lock if this is observed in practice.
+        try std.tar.extract(io, dir, &reader, .{});
+        try dir.writeFile(io, .{ .sub_path = ".complete", .data = stamp });
+    }
     return cache;
 }
 
