@@ -160,12 +160,14 @@ pub const commands = [_]Command{
     .{
         .name = "fmt",
         .group = .quality,
-        .summary = "Format C files with clang-format",
-        .usage = &.{"mc fmt [--check] [file... | .]"},
-        .description = "Format .c/.h files with clang-format, styled by mc.toml [fmt], .clang-format, or mc's " ++
-            "default. With no files (or .), formats every .c/.h file in the project.",
+        .summary = "Format C files (reads .clang-format)",
+        .usage = &.{"mc fmt [--check | --stdout] [file... | .]"},
+        .description = "Format .c/.h files with mc's built-in formatter, styled by mc.toml [fmt] laid over the " ++
+            "nearest .clang-format (or mc's default). With no files (or .), formats every .c/.h file in the " ++
+            "project. MC_FMT_ENGINE=clang-format runs clang-format instead.",
         .options = &.{
             .{ .flags = "--check", .text = "Change nothing; exit 1 if any file would change" },
+            .{ .flags = "--stdout", .text = "Print the formatted text instead of writing files" },
         },
         .examples = &.{
             "mc fmt",

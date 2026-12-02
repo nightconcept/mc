@@ -54,7 +54,7 @@ fn run(init: std.process.Init) !u8 {
     }
 
     if (eql(sub, "fmt")) {
-        if (unknownFlag(rest, &.{"--check"})) |a| return help.usageError(io, "fmt", "unknown flag '{s}'", .{a});
+        if (unknownFlag(rest, &.{ "--check", "--stdout" })) |a| return help.usageError(io, "fmt", "unknown flag '{s}'", .{a});
         const project_root = try findProjectRoot(io, arena);
         return fmt_pkg.run(.{
             .args = rest,
