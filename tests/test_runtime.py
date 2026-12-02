@@ -5,8 +5,9 @@ Covers the first-party replacements in src/runtime/lib/ and
 src/runtime/include/: Windows startup (console/GUI/wide/DLL), __chkstk,
 alloca and VLAs, __va_arg, the bit builtins, atomics, the standard headers
 (float.h, stddef.h, tgmath.h, ...), the -run exit machinery (runmain.o),
-test coverage (tcov) and tcc_backtrace (bt-log.o/bt-dll.o). Every program is
-compiled with the built `mc tcc`, so these run against the embedded runtime.
+test coverage (tcov), tcc_backtrace (bt-log.o/bt-dll.o) and the backtrace
+engine of -bt executables (bt-exe.o). Every program is compiled with the
+built `mc tcc`, so these run against the embedded runtime.
 Called from tests/test_toolchain.py; also runnable on its own after a build.
 """
 import os
@@ -927,6 +928,685 @@ def backtrace_test(ctx):
 
 
 # ---------------------------------------------------------------------------
+# bt-exe.o, the backtrace engine of -bt/-b executables (cleanroom2 spec 40, 41)
+#
+# Programs are built as executables (the engine in the program, not mc's
+# in-memory one) with stabs (-bt) and DWARF (-bt -gdwarf) line info. Expected
+# lines are the format TinyCC's engine printed; line numbers come from
+# "// @name" markers in the sources.
+
+BT_FORMATS = (("stabs", ["-bt"]), ("dwarf", ["-bt", "-gdwarf"]))
+
+
+def marks(src):
+    """Line number of each '// @name' marker in src (as written to disk)."""
+    found = {}
+    for number, line in enumerate(src.split("\n"), 1):
+        for name in re.findall(r"// @(\w+)", line):
+            found[name] = number
+    return found
+
+
+def err_lines(res):
+    return [line for line in res.stderr.replace("\r\n", "\n").split("\n") if line]
+
+
+def bt_build(d, name, src, flags, *extra):
+    write(d, f"{name}.c", src)
+    exe = d / f"{name}{EXE}"
+    compile_ok(d, *flags, f"{name}.c", *extra, "-o", exe)
+    return exe
+
+
+BTX_C = r'''#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <signal.h>
+int tcc_backtrace(const char *fmt, ...);
+static int sink;
+static void f3(int *p)
+{
+    *p = 1;                          // @store
+}
+static void f2(int *p)
+{
+    f3(p);                           // @f2
+    sink++;
+}
+static void f1(int *p)
+{
+    f2(p);                           // @f1
+    sink++;
+}
+static void hello(void)
+{
+    tcc_backtrace("hello %d", 5);    // @hello
+    sink++;
+}
+static int divide(int a, int b)
+{
+    return a / b;                    // @div
+}
+static int crash_in_big_frame(int *p)
+{
+    volatile char big[20000];
+    big[0] = 1;
+    return *p + big[0];              // @big
+}
+static int recurse(int n, int *p)
+{
+    if (n == 0)
+        f1(p);                       // @rec0
+    return recurse(n - 1, p) + 1;    // @rec
+}
+static int overflow(int n)
+{
+    volatile char pad[512];
+    pad[0] = (char)n;
+    return overflow(n + 1) + pad[0]; // @overflow
+}
+static void long_message(void)
+{
+    char text[3000];
+    memset(text, 'x', sizeof text - 1);
+    text[sizeof text - 1] = 0;
+    tcc_backtrace("%s", text);
+}
+int main(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "";
+    printf("before\n");
+    if (!strcmp(what, "hello"))
+        hello();                     // @mhello
+    else if (!strcmp(what, "div"))
+        printf("%d\n", divide(7, argc - 2)); // @mdiv
+    else if (!strcmp(what, "big"))
+        printf("%d\n", crash_in_big_frame(0)); // @mbig
+    else if (!strcmp(what, "rec"))
+        recurse(12, 0);              // @mrec
+    else if (!strcmp(what, "overflow"))
+        printf("%d\n", overflow(0));
+    else if (!strcmp(what, "abort"))
+        abort();
+    else if (!strcmp(what, "assert"))
+        assert(argc == 1);
+    else if (!strcmp(what, "ill"))
+        raise(SIGILL);
+    else if (!strcmp(what, "bus"))
+        raise(SIGBUS);
+    else if (!strcmp(what, "long"))
+        long_message();
+    else
+        f1(0);                       // @mcrash
+    printf("after\n");
+    return 0;
+}
+'''
+
+
+def btexe_crash_test(ctx):
+    d = ctx.dir("btexe-crash")
+    m = marks(BTX_C)
+    crash = [f"btx.c:{m['store']}: at f3: RUNTIME ERROR: invalid memory access",
+             f"btx.c:{m['f2']}: by f2", f"btx.c:{m['f1']}: by f1"]
+    for fmt, flags in BT_FORMATS:
+        exe = bt_build(d, "btx", BTX_C, flags)
+        # Null store three calls deep: the frames, status 255, and stdout
+        # written before the crash still flushed by exit().
+        res = run([exe], d)
+        assert res.returncode == 255 and res.stdout.split() == ["before"], (fmt, res)
+        assert err_lines(res) == crash + [f"btx.c:{m['mcrash']}: by main"], (fmt, res.stderr)
+        # tcc_backtrace from a function called by main: two lines, continues.
+        res = run([exe, "hello"], d)
+        assert res.returncode == 0 and res.stdout.split() == ["before", "after"], (fmt, res)
+        assert err_lines(res) == [f"btx.c:{m['hello']}: at hello: hello 5",
+                                  f"btx.c:{m['mhello']}: by main"], (fmt, res.stderr)
+        # A fault in a function with a 20 KB frame (__chkstk on Windows).
+        res = run([exe, "big"], d)
+        assert res.returncode == 255, (fmt, res)
+        assert err_lines(res) == [f"btx.c:{m['big']}: at crash_in_big_frame: RUNTIME ERROR: invalid memory access",
+                                  f"btx.c:{m['mbig']}: by main"], (fmt, res.stderr)
+        # Integer division by zero traps on x86_64 only.
+        res = run([exe, "div"], d)
+        if IS_ARM64:
+            assert res.returncode == 0 and not res.stderr, (fmt, res)
+        else:
+            assert res.returncode == 255, (fmt, res)
+            assert err_lines(res) == [f"btx.c:{m['div']}: at divide: RUNTIME ERROR: division by zero",
+                                      f"btx.c:{m['mdiv']}: by main"], (fmt, res.stderr)
+        # Messages are truncated, never overflow.
+        res = run([exe, "long"], d)
+        first = err_lines(res)[0]
+        assert res.returncode == 0 and ": at long_message: xxx" in first and 200 <= first.count("x") < 3000, (fmt, res)
+
+
+def btexe_depth_test(ctx):
+    d = ctx.dir("btexe-depth")
+    m = marks(BTX_C)
+    frames = ([f"btx.c:{m['store']}: at f3: RUNTIME ERROR: invalid memory access",
+               f"btx.c:{m['f2']}: by f2", f"btx.c:{m['f1']}: by f1", f"btx.c:{m['rec0']}: by recurse"]
+              + [f"btx.c:{m['rec']}: by recurse"] * 12 + [f"btx.c:{m['mrec']}: by main"])
+    for fmt, flags in BT_FORMATS:
+        for depth, count in (("", 6), ("1", 1), ("2", 2), ("10", 10), ("40", len(frames))):
+            fl = [flags[0] + depth, *flags[1:]]
+            exe = bt_build(d, "btx", BTX_C, fl)
+            res = run([exe, "rec"], d)
+            assert res.returncode == 255, (fl, res)
+            # With 40 the walk ends at main: nothing from the C startup below it.
+            assert err_lines(res) == frames[:count], (fl, res.stderr)
+
+
+BTX_LINES_C = r'''#include <stdio.h>
+#include <string.h>
+#include "btx_inline.h"
+int tcc_backtrace(const char *fmt, ...);
+int unit2_crash(int *p);
+static int virtual_crash(int *p);
+static int sink;
+static void leaf(const char *m) { tcc_backtrace("%s", m); } // @leaf
+static void call_then_statement(void)
+{
+    leaf("a");                       // @a
+    sink++;
+}
+static void call_ends_block(int x)
+{
+    if (x) {
+        leaf("b");                   // @b
+    }
+    sink++;
+}
+static void one_liner(int x)
+{
+    if (x) leaf("c");                // @c
+    sink++;
+}
+static void call_ends_function(void)
+{
+    leaf("d");                       // @d
+}
+int main(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "";
+    if (!strcmp(what, "inline"))
+        return inline_store(0);      // @minline
+    if (!strcmp(what, "virtual"))
+        return virtual_crash(0);     // @mvirtual
+    if (!strcmp(what, "unit2"))
+        return unit2_crash(0);       // @munit2
+    call_then_statement();           // @ma
+    call_ends_block(1);              // @mb
+    one_liner(1);                    // @mc
+    call_ends_function();            // @md
+    return 0;
+}
+#line 100 "virtual.c"
+static int virtual_crash(int *p)
+{
+    return *p;
+}
+'''
+BTX_INLINE_H = r'''static inline int inline_store(int *p)
+{
+    *p = 7;                          // @hstore
+    return *p;
+}
+'''
+BTX_UNIT2_C = r'''int unit2_crash(int *p)
+{
+    return *p + 1;                   // @u2
+}
+'''
+
+
+def btexe_lines_test(ctx):
+    d = ctx.dir("btexe-lines")
+    m, h, u = marks(BTX_LINES_C), marks(BTX_INLINE_H), marks(BTX_UNIT2_C)
+    write(d, "btx_inline.h", BTX_INLINE_H)
+    write(d, "btx_unit2.c", BTX_UNIT2_C)
+    av = "RUNTIME ERROR: invalid memory access"
+    for fmt, flags in BT_FORMATS:
+        exe = bt_build(d, "lines", BTX_LINES_C, flags, "btx_unit2.c")
+        # Return addresses that start the next statement still name the
+        # line of the call.
+        res = run([exe], d)
+        want = []
+        for fn, mark, main_mark, msg in (("call_then_statement", "a", "ma", "a"),
+                                         ("call_ends_block", "b", "mb", "b"),
+                                         ("one_liner", "c", "mc", "c"),
+                                         ("call_ends_function", "d", "md", "d")):
+            want += [f"lines.c:{m['leaf']}: at leaf: {msg}", f"lines.c:{m[mark]}: by {fn}",
+                     f"lines.c:{m[main_mark]}: by main"]
+        assert res.returncode == 0 and err_lines(res) == want, (fmt, res.stderr)
+        # A crash in an inline function from a header, after #line, and in
+        # the second translation unit of the link.
+        res = run([exe, "inline"], d)
+        assert err_lines(res) == [f"btx_inline.h:{h['hstore']}: at inline_store: {av}",
+                                  f"lines.c:{m['minline']}: by main"], (fmt, res.stderr)
+        res = run([exe, "virtual"], d)
+        assert err_lines(res) == [f"virtual.c:102: at virtual_crash: {av}",
+                                  f"lines.c:{m['mvirtual']}: by main"], (fmt, res.stderr)
+        res = run([exe, "unit2"], d)
+        assert err_lines(res) == [f"btx_unit2.c:{u['u2']}: at unit2_crash: {av}",
+                                  f"lines.c:{m['munit2']}: by main"], (fmt, res.stderr)
+    # File names: stabs keeps the path as given to the compiler, DWARF the
+    # file entry's name (no directory).
+    sub = d / "sub" / "dir"
+    sub.mkdir(parents=True, exist_ok=True)
+    write(sub, "x.c", BTX_C)
+    line = marks(BTX_C)["hello"]
+    for fmt, flags, path, shown in (("stabs", ["-bt"], "sub/dir/x.c", "sub/dir/x.c"),
+                                    ("dwarf", ["-bt", "-gdwarf"], "sub/dir/x.c", "x.c"),
+                                    ("stabs", ["-bt"], (sub / "x.c").as_posix(), (sub / "x.c").as_posix()),
+                                    ("dwarf", ["-bt", "-gdwarf"], (sub / "x.c").as_posix(), "x.c")):
+        exe = d / f"names{EXE}"
+        compile_ok(d, *flags, path, "-o", exe)
+        res = run([exe, "hello"], d)
+        assert err_lines(res)[0] == f"{shown}:{line}: at hello: hello 5", (fmt, path, res.stderr)
+
+
+BTX_SKIP_MAIN_C = r'''#include <stdio.h>
+void helper(int n);
+void one(void);
+static void caller(void)
+{
+    helper(1);                       // @h
+}
+int main(void)
+{
+    caller();                        // @mcaller
+    one();
+    fputs("|END\n", stderr);
+    return 0;
+}
+'''
+BTX_SKIP_HELPER_C = r'''int tcc_backtrace(const char *fmt, ...);
+void helper(int n)
+{
+    tcc_backtrace("^skipme^msg %d", n);
+}
+void one(void)
+{
+    tcc_backtrace("\001one");        // @one
+}
+'''
+
+
+def btexe_skip_test(ctx):
+    d = ctx.dir("btexe-skip")
+    m, k = marks(BTX_SKIP_MAIN_C), marks(BTX_SKIP_HELPER_C)
+    write(d, "helper_skipme.c", BTX_SKIP_HELPER_C)
+    for fmt, flags in BT_FORMATS:
+        exe = bt_build(d, "skipmain", BTX_SKIP_MAIN_C, flags, "helper_skipme.c")
+        res = run([exe], d)
+        # "^skipme^": frames from files containing "skipme" are hidden and
+        # the next one gets "at" and the message. "\001": one line, no newline.
+        assert res.returncode == 0 and err_lines(res) == [
+            f"skipmain.c:{m['h']}: at caller: msg 1",
+            f"skipmain.c:{m['mcaller']}: by main",
+            f"helper_skipme.c:{k['one']}: at one: one|END"], (fmt, res.stderr)
+
+
+BTX_THREADS_C = ATTR_FIRST + r'''
+CTOR static void early(void);
+''' + THREADS_H + r'''
+#include <stdio.h>
+int tcc_backtrace(const char *fmt, ...);
+#define NT 4
+#define ITERS 300
+static void inner(int id, int i) { tcc_backtrace("t%d %d", id, i); }
+THREAD_FN(worker) {
+    int id = (int)(long long)arg;
+    for (int i = 0; i < ITERS; i++)
+        inner(id, i);
+    THREAD_RET;
+}
+__attribute__((constructor)) static void early(void) { tcc_backtrace("from constructor"); }
+int main(void) {
+    thr_t t[NT];
+    for (int i = 0; i < NT; i++) thr_start(&t[i], worker, (void *)(long long)i);
+    for (int i = 0; i < NT; i++) thr_join(t[i]);
+    printf("done\n");
+    return 0;
+}
+'''
+
+
+def btexe_threads_test(ctx):
+    d = ctx.dir("btexe-threads")
+    # Two lines per backtrace (-bt2): concurrent backtraces never interleave.
+    exe = bt_build(d, "threads", BTX_THREADS_C, ["-bt2"])
+    res = run([exe], d)
+    assert res.returncode == 0 and res.stdout.strip() == "done", res
+    lines = err_lines(res)
+    # A constructor may run before the engine has a record: the message is
+    # printed either way (with unresolved frames in that case).
+    start = next(i for i, line in enumerate(lines) if ": at inner: " in line)
+    assert ": from constructor" in lines[0] and all(": by " in line for line in lines[1:start]), lines[:start]
+    lines = lines[start:]
+    assert len(lines) == 2 * 4 * 300, len(lines)
+    seen = set()
+    for at, by in zip(lines[0::2], lines[1::2]):
+        got = re.fullmatch(r"threads\.c:\d+: at inner: t(\d) (\d+)", at)
+        assert got and re.fullmatch(r"threads\.c:\d+: by worker", by), (at, by)
+        seen.add(got.groups())
+    assert len(seen) == 4 * 300
+
+
+BTX_POSIX_SIGNALS = (
+    ("abort", "abort() called"),
+    ("assert", "abort() called"),
+    ("ill", "illegal instruction"),
+    ("bus", "invalid memory access"),
+)
+
+
+def btexe_fatal_test(ctx):
+    d = ctx.dir("btexe-fatal")
+    m = marks(BTX_C)
+    exe = bt_build(d, "btx", BTX_C, ["-bt"])
+    if not IS_WINDOWS:
+        # Raised inside the C library: the first frame is a library address.
+        for what, reason in BTX_POSIX_SIGNALS:
+            res = run([exe, what], d)
+            report = [line for line in err_lines(res) if "RUNTIME ERROR" in line]
+            assert res.returncode == 255 and len(report) == 1, (what, res)
+            assert re.fullmatch(rf"0x[0-9a-f]{{8,}}: at \?\?\?: RUNTIME ERROR: {re.escape(reason)}", report[0]), (what, res)
+    # Stack overflow: reported from the alternate stack / stack reserve.
+    reason = "stack overflow" if IS_WINDOWS else "invalid memory access"
+    res = run([exe, "overflow"], d)
+    lines = err_lines(res)
+    assert res.returncode == 255 and lines and lines[0].endswith(f": at overflow: RUNTIME ERROR: {reason}"), res.stderr[:500]
+    assert lines[1:] == [f"btx.c:{m['overflow']}: by overflow"] * 5, lines
+
+
+BTX_CORRUPT_C = r'''#include <stdio.h>
+#include <stdint.h>
+int tcc_backtrace(const char *fmt, ...);
+static int sink;
+static void victim(int mode)
+{
+    void **frame = __builtin_frame_address(0);
+    void *saved = frame[0];
+    /* the caller's frame pointer as saved here: misaligned, unmapped, or
+       below this frame */
+    frame[0] = mode == 0 ? (void *)0x1235 : mode == 1 ? (void *)(uintptr_t)0x7ffffffff000ull : (void *)(frame - 32);
+    tcc_backtrace("corrupt");        // @victim
+    frame[0] = saved;
+}
+static void middle(int mode)
+{
+    victim(mode);                    // @middle
+    sink++;
+}
+int main(void)
+{
+    for (int mode = 0; mode < 3; mode++)
+        middle(mode);
+    printf("survived\n");
+    return 0;
+}
+'''
+
+# A hand-built debug record with random line data, registered through the
+# engine's own entry points, then looked up through tcc_backtrace.
+BTX_FUZZ_C = r'''#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+int tcc_backtrace(const char *fmt, ...);
+struct record {
+    void *lines, *lines_end, *strings, *sym, *sym_end, *symstr, *base, *bounds, *top, *next;
+    int callers, format;
+};
+void __bt_init(struct record *r, int is_exe);
+void __bt_exit(struct record *r);
+static uint64_t seed = 88172645463325252ull;
+static unsigned next(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return (unsigned)seed; }
+static unsigned char data[4096];
+static char strings[256];
+static void put32(unsigned char *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static void probe(void) { tcc_backtrace("probe"); }
+int main(void)
+{
+    for (int i = 0; i < 255; i++) strings[i] = (i % 7) ? 'a' + i % 26 : 0;
+    for (int round = 0; round < 3000; round++) {
+        struct record r;
+        int size = 16 + next() % (sizeof data - 16);
+        for (int i = 0; i < size; i++) data[i] = (unsigned char)next();
+        memset(&r, 0, sizeof r);
+        r.lines = data;
+        r.lines_end = data + size;
+        r.format = (int)(next() % 6);       /* 0 = stabs, 1..5 = DWARF version field */
+        if (r.format == 0) {
+            /* Structurally random stabs with in-range string offsets and
+               addresses near this program's code. */
+            r.strings = strings;
+            r.base = (void *)((uintptr_t)probe & ~(uintptr_t)0xffffffffu);
+            for (int i = 0; i + 12 <= size; i += 12) {
+                static const unsigned char types[] = { 0x24, 0x44, 0x64, 0x82, 0x84, 0xa2, 0x00 };
+                put32(data + i, next() % sizeof strings);
+                data[i + 4] = types[next() % sizeof types];
+                put32(data + i + 8, (uint32_t)(uintptr_t)probe + (next() % 512) - 256);
+            }
+        } else {
+            /* A plausible header length and version, random everything else. */
+            put32(data, (uint32_t)(size - 4 - next() % 8));
+            data[4] = (unsigned char)(2 + next() % 4);
+            data[5] = 0;
+            if (next() % 2) {
+                /* a set_address near this program's code */
+                uintptr_t a = (uintptr_t)probe + next() % 64;
+                int at = 40 + next() % 64;
+                if (at + 11 < size) {
+                    data[at] = 0; data[at + 1] = 9; data[at + 2] = 2;
+                    memcpy(data + at + 3, &a, 8);
+                }
+            }
+        }
+        __bt_init(&r, 0);
+        probe();
+        __bt_exit(&r);
+    }
+    printf("survived\n");
+    return 0;
+}
+'''
+
+
+def btexe_robust_test(ctx):
+    d = ctx.dir("btexe-robust")
+    exe = bt_build(d, "corrupt", BTX_CORRUPT_C, ["-bt"])
+    # A garbage saved frame pointer ends the walk instead of faulting.
+    m = marks(BTX_CORRUPT_C)
+    res = run([exe], d)
+    assert res.returncode == 0 and res.stdout.strip() == "survived", res
+    # victim's own record still names its caller; the junk ends the walk.
+    assert err_lines(res) == [f"corrupt.c:{m['victim']}: at victim: corrupt",
+                              f"corrupt.c:{m['middle']}: by middle"] * 3, res.stderr
+    # Random line tables must not crash or hang the decoders.
+    exe = bt_build(d, "fuzz", BTX_FUZZ_C, ["-bt"])
+    res = run([exe], d, timeout=300)
+    assert res.returncode == 0 and res.stdout.strip() == "survived", (res.returncode, res.stdout, res.stderr[-2000:])
+
+
+BTX_SO_LIB_C = r'''int tcc_backtrace(const char *fmt, ...);
+int LIBNAME(int x)
+{
+    tcc_backtrace("from %s %d", __FILE__, x); // @lib
+    return x + 1;
+}
+int LIBNAME_crash(int *p)
+{
+    return *p;                       // @libcrash
+}
+'''
+BTX_SO_MAIN_C = r'''#include <stdio.h>
+#include <dlfcn.h>
+int tcc_backtrace(const char *fmt, ...);
+int lib1(int x);
+int lib2(int x);
+int main(int argc, char **argv)
+{
+    lib1(1);                         // @m1
+    lib2(2);                         // @m2
+    void *h = dlopen(argv[1], RTLD_NOW);
+    if (!h) { printf("dlopen: %s\n", dlerror()); return 1; }
+    int (*crash)(int *) = (int (*)(int *))dlsym(h, "lib3_crash");
+    int (*say)(int) = (int (*)(int))dlsym(h, "lib3");
+    say(3);                          // @m3
+    if (argc > 2)
+        return crash(0);             // @mcrash
+    dlclose(h);
+    tcc_backtrace("after dlclose");  // @mafter
+    return 0;
+}
+'''
+
+
+def linux_btexe_shared_test(ctx):
+    d = ctx.dir("btexe-so")
+    lib, m = marks(BTX_SO_LIB_C), marks(BTX_SO_MAIN_C)
+    for fmt, flags in BT_FORMATS:
+        for n in (1, 2, 3):
+            write(d, f"lib{n}.c", BTX_SO_LIB_C.replace("LIBNAME", f"lib{n}"))
+            compile_ok(d, *flags, "-shared", "-fPIC", f"lib{n}.c", "-o", f"liblib{n}.so")
+        exe = d / "somain"
+        write(d, "somain.c", BTX_SO_MAIN_C)
+        compile_ok(d, *flags, "somain.c", "-L.", "-llib1", "-llib2", "-ldl", "-o", exe)
+        env = dict(os.environ, LD_LIBRARY_PATH=str(d))
+        res = run([exe, d / "liblib3.so"], d, env=env)
+        want = []
+        for n in (1, 2, 3):
+            want += [f"lib{n}.c:{lib['lib']}: at lib{n}: from lib{n}.c {n}", f"somain.c:{m[f'm{n}']}: by main"]
+        # After dlclose the unloaded library's record is gone.
+        want += [f"somain.c:{m['mafter']}: at main: after dlclose"]
+        assert res.returncode == 0 and err_lines(res) == want, (fmt, res)
+        res = run([exe, d / "liblib3.so", "crash"], d, env=env)
+        assert res.returncode == 255 and err_lines(res) == want[:6] + [
+            f"lib3.c:{lib['libcrash']}: at lib3_crash: RUNTIME ERROR: invalid memory access",
+            f"somain.c:{m['mcrash']}: by main"], (fmt, res)
+
+
+BTX_WIN_C = r'''#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+static LONG CALLBACK resume(EXCEPTION_POINTERS *info)
+{
+    return info->ExceptionRecord->ExceptionCode == 0xE0000002 ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+static void act(const char *what)
+{
+    if (!strcmp(what, "debugstring"))
+        OutputDebugStringA("x\n");
+    else if (!strcmp(what, "handled")) {
+        AddVectoredExceptionHandler(0, resume);
+        RaiseException(0xE0000002, 0, 0, NULL);
+    } else if (!strcmp(what, "software"))
+        RaiseException(0xE0000001, 0, 0, NULL);
+    else if (!strcmp(what, "severe"))
+        RaiseException(0xC0001234, 0, 0, NULL);
+    else if (!strcmp(what, "break"))
+        DebugBreak();                // @break
+}
+int main(int argc, char **argv)
+{
+    act(argv[1]);                    // @act
+    printf("continued\n");
+    return 0;
+}
+'''
+BTX_WMAIN_C = r'''#include <stdio.h>
+#include <wchar.h>
+static int crash(int *p)
+{
+    return *p;                       // @crash
+}
+int wmain(int argc, wchar_t **argv)
+{
+    return crash(0);                 // @wmain
+}
+'''
+
+
+def windows_btexe_test(ctx):
+    d = ctx.dir("btexe-win")
+    m = marks(BTX_WIN_C)
+    exe = bt_build(d, "win", BTX_WIN_C, ["-bt"])
+    # Only error-severity (0xC...) codes are fatal; debug output, software
+    # exceptions and exceptions handled by someone else pass through.
+    for what in ("debugstring", "handled"):
+        res = run([exe, what], d)
+        assert res.returncode == 0 and res.stdout.strip() == "continued" and not res.stderr, (what, res)
+    res = run([exe, "software"], d)
+    assert res.returncode & 0xFFFFFFFF == 0xE0000001 and not res.stderr, res
+    res = run([exe, "severe"], d)
+    first = err_lines(res)[0]
+    assert res.returncode == 255 and re.fullmatch(r"0x[0-9a-f]{8,}: at \?\?\?: RUNTIME ERROR: caught exception c0001234", first), res
+    # Breakpoints are reported, then left to the system.
+    res = run([exe, "break"], d)
+    assert res.returncode != 0 and err_lines(res)[:2] == [
+        f"win.c:{m['break']}: at act: RUNTIME ERROR: breakpoint/single-step exception:",
+        f"win.c:{m['act']}: by main"], res
+    # The walk ends at wmain like at main.
+    wm = marks(BTX_WMAIN_C)
+    exe = bt_build(d, "wm", BTX_WMAIN_C, ["-bt"])
+    res = run([exe], d)
+    assert res.returncode == 255 and err_lines(res) == [
+        f"wm.c:{wm['crash']}: at crash: RUNTIME ERROR: invalid memory access", f"wm.c:{wm['wmain']}: by wmain"], res
+    # A fault inside a -bt DLL resolves through the DLL's own record.
+    write(d, "dll.c", BTX_SO_LIB_C.replace("int LIBNAME", "__declspec(dllexport) int LIBNAME").replace("LIBNAME", "lib1"))
+    lib = marks(BTX_SO_LIB_C)
+    host = r'''#include <windows.h>
+int main(int argc, char **argv)
+{
+    HMODULE h = LoadLibraryA("btdll.dll");
+    int (*crash)(int *) = (int (*)(int *))GetProcAddress(h, "lib1_crash");
+    return crash(0);                 // @hcrash
+}
+'''
+    for fmt, flags in BT_FORMATS:
+        compile_ok(d, *flags, "-shared", "dll.c", "-o", "btdll.dll")
+        hexe = bt_build(d, "host", host, flags)
+        res = run([hexe], d)
+        assert res.returncode == 255 and err_lines(res) == [
+            f"dll.c:{lib['libcrash']}: at lib1_crash: RUNTIME ERROR: invalid memory access",
+            f"host.c:{marks(host)['hcrash']}: by main"], (fmt, res)
+
+
+BTX_BOUND_C = r'''#include <stdio.h>
+int g[10];
+static void over(int i)
+{
+    g[i] = 5;                        // @over
+}
+int main(void)
+{
+    printf("start\n");
+    over(10);                        // @mover
+    printf("end\n");
+    return 0;
+}
+'''
+
+
+def btexe_bcheck_test(ctx):
+    # -b executables: TinyCC's bcheck.o reports through this engine.
+    if IS_ARM64:
+        return  # bcheck's arm64 support is not exercised here
+    d = ctx.dir("btexe-bcheck")
+    m = marks(BTX_BOUND_C)
+    exe = bt_build(d, "bound", BTX_BOUND_C, ["-b"])
+    res = run([exe], d)
+    lines = err_lines(res)
+    assert res.returncode == 255 and "end" not in res.stdout, res
+    report = next(i for i, line in enumerate(lines) if "BCHECK:" in line)
+    assert "is outside of the region" in lines[report], lines
+    assert lines[report + 1:report + 3] == [f"bound.c:{m['over']}: by over", f"bound.c:{m['mover']}: by main"], lines
+
+
+# ---------------------------------------------------------------------------
 # Windows: console startup (11), GUI (12), DLL (13), MemoryBarrier (15)
 
 def pe_subsystem(path):
@@ -1310,12 +1990,14 @@ def linux_arm64_clear_cache_test(ctx):
 
 def runtime_tests():
     tests = [builtins_test, atomics_test, alloca_test, vaarg_test, headers_test, ctors_test,
-             runmain_test, tcov_test, backtrace_test]
+             runmain_test, tcov_test, backtrace_test, btexe_crash_test, btexe_depth_test,
+             btexe_lines_test, btexe_skip_test, btexe_threads_test, btexe_fatal_test,
+             btexe_robust_test, btexe_bcheck_test]
     if IS_WINDOWS:
         tests += [windows_console_test, windows_gui_test, windows_dll_test, windows_barrier_test,
-                  windows_btdll_test]
+                  windows_btdll_test, windows_btexe_test]
     if IS_LINUX:
-        tests += [linux_dso_test]
+        tests += [linux_dso_test, linux_btexe_shared_test]
         if IS_ARM64:
             tests += [linux_arm64_clear_cache_test]
     root = Path(tempfile.mkdtemp(prefix="mc-runtime-"))
