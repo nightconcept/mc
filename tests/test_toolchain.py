@@ -27,6 +27,16 @@ def zig_unit_tests():
         f"-Mruntime={BUILD_DIR / 'runtime_embed.zig'}",
         "-lc",
     ])
+    # Tests only run for the root module, so the lsp package gets its own run.
+    run([
+        ZIG, "test",
+        "--dep", "toml", "--dep", "fmt", "--dep", "packages", f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        "--dep", "toml", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
+        f"-Mtoml_ext={toml_pkg}",
+        "--dep", "toml", f"-Mpackages={ROOT / 'src' / 'packages' / 'packages.zig'}",
+        "-lc",
+    ])
     run([
         ZIG, "test",
         "--dep", "toml", f"-Mroot={ROOT / 'src' / 'packages' / 'packages.zig'}",
