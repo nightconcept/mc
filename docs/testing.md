@@ -15,7 +15,13 @@
   skipped (see `SKIP_CUSTOM_RECIPE` in that script).
 - **Toolchain (`just test-toolchain`)** — `tests/test_toolchain.py` runs
   Zig unit tests plus `mc` CLI smoke tests (not TinyCC compilation
-  correctness).
+  correctness), then the runtime tests in `tests/test_runtime.py`: small
+  programs compiled with `mc tcc` that exercise mc's own runtime objects and
+  headers (Windows startup/GUI/DLL entry, `__chkstk`, `alloca`/VLAs,
+  `va_arg`, bit builtins, atomics, `float.h`/`tgmath.h`, `-run` exit
+  handling, `-ftest-coverage` output, `tcc_backtrace`). `python
+  tests/test_runtime.py` runs them alone after a build;
+  `MC_KEEP_RUNTIME_TMP=1` keeps the work directory of a failed run.
 - **Both (`just test`)** — legacy first, then toolchain. Order matters:
   a broken compiler should fail before CLI-level tests run.
 - **Stress (`just test-stress`)** — `tests/test_stress.py` clones

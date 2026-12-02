@@ -10,8 +10,14 @@ from the maintainer or a lawyer.
 Everything in this repository except `licenses/third-party/` is
 `MIT OR Apache-2.0` ([LICENSE-MIT](../LICENSE-MIT),
 [LICENSE-APACHE](../LICENSE-APACHE)). That includes the CLI, the `src/`
-packages, the runtime headers in `src/runtime/include/` (`<mc/test.h>`,
-`mc/test_main.c`) and the VS Code extension.
+packages, the runtime support code in `src/runtime/lib/` (startup objects,
+`__chkstk`, `alloca`, `__va_arg`, builtins, atomics, `runmain.o`, coverage
+and backtrace helpers), the runtime headers in `src/runtime/include/` (the
+standard `stdarg.h`, `stddef.h`, `float.h`, `stdbool.h`, `stdalign.h`,
+`stdnoreturn.h`, `tgmath.h`, plus `<mc/test.h>` and `mc/test_main.c`) and
+the VS Code extension. The runtime code and headers were written as a
+clean-room reimplementation from a written interface specification, without
+access to the TinyCC files they replace.
 
 ## Audit
 
@@ -76,7 +82,7 @@ puts the whole repository under LGPL-2.1 (`LICENSE`).
 | Component | License | Source |
 | --- | --- | --- |
 | TinyCC compiler + libtcc (unity build of `tcc.c`, which includes `libtcc.c`, `tccpp.c`, `tccgen.c`, `tccelf.c`, `tccrun.c`, `tccpe.c`/`tccmacho.c` and the x86_64/arm64 backends), statically linked | LGPL-2.1-or-later | `src/tcc.c`, `src/libtcc.c` headers; `src/COPYING`; `src/README` "License" |
-| Embedded runtime tarball (`mc-runtime.tar`): TinyCC runtime objects and headers, extracted at first run | See (b): it is the same material | `scripts/build.py` |
+| Embedded runtime tarball (`mc-runtime.tar`): runtime objects and headers (mc's own plus the TinyCC pieces listed in (b)), extracted at first run | See (b): it is the same material | `scripts/build.py` |
 | zig-toml | MIT | `LICENSE` in the zig-toml package |
 | Zig standard library and compiler_rt (always linked by Zig) | MIT (compiler_rt includes code from LLVM compiler-rt: Apache-2.0 WITH LLVM-exception, which needs no attribution in object form) | Zig `LICENSE` |
 | mingw-w64 CRT startup/support code (Windows only, linked by `zig build-exe -lc`) | ZPL-2.1, with some parts public domain/BSD | Zig `lib/libc/mingw/COPYING` |
@@ -90,25 +96,33 @@ The clang-format and clang-tidy binaries that `mc fmt`, `mc lint` and
 
 tcc links `libtcc1.a` into every executable and DLL it produces. A static
 archive contributes only the members a program references, so most members
-show up only when a program uses the feature.
+show up only when a program uses the feature. Most of the runtime is mc's
+own code (first rows); the rest is TinyCC's. TinyCC paths are relative to
+the TinyCC repository root, first-party paths to this repository.
 
-| Runtime piece (TinyCC path) | License | Linked into a user program when |
+| Runtime piece | License | Linked into a user program when |
 | --- | --- | --- |
-| `win32/lib/crt1.c`, `crt1w.c`, `wincrt1.c`, `wincrt1w.c`, `dllcrt1.c`, `dllmain.c`, `crtinit.c` (startup code, in `libtcc1.a`) | no header, so LGPL-2.1 | **every Windows .exe/.dll** (tcc pulls the entry symbol from `libtcc1.a`, `src/tccpe.c`) |
-| `win32/lib/chkstk.S`, `win32/lib/winex.c` | no header, so LGPL-2.1 | Windows: functions with large stack frames (`__chkstk`), `__faststorefence` |
+| `src/runtime/lib/win32/console-*.c`, `gui-*.c`, `dll-start.c`, `dll-main.c`, `ctors.h` (startup code and constructor/destructor runner, in `libtcc1.a`; replace TinyCC's `win32/lib/crt1.c`, `crt1w.c`, `wincrt1.c`, `wincrt1w.c`, `dllcrt1.c`, `dllmain.c`, `crtinit.c`) | MIT OR Apache-2.0 (first-party) | **every Windows .exe/.dll** (tcc pulls the entry symbol from `libtcc1.a`, `src/tccpe.c`) |
+| `src/runtime/lib/win32/stack-probe.S` (`__chkstk`), `win32/fence.c` (`__faststorefence`) | MIT OR Apache-2.0 (first-party) | Windows: functions with frames of 4 KiB or more; `MemoryBarrier()` |
+| `src/runtime/lib/stackalloc.S` (`alloca`) | MIT OR Apache-2.0 (first-party) | `alloca()` calls; on Windows also every variable-length array |
+| `src/runtime/lib/sysv-va-arg.c` (`__va_arg`) | MIT OR Apache-2.0 (first-party) | x86_64 Linux/macOS programs that use `va_arg` |
+| `src/runtime/lib/bitops.c`, `atomic-rmw.c`, `dso-handle.c`, `clear-cache.c` | MIT OR Apache-2.0 (first-party) | `__builtin_*` bit ops; atomic read-modify-write operations; `__dso_handle` in every Linux program or shared object that calls `atexit` (glibc's `libc_nonshared.a` references it); `__clear_cache` (arm64 Linux) |
+| `src/runtime/lib/coverage.c` (`__store_test_coverage`) | MIT OR Apache-2.0 (first-party) | only with `-ftest-coverage` |
+| `src/runtime/lib/stackalloc-bound.S` (`__bound_alloca`) | MIT OR Apache-2.0 (first-party) | only with `-b` |
+| `src/runtime/lib/bt-log.c` (`bt-log.o`), `win32/bt-dll.c` (`bt-dll.o`) | MIT OR Apache-2.0 (first-party) | with `-bt`/`-b`: `bt-log.o` in executables, `bt-dll.o` in Windows DLLs |
+| `src/runtime/lib/runmain.c` (`runmain.o`) | MIT OR Apache-2.0 (first-party) | only `mc run`/`mc test`/`-run`: runs in memory, nothing is distributed |
 | `lib/libtcc1.c` | GPL-2.0-or-later **with linking exception** (libgcc style) | long long / float conversion helpers (x86_64) |
-| `lib/atomic.S` (from GCC libatomic) | GPL-3.0-or-later **WITH GCC-exception-3.1** | `<stdatomic.h>` operations |
+| `lib/atomic.S` (from GCC libatomic) | GPL-3.0-or-later **WITH GCC-exception-3.1** | atomic loads, stores and compare-exchange (`<stdatomic.h>` and the `__atomic_*` builtins) |
 | `lib/lib-arm64.c` | FSF all-permissive | arm64 (macOS/Linux) helpers |
-| `lib/va_list.c` | no header, so LGPL-2.1 | x86_64 Linux/macOS programs that use `va_arg` |
-| `lib/builtin.c`, `lib/stdatomic.c`, `lib/alloca.S`, `lib/alloca-bt.S`, `lib/dsohandle.c`, `lib/armflush.c` | no header, so LGPL-2.1 | `__builtin_*` bit ops, atomics, `alloca`, `__dso_handle` (Linux), cache flush (arm64 Linux) |
-| `lib/tcov.c` | no header, so LGPL-2.1 | only with `-ftest-coverage` |
-| `lib/bcheck.c` (`bcheck.o`), `lib/bt-exe.c` (includes `src/tccrun.c`), `lib/bt-log.c`, `lib/bt-dll.c` | LGPL-2.1 (explicit header in `bcheck.c`/`tccrun.c`; others no header) | only with `-b` (bounds checking) or `-bt` (backtraces) |
-| `lib/runmain.c` (`runmain.o`) | no header, so LGPL-2.1 | only `mc run`/`mc test`/`-run`: runs in memory, nothing is distributed |
-| `include/*.h` (`tccdefs.h`, `stdarg.h`, `stddef.h`, `float.h`, `stdbool.h`, `stdalign.h`, `stdnoreturn.h`, `tgmath.h`), `tcclib.h` | no header, so LGPL-2.1 | macros, typedefs and declarations only (see below) |
+| `lib/bcheck.c` (`bcheck.o`) | LGPL-2.1 (explicit header) | only with `-b` (bounds checking) |
+| `lib/bt-exe.c` (`bt-exe.o`, includes `src/tccrun.c`) | LGPL-2.1 (explicit header in `tccrun.c`) | only executables linked with `-bt` (or `-b`); not used by `mc run`/`mc test`, whose in-memory backtraces come from the tcc inside `mc` |
+| `include/tccdefs.h` | no header, so LGPL-2.1 | included into every translation unit: macros, typedefs and declarations only (see below) |
 | `include/stdatomic.h` (derived from clang) | Apache-2.0 WITH LLVM-exception | macros and declarations |
 | `include/varargs.h`, `win32/include/**` (mingw-w64 headers) | public domain ("no copyright assigned") | Windows headers |
 | `win32/include/tcc/tcc_libm.h` (included by Windows `math.h`) | musl MIT for the marked part, rest no header, so LGPL-2.1 | Windows: inline math functions are compiled into programs that call them |
-| `src/runtime/include/mc/*` (first-party) | MIT OR Apache-2.0 | `<mc/test.h>` test runners |
+| `src/runtime/include/*.h` (`stdarg.h`, `stddef.h`, `float.h`, `stdbool.h`, `stdalign.h`, `stdnoreturn.h`, `tgmath.h`; staged over TinyCC's copies) and `src/runtime/include/mc/*` | MIT OR Apache-2.0 (first-party) | standard headers; `<mc/test.h>` test runners |
+
+TinyCC's `tcclib.h` is no longer shipped (nothing in mc used it).
 
 `win32/lib/*.def` are not shipped: tcc reads import tables from the system
 DLLs.
@@ -204,30 +218,34 @@ offer the same source.
 ## Obligations for programs compiled with mc
 
 Compiling with mc puts no license on your source code. The license question
-is only about the TinyCC runtime pieces from table (b) that end up in your
-binary:
+is only about the runtime pieces from table (b) that end up in your binary:
 
+- mc's own runtime (startup code, `__chkstk`, `alloca`, `__va_arg`, the bit
+  builtins, atomic helpers, `__dso_handle`, the coverage writer, `bt-log.o`,
+  `bt-dll.o`) is MIT OR Apache-2.0, like the rest of mc. That covers
+  everything a program built without `-b`/`-bt` gets from the runtime
+  objects, apart from the exception-licensed files in the next point.
 - `libtcc1.c` (linking exception), `atomic.S` (GCC Runtime Library
   Exception) and `lib-arm64.c` (permissive) impose no conditions on the
   programs they are linked into.
 - Headers contribute macros, typedefs and declarations. LGPL-2.1 §5 lets
   programs use such header material without restriction (also small inline
-  functions up to ten lines). `stdatomic.h`'s LLVM exception waives
-  attribution for compiled output.
-- **Review: plain-LGPL runtime objects.** Several `libtcc1.a` members have no
-  license header and so fall under LGPL-2.1 without any linking exception.
-  The most important is the **Windows startup code (`crt1.c` and friends),
-  which is in every Windows executable and DLL mc builds**. Others are
-  `va_list.c` (any x86_64 Linux/macOS program using `va_arg`), `builtin.c`,
-  `stdatomic.c`, `alloca*.S`, `chkstk.S` and `dsohandle.c`, plus
-  `bcheck.c`/`bt-*.c` when you build with `-b`/`-bt`. Read strictly, a
-  binary distributed with these statically linked carries LGPL-2.1 §6
-  duties: it must ship the LGPL notice and let recipients relink, for
-  example by providing the program's object files. These files are small
-  compiler-support shims, but no TinyCC file grants an exception for them.
-  Options: accept and document it, replace these objects with first-party
-  MIT implementations, or get a runtime exception (or confirmation that
-  `RELICENSING` covers these files) from the TinyCC authors.
+  functions up to ten lines); this is what `tccdefs.h`, the one TinyCC
+  header without its own license that every program still includes,
+  contributes. `stdatomic.h`'s LLVM exception waives attribution for
+  compiled output. The standard headers (`stdarg.h`, `stddef.h`,
+  `float.h`, ...) are mc's own.
+- **Review: `-b` and `-bt` executables.** Bounds checking (`-b`) links
+  TinyCC's `bcheck.o`, and an executable linked with `-bt` (or `-b`) gets
+  `bt-exe.o`, which compiles TinyCC's `tccrun.c` backtrace engine into the
+  program. Both are LGPL-2.1 without a linking exception, so a binary
+  distributed with them statically linked carries LGPL-2.1 §6 duties (ship
+  the LGPL notice and let recipients relink, for example by providing the
+  program's object files). These are debugging builds; release builds
+  without `-b`/`-bt` do not contain them. A DLL built with `-bt`/`-b` gets
+  only mc's `bt-dll.o` and uses the engine in the executable that loads it.
+  `mc run` and `mc test` use `-bt` in memory only, with the engine inside
+  `mc`, so nothing is distributed.
 - **Review: Windows `tcc_libm.h`.** Programs that call the math functions it
   implements inline get compiled musl-derived code, whose MIT license asks
   for its notice in copies of "substantial portions". Code that is not from
@@ -239,7 +257,10 @@ binary:
 
 ## Open items
 
-- **Review:** the plain-LGPL runtime objects linked into user programs (above).
+- **Review:** the LGPL runtime objects that remain, linked only with
+  `-b`/`-bt` (above): document it, replace `bt-exe.o` (a clean-room interface
+  description exists for it) and `bcheck.o`, or get an exception from the
+  TinyCC authors.
 - **Review:** the §6(a)+(d) source-offer approach for the `mc` binary (above).
 - **Review:** files the TinyCC fork adds (`ztcc.zig`, `scripts/*.py`,
   `bench/**`) have no license header. The fork's README puts the repository

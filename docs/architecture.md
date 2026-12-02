@@ -54,12 +54,19 @@ compilations with its own internal lock.
 
 ## Runtime embedding
 
-`mc` statically embeds a compiled TinyCC runtime (`libtcc1.a` + headers,
-tarred as `mc-runtime.tar`) so a plain `mc` binary can compile/run C without
-a separate install step. `scripts/build.py` self-compiles this runtime
-per-target (Linux/macOS/Windows, x86_64/arm64) before building `mc.zig`,
-which is why every build path needs one `just build` before Zig unit tests
-can link (`mc.zig` imports the runtime archive as a Zig module).
+`mc` statically embeds a compiled tcc runtime (`libtcc1.a`, the loose
+`runmain.o`/`bt-*.o`/`bcheck.o` objects and headers, tarred as
+`mc-runtime.tar`) so a plain `mc` binary can compile/run C without a
+separate install step. Most of it is mc's own code: the support objects in
+`src/runtime/lib/` (Windows startup in `win32/`) and the standard headers in
+`src/runtime/include/`, which replace TinyCC's files of the same name; only
+the files in `TINYCC_RUNTIME_SOURCES` (`scripts/build.py`) and `tccdefs.h`,
+`stdatomic.h` and the Windows CRT headers still come from TinyCC.
+`scripts/build.py` self-compiles this runtime per-target
+(Linux/macOS/Windows, x86_64/arm64) with the freshly built tcc before
+building `mc.zig`, which is why every build path needs one `just build`
+before Zig unit tests can link (`mc.zig` imports the runtime archive as a
+Zig module). The runtime is exercised by `tests/test_runtime.py`.
 
 At runtime, `mc` extracts the embedded tarball to a per-version/arch/os
 cache directory (`%LOCALAPPDATA%\mc\...` on Windows, XDG-equivalent
