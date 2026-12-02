@@ -20,12 +20,13 @@ from _env import (
 # Most are mc's own MIT OR Apache-2.0 sources under src/runtime/lib/ (paths
 # relative to it). The names in TINYCC_RUNTIME_SOURCES are taken from
 # TinyCC's lib/ instead: permissively or exception-licensed helpers
-# (libtcc1.c, atomic.S, lib-arm64.c) and the LGPL bounds checker and
-# backtrace engine (bcheck.c, bt-exe.c), which are only linked with -b/-bt.
+# (libtcc1.c, atomic.S, lib-arm64.c) and the LGPL bounds checker (bcheck.c),
+# which is only linked with -b. bt-exe.c (the -bt backtrace engine) is mc's
+# own and #includes its helpers from src/runtime/lib/bt/.
 # Object names come from the source stem, so stems must stay unique, and the
 # loose objects keep the exact names tcc asks for (runmain.o, bt-log.o, ...).
 RUNTIME_LIB_DIR = ROOT / "src" / "runtime" / "lib"
-TINYCC_RUNTIME_SOURCES = {"libtcc1.c", "atomic.S", "lib-arm64.c", "bcheck.c", "bt-exe.c"}
+TINYCC_RUNTIME_SOURCES = {"libtcc1.c", "atomic.S", "lib-arm64.c", "bcheck.c"}
 COMMON_ARCHIVE = [
     "atomic-rmw.c", "atomic.S", "bitops.c", "stackalloc.S", "stackalloc-bound.S", "coverage.c",
 ]
