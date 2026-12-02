@@ -401,8 +401,9 @@ def redirect_test(tmp):
         res = subprocess.run(f'"{mc_bin}" {cmd} 2>> out.txt', shell=True, cwd=cwd, env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=120)
         assert res.returncode != 0, cmd
-    in_order(read(), ["pre-filled line\n", "thread-local storage not supported with -run",
-                      "mc run: note: thread-local variables", "a.c: would be reformatted",
+    tls_lines = (["thread-local variables are not supported on macOS yet"] if sys.platform == "darwin"
+                 else ["thread-local storage not supported with -run", "mc run: note: thread-local variables"])
+    in_order(read(), ["pre-filled line\n", *tls_lines, "a.c: would be reformatted",
                       "mc run: unknown flag '--bogus'"], "mc ... 2>> file")
 
 
