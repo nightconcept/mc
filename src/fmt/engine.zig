@@ -1466,7 +1466,11 @@ const Engine = struct {
         // `#define NAME (x)`: an object-like macro whose body starts with `(`.
         if (C.t.in_pp and k >= 3 and e.kind(k - 3) == .hash and e.isW(k - 2, "define")) return 1;
 
+        // Adjacent identifiers and string literals (`_ "x"`, `"x" _`).
+        if ((pk == .ident and ck == .string) or (pk == .string and ck == .ident)) return 1;
         if (ck == .punct) {
+            // An empty macro argument: `t(6, , 7)`.
+            if (eql(c, ",") and pk == .punct and eql(p, ",")) return 1;
             if (eql(c, ",") or eql(c, ";")) return 0;
         }
         if (pk == .punct) {
@@ -1664,7 +1668,7 @@ const Engine = struct {
             if (e.toks[k].role == .braced_rbrace) if (e.prevCode(e.lines.items[a].first, @intCast(k))) |pc| if (e.isP(pc, ",")) return false;
             // So does a kept break between adjacent string literals.
             if (k > e.lines.items[a].first and e.toks[k].t.kind == .string and e.toks[k - 1].t.kind == .string and
-                e.toks[k].t.nl_before > 0 and e.style.break_adjacent_string_literals) return false;
+                e.style.break_adjacent_string_literals) return false;
         }
         const limit = e.style.column_limit;
         return limit == 0 or e.indentOf(e.lines.items[a]) + w <= limit;
@@ -2048,11 +2052,14 @@ const Engine = struct {
         if (t.t.kind == .eod) return false;
         if (prev.t.kind == .line_comment) return true;
         const l = e.lines.items[t.line];
+        // BreakAdjacentStringLiterals: `"a" "b"` always breaks (outside
+        // directives; macro bodies, which would need a `\`, not yet).
+        if (prev.t.kind == .string and t.t.kind == .string and e.style.break_adjacent_string_literals and
+            !t.t.in_pp and !l.joined) return true;
         const newline = t.t.nl_before > 0 or (t.t.esc_nl_before and l.in_macro);
         if (!newline) return false;
         if (t.t.nl_before > 1 and k != l.first and e.style.max_empty_lines_to_keep > 0) return true;
         if (l.joined) return false;
-        if (prev.t.kind == .string and t.t.kind == .string and e.style.break_adjacent_string_literals) return true;
         return prev.t.kind == .block_comment;
     }
 

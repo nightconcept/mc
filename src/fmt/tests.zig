@@ -1128,3 +1128,32 @@ test "trailing comment width ignores trailing spaces" {
         \\
     );
 }
+
+test "adjacent string literals always break" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\const char *u = "abc" "def";
+        \\void f(void) { g("a" "b", x); }
+        \\
+    ,
+        \\const char *u = "abc"
+        \\                "def";
+        \\void f(void) {
+        \\  g("a"
+        \\    "b",
+        \\    x);
+        \\}
+        \\
+    );
+}
+
+test "identifiers next to strings and empty macro arguments" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\__asm__(_"callx4: call "_"x4; ret;");
+        \\int j[] = {t(1, 2, 3), t(6,, 7), t(10,, ), t(,, 12)};
+        \\
+    ,
+        \\__asm__(_ "callx4: call " _ "x4; ret;");
+        \\int j[] = {t(1, 2, 3), t(6, , 7), t(10, , ), t(, , 12)};
+        \\
+    );
+}
