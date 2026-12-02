@@ -33,3 +33,9 @@ C toolchain:
 See [docs/editors.md](https://github.com/nightconcept/mc/blob/main/docs/editors.md)
 for installation, conflicts with the Microsoft C/C++ and clangd extensions,
 and other editors.
+
+## License
+
+MIT OR Apache-2.0 (see `LICENSE`). The bundled npm packages' licenses are in
+`THIRD_PARTY_NOTICES.txt`; after changing dependencies, run `npm run bundle`
+and `npm run notices` (`npm run check-notices` fails if it is stale).

@@ -121,16 +121,27 @@ treats TinyCC as LGPL throughout.
 
 ### (c) The VS Code extension (`editors/vscode/`)
 
-`dist/extension.js` bundles its runtime dependencies (from
-`package-lock.json`): `vscode-languageclient` 12.0.0, `vscode-jsonrpc`,
-`vscode-languageserver-protocol`, `vscode-languageserver-types`,
-`vscode-languageserver-textdocument` (all MIT), `semver` (ISC),
-`brace-expansion` and `balanced-match` (MIT), and `minimatch` and
-`@isaacs/nonrecursive-glob-match` (BlueOak-1.0.0). **Review:** these licenses
-require their notices to accompany the bundle. The `.vsix` currently ships
-only the extension's own `LICENSE`. Add a notices file before the extension
-is published. The CI `.vsix` is a build artifact and is not a release asset
-today.
+`dist/extension.js` bundles these npm packages (the esbuild metafile's
+inputs, as of `package-lock.json`): `vscode-languageclient` 12.0.0,
+`vscode-jsonrpc` 10.0.2, `vscode-languageserver-protocol` 3.18.7,
+`vscode-languageserver-types` 3.18.6, `vscode-languageserver-textdocument`
+1.0.16, `balanced-match` 4.0.4 and `brace-expansion` 5.1.2 (all MIT),
+`semver` 7.8.6 (ISC), and `minimatch` 11.0.10 and
+`@isaacs/nonrecursive-glob-match` 1.1.0 (BlueOak-1.0.0). Their licenses
+require the notices to accompany the bundle, so the `.vsix` ships
+`THIRD_PARTY_NOTICES.txt` next to the extension's own `LICENSE`. It lists each
+package's name, version and license with the full text of its `LICENSE*`
+(and the Microsoft `thirdpartynotices.txt` files the `vscode-*` packages
+carry).
+
+`esbuild.mjs` writes the bundle's metafile to `dist/meta.json`, and
+`editors/vscode/scripts/notices.mjs` (`npm run notices`) builds the notices
+file from the packages that appear in it, reading from `node_modules`.
+`npm run check-notices` fails if the committed file differs from what the
+current bundle needs. CI runs it after the build, and `vscode:prepublish`
+runs it before `vsce package`, so a dependency change that is not followed
+by `npm run notices` breaks the build. The CI `.vsix` is a build artifact
+and is not a release asset today.
 
 ## What each release ships (LGPL-2.1 compliance for `mc`)
 
@@ -234,7 +245,6 @@ binary:
   `bench/**`) have no license header. The fork's README puts the repository
   under LGPL-2.1. Decide whether that build glue should say so per file or
   be MIT OR Apache-2.0 like mc. None of it is compiled into mc.
-- **Review:** `.vsix` third-party notices (section (c)).
 - glibc's `LICENSES` notices file is not included in `THIRD_PARTY_NOTICES`.
   The glibc pieces Zig links into the Linux `mc` (start files) are LGPL with
   the unlimited-link exception, so the BSD-style notices in that file should
