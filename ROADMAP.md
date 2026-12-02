@@ -80,6 +80,10 @@ needs no external tools. The clangd bridge stays available behind
       per-test crash isolation, `--watch`, parallel `-j`, JUnit reporter.
 - [ ] Per-test timeout (a hanging test blocks its runner).
 
+- [ ] `mc add` fails from very deep directories on Windows (git fetch into
+      the package cache hits the 260-char path limit); consider
+      `core.longpaths` or a shorter cache layout.
+
 ### Shipping 0.1.0
 - [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
       `edge` tags from GitHub; `v0.1.0` will be the first release.
