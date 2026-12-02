@@ -268,7 +268,10 @@ test "Watcher reports the first changed file once writes settle" {
     try tmp.dir.writeFile(io, .{ .sub_path = "src/notes.txt", .data = "" });
     try std.testing.expectEqual(@as(?[]const u8, null), try w.poll(io));
 
-    try tmp.dir.writeFile(io, .{ .sub_path = "src/main.c", .data = "int main(void) { return 1; }\n" });
+    // Change the size too: on Windows a rewrite right after the baseline can
+    // keep the same mtime (coarse timestamp ticks), and the watcher compares
+    // only size and mtime.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/main.c", .data = "int main(void) { return 10; }\n" });
     try std.testing.expectEqualStrings("src/main.c", (try w.poll(io)).?);
     try std.testing.expectEqual(@as(?[]const u8, null), try w.poll(io));
 
