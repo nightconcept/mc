@@ -133,6 +133,7 @@ def smoke_test():
         package_init_test(tmp)
         package_dependency_test(tmp)
         long_path_test(tmp)
+        unicode_path_test(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -365,6 +366,32 @@ def long_path_test(tmp):
     res = mc("build", "-I", str(inc), str(main_c), "-o", str(proj / "direct.exe"))
     assert res.returncode == 0, res.stdout + res.stderr
     assert subprocess.run([str(proj / "direct.exe")]).returncode == 42
+
+
+def unicode_path_test(tmp):
+    """Non-ASCII source, header and argument paths compile and open (on
+    Windows this relies on mc.exe's UTF-8 active code page)."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    d = tmp / "naïve-日本"
+    d.mkdir()
+    (d / "hé.h").write_text("#define V 7\n", encoding="utf-8")
+    (d / "dätä.txt").write_text("x", encoding="utf-8")
+    main_c = d / "mäin.c"
+    main_c.write_text(
+        '#include <stdio.h>\n#include "hé.h"\n'
+        'int main(int argc, char **argv) {\n'
+        '    FILE *f = argc > 1 ? fopen(argv[1], "r") : NULL;\n'
+        '    if (f) fclose(f);\n'
+        '    return argc > 1 ? (f ? V : 1) : V;\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    res = subprocess.run([str(mc_bin), "run", str(main_c), "--", str(d / "dätä.txt")], capture_output=True)
+    assert res.returncode == 7, res.stdout + res.stderr
+    out = d / f"öut{EXE}"
+    res = subprocess.run([str(mc_bin), "build", str(main_c), "-o", str(out)], capture_output=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert subprocess.run([str(out)]).returncode == 7
 
 
 def test_command_test(tmp):

@@ -6,6 +6,9 @@
       <!-- Lets tcc's C-runtime open()/fopen() reach files past MAX_PATH (260)
            when the system has LongPathsEnabled=1. -->
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <!-- mc hands tcc UTF-8 paths; with UTF-8 as the process code page the
+           C runtime's narrow file calls take them as-is (Windows 10 1903+). -->
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
     </windowsSettings>
   </application>
 </assembly>
