@@ -111,6 +111,24 @@ jobs:
           path: dist/mc-${{ matrix.artifact }}
           if-no-files-found: error
           retention-days: 7
+      # LGPL-2.1 compliance (docs/licensing.md): the license files every zip
+      # carries plus the exact TinyCC source this build compiled. Staged once,
+      # on Linux: every platform builds the same pinned TinyCC tree.
+      - name: Stage license notices and TinyCC source
+        if: matrix.name == 'linux-x64'
+        run: python3 scripts/package.py --source
+      - name: Upload license notices and TinyCC source
+        if: matrix.name == 'linux-x64'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mc-legal
+          path: |
+            dist/LICENSE-MIT
+            dist/LICENSE-APACHE
+            dist/THIRD_PARTY_NOTICES
+            dist/tinycc-src-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
   windows:
     name: windows-x64
@@ -175,17 +193,42 @@ jobs:
           echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
 
           cd dist
+          # License files every zip carries, and the exact TinyCC source
+          # (both from the mc-legal artifact; see docs/licensing.md).
+          NOTICES="LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES"
+          for f in $NOTICES; do
+            test -s "$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          set -- tinycc-src-*.tar.gz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "::error::expected exactly one tinycc-src-*.tar.gz, got: $*"
+            exit 1
+          fi
+          echo "tinycc_src=$1" >> $GITHUB_OUTPUT
+
           chmod +x mc-linux-x64 mc-macos-arm64
-          mv mc-linux-x64 mc && zip "mc-${TAG_NAME}-linux-x64.zip" mc && rm mc
-          mv mc-macos-arm64 mc && zip "mc-${TAG_NAME}-macos-arm64.zip" mc && rm mc
-          mv mc-windows-x64.exe mc.exe && zip "mc-${TAG_NAME}-windows-x64.zip" mc.exe && rm mc.exe
+          mv mc-linux-x64 mc && zip "mc-${TAG_NAME}-linux-x64.zip" mc $NOTICES && rm mc
+          mv mc-macos-arm64 mc && zip "mc-${TAG_NAME}-macos-arm64.zip" mc $NOTICES && rm mc
+          mv mc-windows-x64.exe mc.exe && zip "mc-${TAG_NAME}-windows-x64.zip" mc.exe $NOTICES && rm mc.exe
           ls -la
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${{ steps.release_info.outputs.tag }}"
-          gh release create "$TAG_NAME" dist/*.zip \
+          SRC="${{ steps.release_info.outputs.tinycc_src }}"
+          DOC="https://github.com/${GITHUB_REPOSITORY}/blob/${TAG_NAME}/docs/licensing.md"
+          {
+            echo "mc ${TAG_NAME}, built from ${GITHUB_SHA}."
+            echo
+            echo "mc is licensed under MIT OR Apache-2.0. Each binary statically links"
+            echo "TinyCC, which is licensed under LGPL-2.1. The exact TinyCC source the"
+            echo "binaries were built from is attached as ${SRC}; the complete mc source"
+            echo "is this tag's source archive. Each zip carries THIRD_PARTY_NOTICES."
+            echo "See [docs/licensing.md](${DOC}) for the licenses and for rebuilding"
+            echo "mc against a modified TinyCC."
+          } > notes.md
+          gh release create "$TAG_NAME" dist/*.zip "dist/${SRC}" \
             --title "mc $TAG_NAME" \
-            --notes "mc $TAG_NAME, built from ${GITHUB_SHA}." \
+            --notes-file notes.md \
             --target "$GITHUB_SHA"
