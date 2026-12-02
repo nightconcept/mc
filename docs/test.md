@@ -149,7 +149,8 @@ problem matcher picks them up.
 ## Inline tests and `mc build`
 
 `mc test` compiles everything with `MC_TEST` defined; `TEST(name)` then
-registers a test (via `__attribute__((constructor))`). Everywhere else
+registers a test (via a constructor, spelled `__attribute((constructor))` so
+a `#define __attribute__(x)` in earlier code can't drop it). Everywhere else
 (`mc build`, `mc run`, `mc build -c`) `TEST(name)` expands to an unused
 `static inline` function, which tcc never compiles or emits: no test code,
 strings, or references to the runner reach the binary, with no `#ifdef`

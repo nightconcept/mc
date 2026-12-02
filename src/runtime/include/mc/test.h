@@ -9,8 +9,11 @@
  *   }
  *
  * Tests live in `*.test.c` files or inline in ordinary sources. `mc test`
- * compiles with MC_TEST defined, so TEST(name) registers a test (via
- * __attribute__((constructor))). Everywhere else -- `mc build`, `mc run` --
+ * compiles with MC_TEST defined, so TEST(name) registers a test (via a
+ * constructor, spelled `__attribute` rather than `__attribute__`: code that
+ * does `#define __attribute__(x)` for compilers it doesn't know -- as glibc's
+ * <sys/cdefs.h> did for tcc before 2.43 -- can't drop it, which would leave
+ * `mc test` finding no tests). Everywhere else -- `mc build`, `mc run` --
  * TEST(name) becomes an unused `static inline` function, which tcc never
  * emits: no test code, strings, or references to the runner reach the binary.
  * Helpers used only by tests should be `static inline` for the same reason.
@@ -63,7 +66,7 @@ int mc_test__mem(const void *a, const void *b, size_t n, const char *expr, const
 #define TEST(name)                                                                                                    \
     static void mc_test_fn_##name(void);                                                                              \
     static mc_test mc_test_rec_##name = {#name, __FILE__, __BASE_FILE__, __LINE__, mc_test_fn_##name, 0};            \
-    static void mc_test_reg_##name(void) __attribute__((constructor));                                                \
+    static void mc_test_reg_##name(void) __attribute((constructor));                                                  \
     static void mc_test_reg_##name(void) { mc_test__register(&mc_test_rec_##name); }                                 \
     static void mc_test_fn_##name(void)
 #else
