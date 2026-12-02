@@ -83,6 +83,7 @@ test {
     _ = @import("documents.zig");
     _ = @import("ctoken.zig");
     _ = @import("csyntax.zig");
+    _ = @import("index.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;
