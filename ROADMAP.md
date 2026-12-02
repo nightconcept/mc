@@ -64,6 +64,19 @@ needs no external tools. The clangd bridge stays available behind
       a summary and exits non-zero on failure. Filters by name. See
       [docs/test.md](docs/test.md).
 - [ ] Verify `mc test` on Linux and macOS (only exercised on Windows so far).
+- [~] Test ergonomics v2: `*.test.c` files anywhere (excluded from builds),
+      inline `TEST` blocks in source files (Zig/Rust style, stripped from
+      `mc build`), type-generic `EXPECT_*`/`ASSERT_*` via `_Generic`,
+      `ASSERT` from helpers, labelled actual/expected output with a failures
+      summary and timing, per-test crash isolation, `--watch`, parallel `-j`.
+
+### Licensing
+- [x] First-party code (cli, lsp, packages, runtime `mc/` headers, VS Code
+      extension) is `MIT OR Apache-2.0`; the `.vsix` ships the license.
+- [ ] TinyCC is LGPL-2.1 and statically linked into `mc`: release assets
+      must meet LGPL terms (ship or point to the exact tinycc source and
+      allow relinking), and the runtime pieces linked into user programs
+      (`libtcc1.a`, headers) need their terms checked and documented.
 
 ## 0.2.0 — packages for real: stdlib and registry
 
