@@ -24,7 +24,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/didOpen` | Stores the buffer and publishes diagnostics. |
 | `textDocument/didChange` | Full-text sync only (the last change's `text` wins). |
 | `textDocument/didClose` | Drops the buffer and publishes an empty list so the problems clear. |
-| `textDocument/publishDiagnostics` | Sent by the server after open/change, with the document `version`. |
+| `textDocument/publishDiagnostics` | Sent by the server after open/change, with the document `version`: tcc's errors and warnings (up to 5 errors, see below), narrowed to the token a message names when it can be found, plus one faded hint per inactive preprocessor region (severity 4, `tags: [1]` = `Unnecessary`, message `inactive preprocessor region`). |
 | `textDocument/documentSymbol` | Hierarchical `DocumentSymbol[]`: functions, globals, typedefs, macros, struct/union/enum tags with their members and enum constants as children. `detail` is the one-line declaration. |
 | `workspace/symbol` | `SymbolInformation[]` over the project's files (see below), matched case-insensitively by exact name, prefix, substring, then subsequence; at most 500 results. A function or global with a definition is listed once, at the definition. |
 | `textDocument/definition` | `Location[]` for the identifier under the cursor (see the lookup order below), or the header itself on an `#include` line. `null` when nothing matches. |
@@ -35,8 +35,9 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/prepareRename` | `{range, placeholder}` for the identifier, `null` when the cursor is not on one, or a `RequestFailed` (-32803) error saying why it can't be renamed (keyword, declared outside the project, no declaration). |
 | `textDocument/rename` | `WorkspaceEdit` replacing every occurrence. `documentChanges` (with each open buffer's `version`, `null` for files on disk) when the client advertises `workspace.workspaceEdit.documentChanges`, else `changes`. Refused with `RequestFailed` for an invalid or keyword new name, or a name that would clash (see below). |
 | `textDocument/signatureHelp` | One `SignatureInformation` for the call around the cursor: the function's declaration (or `NAME(a, b)` for a function-like macro), its parameters as label offsets, the doc comment, and `activeParameter`. Trigger characters `(` and `,`; retrigger `)`. `null` outside a call. |
-| `textDocument/semanticTokens/full`, `/full/delta`, `/range` | Every identifier classified (see below). Token types `type` (typedefs), `struct` (also unions), `enum`, `enumMember`, `function`, `macro`, `variable`, `parameter`, `property` (members); modifiers `declaration`, `definition`, `readonly`, `static`, `defaultLibrary`. Keywords, literals and comments are left to the editor's grammar. `full/delta` answers with one edit against the previous result, or full tokens when the client's `previousResultId` is not the last one sent. |
-| `textDocument/inlayHint` | Parameter names before call arguments (`InlayHintKind.Parameter`, label `name:`, `paddingRight`) in the requested range (see below). |
+| `textDocument/semanticTokens/full`, `/full/delta`, `/range` | Every identifier classified (see below). Token types `type` (typedefs), `struct` (also unions), `enum`, `enumMember`, `function`, `macro`, `variable`, `parameter`, `property` (members); modifiers `declaration`, `definition`, `readonly`, `static`, `defaultLibrary`. Keywords, literals and comments are left to the editor's grammar. Nothing in inactive preprocessor regions. `full/delta` answers with one edit against the previous result, or full tokens when the client's `previousResultId` is not the last one sent. |
+| `textDocument/inlayHint` | Parameter names before call arguments (`InlayHintKind.Parameter`, label `name:`, `paddingRight`) in the requested range, outside inactive regions (see below). |
+| `workspace/semanticTokens/refresh`, `workspace/inlayHint/refresh` | Sent by the server (when the client advertises `refreshSupport`) after a check changes a document's inactive regions, or when tokens or hints were served without them between an edit and its check (see below). |
 | `textDocument/foldingRange` | `{...}` blocks, multi-line `/* */` comments and runs of `//` lines, `#if`/`#ifdef` regions (each `#elif`/`#else` branch on its own) and runs of `#include` lines. With the client's `lineFoldingOnly`, a block ends on the line before its `}`. |
 | `textDocument/selectionRange` | For each position: the token (or comment, or word in a preprocessor line), then each enclosing bracket pair's contents and the pair itself, the top-level declaration, the document. |
 
@@ -64,7 +65,11 @@ All code lives in `src/lsp/`:
 - `uri.zig`: `file://` URI ⇄ native path conversion. It handles percent
   encoding, Windows drive letters (`file:///d%3A/...` becomes `D:\...`) and
   UNC hosts.
-- `diagnostics.zig`: runs libtcc and parses its messages.
+- `diagnostics.zig`: runs libtcc, parses its messages, re-compiles with
+  failing function bodies blanked for more errors, and narrows ranges to
+  the named token.
+- `inactive.zig`: the preprocessor probe for inactive `#if` regions and
+  turning its result into line ranges.
 - `ctoken.zig`: C tokenizer for the indexer, and offset ⇄ LSP position
   conversion.
 - `csyntax.zig`: declaration recognizer (symbols, includes, doc comments,
@@ -111,8 +116,109 @@ server is single-threaded anyway.
 
 Each message from tcc has the form `file:line: error|warning: text`. The line
 is 1-based and tcc gives no column. The server converts it to a 0-based
-`Diagnostic` whose range covers the trimmed text of that whole line. Severity
-is 1 (error) or 2 (warning), and `source` is `"mc"`.
+`Diagnostic`. Severity is 1 (error) or 2 (warning), and `source` is `"mc"`.
+
+**Ranges.** When the message names a token in quotes, and that token occurs
+exactly once on the reported line, the range covers just that token: the
+`X` of `... (got 'X')` (what tcc found where it expected something else),
+otherwise the first `'X'` (`'foo' undeclared`,
+`implicit declaration of function 'f'`, `include file 'x.h' not found`).
+`'X' expected` without a `got` names a token that is missing, so it isn't
+searched for. Comments and string literals on the line don't count as
+occurrences; in a preprocessor line identifiers match as whole words.
+Otherwise (no quoted token, not on the line, or more than once) the range
+covers the trimmed text of the whole line.
+
+**More than one error.** tcc stops at its first error: the error routine
+`longjmp`s out of the parser, and this tinycc version has no option to
+continue (`-Wno-error` only affects warnings; `nb_errors` merely counts).
+So after an error the server compiles again with a copy of the buffer in
+which the *function body* holding the error line is blanked: everything
+between its `{` and `}` becomes spaces, newlines kept so line numbers don't
+move. The prototype stays, so later calls still compile. It repeats until:
+
+- 5 errors are collected;
+- the extra passes have taken 100 ms (checked before each one, so the
+  budget can be overshot by one pass);
+- the error is not inside a top-level function body (a struct, a global,
+  a header problem on an `#include` line, an unbalanced brace): blanking a
+  declaration would make up errors wherever it is used, so the server
+  stops instead;
+- a pass finds nothing new.
+
+A body is a `{` at file scope that follows a `)`, with no `=` earlier in
+the statement (so compound literals don't count). That covers function
+definitions and wrappers such as `TEST(name) {`; `extern "C" {` is
+transparent. Warnings before the first error come back every pass and are
+de-duplicated. A later pass reports nothing on the lines of a body it
+blanked, braces included: those lines are blank, and on the brace lines it
+could only add what blanking caused (`function might return no value`).
+
+**Inactive regions.** After the compile, the server preprocesses the
+document once more to find the lines that `#if`/`#ifdef`/`#ifndef`/`#elif`/
+`#else` exclude, using tcc's own preprocessor with the same include paths,
+defines, `MC_TEST` and predefined macros as the compile. The input is a
+*probe* (`inactive.zig`):
+
+- every preprocessor line is kept verbatim, so `#define`, `#undef`,
+  `#include` and `#pragma push_macro` shape the macro table as in a real
+  compile; `#error`, `#warning` and `#line` are blanked;
+- everything else is blanked (spaces, newlines kept);
+- right after each conditional directive the probe inserts
+  `#warning mc-probe <k>` and a `#line` that restores the numbering.
+
+libtcc runs it with `TCC_OUTPUT_PREPROCESS` and `-bench`, which makes tcc's
+`-E` loop preprocess without printing anything (by default it would write
+to stdout, which is the LSP pipe). Branches tcc skips never execute their
+`#warning`, so the probes that are *not* reported mark the inactive
+segments. A conditional directive nested in a skipped region (skipped on
+both sides) is part of it; the directives that start and end a region are
+not. If the run stops at an error (a missing header), only the segments
+before the error line are trusted. `__TCC_PP__`, which tcc predefines only
+in preprocess mode, is undefined first.
+
+The probe's result depends only on the document's preprocessor lines (and
+the headers and defines), so it is cached per document under a hash of
+those lines: editing code doesn't re-run it, and moved lines are fine
+because the result is kept per conditional, not per line. Any change to
+another open document clears the cache (it may be a header). A header
+edited outside the editor is noticed only when the document's
+preprocessor lines change or it is reopened.
+
+Each region is published as a hint with `DiagnosticTag.Unnecessary` from
+column 0 of its first line to the end of its last, which VS Code renders
+faded (there is no standard LSP inactive-region message, and this is what
+several C servers do). Semantic tokens and inlay hints leave out
+identifiers in these regions. A request that arrives between an edit and
+its check uses the previous version's regions if the line count is
+unchanged (typing within lines, so inactive code doesn't flash colored),
+and none otherwise. The check then sends `workspace/semanticTokens/refresh`
+and `workspace/inlayHint/refresh` (when the client supports them) if the
+regions changed, or if a request went without them, so the editor asks
+again. Folding already folds each `#if` branch.
+
+Why tcc and not a `#if` evaluator in Zig: the answer depends on every macro
+in effect at that point, and those come from tcc's predefined macros
+(target, `_WIN32`, `__x86_64__`, ...), `tccdefs.h`, mc.toml defines and the
+headers the document includes, which define and undefine macros
+themselves (`tcc.h`'s `TCC_TARGET_*` logic, include guards, config
+headers). An evaluator would have to reimplement include resolution, macro
+expansion, `defined`, `__has_include` and tcc's predefines, and would drift
+from what the compiler does. The probe reuses all of that and costs one
+preprocess. A `-E` pass with line markers over the real buffer was the
+other option, but `-E` writes to a `FILE*` that libtcc's API doesn't let
+the caller set (it is stdout), and line markers only say which lines
+produced tokens, so blank and comment lines inside branches would have to
+be guessed.
+
+**Cost**, on tcc's `tccgen.c` (9,000 lines; `tcc.h` pulls in `windows.h`;
+Windows, release build), as the time from `didChange` to
+`publishDiagnostics`: a clean compile takes about 27 ms. Re-running the
+probe (a preprocessor line changed) adds about 18 ms. With errors injected
+into separate functions: 1 error 48 ms (the second pass confirms there is
+no other), 3 errors 85 ms, 6 injected errors 100 ms (capped at 5 errors,
+5 passes). Before this, the same buffers took 23 to 30 ms with one error
+reported.
 
 **Problems inside headers** are attributed to the `#include` line in the open
 document that pulled the header in (taken from tcc's
@@ -431,12 +537,21 @@ has no expression parser).
 
 ## Limitations
 
-- **One error per compile.** tcc stops at the first error, so a buffer with
-  several errors shows them one at a time. Warnings that come before the
-  first error are all reported.
-- **No columns.** Ranges cover the whole line. The error is often reported
-  on the token *after* the mistake. For example, a missing `;` is reported on
-  the next line.
+- **Errors past the first** are found only inside function bodies, at
+  most one per function and 5 in all, within the 100 ms budget (see
+  above). An error in a declaration outside a function ends the search,
+  and so does a body whose braces differ between `#if` branches. Blanking
+  a body can, rarely, change later diagnostics in a way a real compile
+  wouldn't: a function first called (implicitly declared) inside the
+  blanked body warns again at its next call.
+- **Columns are approximate.** tcc reports none; a range is narrowed only
+  when the message quotes a token that occurs once on the line. The error
+  is often reported on the token *after* the mistake: a missing `;` is
+  reported at the next token, often on the next line.
+- Inactive regions: when the probe stops at an error (a missing header),
+  regions after it are not reported. Regions of a header that changed on
+  disk outside the editor are only re-evaluated when the document's own
+  preprocessor lines change or it is reopened.
 - Only tcc's default warnings are on; `-Wall` is not passed, matching
   `mc build`.
 - Quoted includes are resolved by adding the document's directory as a
@@ -476,9 +591,9 @@ has no expression parser).
 - Semantic tokens are name-based like the rest: every member named `x` is
   a `property` wherever it is accessed, and a name the recognizer doesn't
   declare (one made by a macro, `DECLARE(foo)`) is left unclassified.
-  Preprocessor conditionals are not evaluated, so code in `#if 0` is
-  colored like live code (there is no inactive-region reporting), and when
-  two headers declare the same name differently the first one wins.
+  The name table is built from every `#if` branch (inactive regions are
+  only left out of the result), so when two headers or branches declare
+  the same name differently the first one wins.
 - The local-scope scan treats `a * b;` as a declaration of `b`, so it is
   colored as a local.
 - Signature help shows one signature (the first definition found; C has
@@ -496,10 +611,9 @@ These are the gaps before the `--clangd` bridge can be retired:
 - **Call hierarchy** (incoming calls from the references scan).
 - **Type-aware navigation**: resolve `p->x` by `p`'s type for definition,
   hover and references, as completion already does.
-- **Multiple diagnostics and columns**, which need changes in tcc's error
-  reporting.
-- **Inactive regions**: report `#if 0` and other disabled branches (as
-  clangd's inactive-region extension does), which needs evaluating
-  conditionals with the project's defines.
+- **Exact columns, and more than one error per function or outside
+  function bodies.** The re-compile workaround and token narrowing above
+  cover the common cases; the rest needs error recovery and column
+  tracking in tcc itself.
 - `textDocument/typeDefinition`, `implementation`-style jumps between a
   prototype and its definition, and `documentLink` for `#include` lines.
