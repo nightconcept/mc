@@ -1,13 +1,19 @@
 name: Release
 
+# Publishes the v<version> GitHub release, where <version> is build.zig.zon's
+# .version (mc's single version source). Runs on every push to main and on
+# manual dispatch; if tag v<version> already exists it does nothing, so a
+# release is cut by merging a .version bump to main.
 on:
-  schedule:
-    - cron: '0 0 * * 1,4'
+  push:
+    branches: [main]
   workflow_dispatch:
 
+# Queue instead of cancel: a cancelled run could die mid-publish, and a queued
+# run re-checks the tag, so it skips once the earlier run has published.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -25,26 +31,36 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Inspect tag & changes
+      - name: Resolve version & check tag
         id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          DATE_STR=$(date +'%Y.%m.%d')
-          SHORT_HASH="${GITHUB_SHA::7}"
-          TAG_NAME="${DATE_STR}-mc-${SHORT_HASH}"
-          echo "tag=${TAG_NAME}" >> $GITHUB_OUTPUT
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Releases are only published from main (ref: $GITHUB_REF). Skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              echo "Release $TAG_NAME already exists for main HEAD. Skipping scheduled build."
-              echo "skip=true" >> $GITHUB_OUTPUT
-            else
-              echo "skip=false" >> $GITHUB_OUTPUT
-            fi
+          VERSION=$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)
+          if ! printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "::error::could not read a valid .version from build.zig.zon (got '$VERSION')"
+            exit 1
+          fi
+          TAG_NAME="v${VERSION}"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+          # ls-remote --exit-code exits 0 if the tag exists and 2 if it does
+          # not; anything else is a real failure, not "missing".
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/${TAG_NAME}" >/dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "Tag ${TAG_NAME} already exists. Nothing to release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 2 ]; then
+            echo "Tag ${TAG_NAME} not found. Building release."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Force build requested via workflow_dispatch."
-            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "::error::git ls-remote failed (exit $rc)"
+            exit 1
           fi
 
   unix:
@@ -160,9 +176,9 @@ jobs:
 
           cd dist
           chmod +x mc-linux-x64 mc-macos-arm64
-          mv mc-linux-x64 mc && zip "${TAG_NAME}-linux-x64.zip" mc && rm mc
-          mv mc-macos-arm64 mc && zip "${TAG_NAME}-macos-arm64.zip" mc && rm mc
-          mv mc-windows-x64.exe mc.exe && zip "${TAG_NAME}-windows-x64.zip" mc.exe && rm mc.exe
+          mv mc-linux-x64 mc && zip "mc-${TAG_NAME}-linux-x64.zip" mc && rm mc
+          mv mc-macos-arm64 mc && zip "mc-${TAG_NAME}-macos-arm64.zip" mc && rm mc
+          mv mc-windows-x64.exe mc.exe && zip "mc-${TAG_NAME}-windows-x64.zip" mc.exe && rm mc.exe
           ls -la
       - name: Create GitHub Release
         env:
@@ -170,6 +186,6 @@ jobs:
         run: |
           TAG_NAME="${{ steps.release_info.outputs.tag }}"
           gh release create "$TAG_NAME" dist/*.zip \
-            --title "$TAG_NAME" \
-            --notes "Release build $TAG_NAME generated from ${GITHUB_SHA}." \
+            --title "mc $TAG_NAME" \
+            --notes "mc $TAG_NAME, built from ${GITHUB_SHA}." \
             --target "$GITHUB_SHA"

@@ -30,7 +30,19 @@ distinct from the `mc build`/`mc run` CLI commands, which compile a
 version. `scripts/build.py` stamps it into the binary (alongside the TinyCC
 version from its `VERSION` file), so `mc --version` / `mc -V` prints e.g.
 `mc 0.1.0 (tcc 0.9.28rc)`; `mc tcc -v` still reports the raw tcc driver
-version.
+version. The release workflow reads the same field: merging a version bump
+to `main` publishes the `v<version>` GitHub release (see
+[Releases](#releases)).
+
+## Releases
+
+`.github/workflows/release.yml` runs on every push to `main` (and on manual
+dispatch). It reads `.version` from `build.zig.zon` and, if the tag
+`v<version>` does not exist yet, builds the Linux/macOS/Windows artifacts
+with `just ci` and publishes them (`mc-v<version>-<platform>.zip`) as the
+`v<version>` release targeting that commit. If the tag already exists the
+workflow does nothing, so to cut a release bump `.version` in
+`build.zig.zon` and merge to `main`.
 
 ## Notes
 
