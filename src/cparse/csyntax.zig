@@ -434,7 +434,9 @@ pub const File = struct {
                 // call is not. Accept only right after a `for (`.
                 return null;
             }
-            if (boundary.isPunct(src, ';') or boundary.isPunct(src, '{') or boundary.isPunct(src, '}') or boundary.isPunct(src, '(')) return j;
+            if (boundary.isPunct(src, ';') or boundary.isPunct(src, '{') or boundary.isPunct(src, '}')) return j;
+            // `for (T x = ...`; not `f(a * b, ...)` or `cast(unsigned short, x)`.
+            if (boundary.isPunct(src, '(') and j >= 2 and toks[j - 2].kind == .identifier and std.mem.eql(u8, toks[j - 2].text(src), "for")) return j;
             return null;
         }
         // `T a = 1, b;`: walk back to the statement start at this depth.
@@ -447,7 +449,13 @@ pub const File = struct {
                 if (t.isPunct(src, '}') and depth == 0) break;
                 depth += 1;
             } else if (t.isPunct(src, '(') or t.isPunct(src, '[') or t.isPunct(src, '{')) {
-                if (depth == 0) break;
+                if (depth == 0) {
+                    // Inside `f(a, b)` or `x[a, b]` the commas separate
+                    // arguments, not declarators; only `for (` starts one.
+                    if (t.isPunct(src, '[')) return null;
+                    if (t.isPunct(src, '(') and !(k >= 2 and toks[k - 2].kind == .identifier and std.mem.eql(u8, toks[k - 2].text(src), "for"))) return null;
+                    break;
+                }
                 depth -= 1;
             } else if (t.isPunct(src, ';') and depth == 0) break;
             k -= 1;
@@ -1567,6 +1575,24 @@ test "typeof, typeof_unqual and _Atomic specifiers: globals, parameters and loca
     const fp_use = std.mem.indexOf(u8, src, "fp = 0").?;
     const fp_tok = f.identifierAt(@intCast(fp_use)).?.token.?;
     try testing.expect(f.localDeclStart(fp_tok, f.tokenStartingAt(@intCast(std.mem.indexOf(u8, src, "{").?)).?) != null);
+}
+
+test "localDeclStart: call arguments are not declarators" {
+    const src = "void f(int w) { short *d; d = (short *) g(w * H, K, 0); c(unsigned short, w); for (int i = 0, j; ; ) {} }";
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const f = try File.parse(arena.allocator(), src);
+    const lower = f.tokenStartingAt(@intCast(std.mem.indexOf(u8, src, "{").?)).?;
+    const k = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "K,").?)).?.token.?;
+    try testing.expectEqual(@as(?u32, null), f.localDeclStart(k, lower));
+    const h = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "H,").?)).?.token.?;
+    try testing.expectEqual(@as(?u32, null), f.localDeclStart(h, lower));
+    const sh = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "short,").?)).?.token.?;
+    try testing.expectEqual(@as(?u32, null), f.localDeclStart(sh, lower));
+    const i = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "i =").?)).?.token.?;
+    try testing.expect(f.localDeclStart(i, lower) != null);
+    const j = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "j;").?)).?.token.?;
+    try testing.expect(f.localDeclStart(j, lower) != null);
 }
 
 test "identifierAt rejects comments and literals" {
