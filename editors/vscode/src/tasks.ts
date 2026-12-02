@@ -41,7 +41,7 @@ export function createMcTask(
     mcTaskLabel(def),
     MC_TASK_TYPE,
     execution,
-    ["$mc"],
+    def.command === "test" ? ["$mc", "$mc-test"] : ["$mc"],
   );
   if (def.command === "build") task.group = vscode.TaskGroup.Build;
   if (def.command === "test") task.group = vscode.TaskGroup.Test;

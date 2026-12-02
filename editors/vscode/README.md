@@ -7,7 +7,8 @@ C toolchain:
 - `mc: Build`, `mc: Run`, `mc: Test`, `mc: Init Project` and
   `mc: Restart Language Server` commands.
 - `mc` tasks (`Tasks: Run Task` → `mc`) with a `$mc` problem matcher for
-  `file:line: error|warning: message` output.
+  `file:line: error|warning: message` output; the test task also uses
+  `$mc-test`, which reports failed `EXPECT_*`/`ASSERT_*` checks and crashes.
 - `mc.toml` validation and completion through a JSON schema, when the
   [Even Better TOML](https://marketplace.visualstudio.com/items?itemName=tamasfe.even-better-toml)
   extension is installed.

@@ -133,8 +133,8 @@
       "properties": {
         "sources": {
           "$ref": "#/definitions/relativePathArray",
-          "default": ["tests/**/*.c"],
-          "description": "Test files written with <mc/test.h>; each file runs as its own runner. Default: [\"tests/**/*.c\"]."
+          "default": ["**/*.test.c"],
+          "description": "Test files written with <mc/test.h>; each runs as its own runner. Default: every *.test.c in the project (skipping hidden directories, node_modules and bin/). Inline TEST()s in build sources always run; mc build never compiles *.test.c."
         },
         "include_dirs": { "$ref": "#/definitions/include_dirs" },
         "defines": { "$ref": "#/definitions/defines" },

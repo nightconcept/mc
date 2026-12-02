@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, it } from "node:test";
-import { MC_PROBLEM_REGEXP, parseDiagnostic } from "../src/problemMatcher.ts";
+import { MC_PROBLEM_REGEXP, MC_TEST_PROBLEM_REGEXP, parseDiagnostic, parseTestFailure } from "../src/problemMatcher.ts";
 
 interface Manifest {
   contributes: {
@@ -47,5 +47,35 @@ describe("$mc problem matcher", () => {
     assert.equal(parseDiagnostic("tcc: error: file 'x.c' not found"), undefined);
     assert.equal(parseDiagnostic("In file included from src/main.c:1:"), undefined);
     assert.equal(parseDiagnostic("Hello World"), undefined);
+  });
+});
+
+describe("$mc-test problem matcher", () => {
+  it("package.json uses the same regexp as the source", () => {
+    const matcher = manifest.contributes.problemMatchers.find((m) => m.name === "mc-test");
+    assert.ok(matcher, "problem matcher `mc-test` is contributed");
+    assert.equal(matcher.pattern.regexp, MC_TEST_PROBLEM_REGEXP);
+  });
+
+  it("parses an indented failed check", () => {
+    assert.deepEqual(parseTestFailure("    src/calc.test.c:12: EXPECT_EQ(add(2, 2), 5)"), {
+      file: "src/calc.test.c",
+      line: 12,
+      message: "EXPECT_EQ(add(2, 2), 5)",
+    });
+    assert.equal(parseTestFailure("src/a.test.c:3: ASSERT_NOT_NULL(p)\r")?.line, 3);
+  });
+
+  it("parses a crash location", () => {
+    const f = parseTestFailure("    src/calc.test.c:20: at mc_test_fn_divides: RUNTIME ERROR: division by zero");
+    assert.equal(f?.file, "src/calc.test.c");
+    assert.equal(f?.line, 20);
+  });
+
+  it("ignores report lines", () => {
+    assert.equal(parseTestFailure("  FAIL adds (0.1 ms)"), undefined);
+    assert.equal(parseTestFailure("      actual:   4"), undefined);
+    assert.equal(parseTestFailure("  src/calc.test.c:12: adds"), undefined);
+    assert.equal(parseTestFailure("src/main.c:3: error: ';' expected"), undefined);
   });
 });

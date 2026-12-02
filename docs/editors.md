@@ -32,6 +32,8 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
   **Restart Language Server**.
 - Tasks of type `mc` (**Tasks: Run Task** → `mc`), with the `$mc` problem
   matcher for `file:line: error: msg` / `file:line: warning: msg` output.
+  The test task adds `$mc-test`, which turns `mc test`'s failed checks
+  (`file:line: EXPECT_EQ(...)`) and crash locations into problems.
   In `tasks.json`:
 
   ```json

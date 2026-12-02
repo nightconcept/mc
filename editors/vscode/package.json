@@ -147,6 +147,22 @@
           "severity": 4,
           "message": 5
         }
+      },
+      {
+        "name": "mc-test",
+        "owner": "mc-test",
+        "source": "mc test",
+        "severity": "error",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^\\s*(.+?):(\\d+): ((?:EXPECT|ASSERT)_[A-Z_]+\\(.*\\)|at .*RUNTIME ERROR: .*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        }
       }
     ],
     "languages": [
