@@ -1103,3 +1103,28 @@ test "always break before multiline strings" {
         \\
     );
 }
+
+test "pragma arguments are spaced like code" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#pragma pack(push,1)
+        \\#pragma warning(disable:4996)
+        \\#pragma comment(lib,"ws2_32.lib")
+        \\#pragma once
+        \\
+    ,
+        \\#pragma pack(push, 1)
+        \\#pragma warning(disable : 4996)
+        \\#pragma comment(lib, "ws2_32.lib")
+        \\#pragma once
+        \\
+    );
+}
+
+test "trailing comment width ignores trailing spaces" {
+    try expectFormat("{BasedOnStyle: Google}", "int consoleplayer;          // player taking events and displaying \n" ++
+        "int totalkills, totalitems, totalsecret;    // for intermission \n",
+        \\int consoleplayer;                        // player taking events and displaying
+        \\int totalkills, totalitems, totalsecret;  // for intermission
+        \\
+    );
+}

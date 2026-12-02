@@ -2531,7 +2531,8 @@ const Engine = struct {
     fn firstLineWidth(e: *const Engine, k: u32) u32 {
         const s = e.text(k);
         const line = if (std.mem.indexOfScalar(u8, s, '\n')) |n| s[0..n] else s;
-        return textWidth(line);
+        // A line comment's trailing whitespace is not printed.
+        return textWidth(if (e.toks[k].t.kind == .line_comment) std.mem.trimEnd(u8, line, " \t\r") else line);
     }
 
     fn alignCommentRange(e: *Engine, start: usize, end: usize, column: u32) void {

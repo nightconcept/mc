@@ -218,7 +218,7 @@ fn isIncludeWord(w: []const u8) bool {
 }
 
 fn isRawWord(w: []const u8) bool {
-    return std.mem.eql(u8, w, "error") or std.mem.eql(u8, w, "warning") or std.mem.eql(u8, w, "pragma") or
+    return std.mem.eql(u8, w, "error") or std.mem.eql(u8, w, "warning") or
         std.mem.eql(u8, w, "ident") or std.mem.eql(u8, w, "sccs") or std.mem.eql(u8, w, "line");
 }
 
