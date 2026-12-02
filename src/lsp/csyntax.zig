@@ -291,10 +291,7 @@ pub const File = struct {
                 const t = self.tokens[i];
                 if (t.kind != .identifier or !std.mem.eql(u8, t.text(src), name)) continue;
                 if (self.localDeclStart(i, body[0])) |decl_start| {
-                    var list: std.ArrayList(u32) = .empty;
-                    var k = decl_start;
-                    while (k <= i) : (k += 1) if (self.tokens[k].kind != .directive) try list.append(arena, k);
-                    return .{ .name_start = t.start, .name_end = t.end, .signature = try joinTokens(arena, src, self.tokens, list.items, "") };
+                    return .{ .name_start = t.start, .name_end = t.end, .signature = try self.localSignature(arena, decl_start, i) };
                 }
             }
         }
@@ -305,7 +302,7 @@ pub const File = struct {
     }
 
     /// The named parameters of the list between the tokens `params`.
-    fn parameters(self: *const File, arena: std.mem.Allocator, params: [2]u32) ![]Local {
+    pub fn parameters(self: *const File, arena: std.mem.Allocator, params: [2]u32) ![]Local {
         const src = self.text;
         var out: std.ArrayList(Local) = .empty;
         var p: Parser = .{ .a = arena, .scratch = arena, .src = src, .toks = self.tokens };
@@ -347,23 +344,68 @@ pub const File = struct {
                 // The word being typed is not a declaration yet.
                 if (t.kind != .identifier or t.end >= off) continue;
                 const decl_start = self.localDeclStart(i, body[0]) orelse continue;
-                var list: std.ArrayList(u32) = .empty;
-                var k = decl_start;
-                while (k <= i) : (k += 1) if (self.tokens[k].kind != .directive) try list.append(arena, k);
-                try out.append(arena, .{ .name_start = t.start, .name_end = t.end, .signature = try joinTokens(arena, self.text, self.tokens, list.items, "") });
+                try out.append(arena, .{ .name_start = t.start, .name_end = t.end, .signature = try self.localSignature(arena, decl_start, i) });
             }
         }
         try out.appendSlice(arena, try self.parameters(arena, func.params.?));
         return out.items;
     }
 
+    /// The declaration text of the local named by token `name`, from the
+    /// token `decl_start`: through the name, plus the rest of a `(*name)`
+    /// declarator (`int (*fp)(int a, int b)`, `char (*rows)[8]`).
+    fn localSignature(self: *const File, arena: std.mem.Allocator, decl_start: u32, name: u32) ![]const u8 {
+        const src = self.text;
+        const toks = self.tokens;
+        var last = name;
+        if (name + 2 < toks.len and toks[name + 1].isPunct(src, ')') and (toks[name + 2].isPunct(src, '(') or toks[name + 2].isPunct(src, '['))) {
+            var depth: u32 = 0;
+            var k = name + 2;
+            while (k < toks.len) : (k += 1) {
+                const t = toks[k];
+                if (t.isPunct(src, '(') or t.isPunct(src, '[')) depth += 1;
+                if (t.isPunct(src, ')') or t.isPunct(src, ']')) {
+                    depth -= 1;
+                    if (depth == 0) break;
+                }
+                if (t.isPunct(src, ';') or t.isPunct(src, '{')) break;
+            }
+            if (k < toks.len and depth == 0) last = k;
+        }
+        var list: std.ArrayList(u32) = .empty;
+        var k = decl_start;
+        while (k <= last) : (k += 1) if (toks[k].kind != .directive) try list.append(arena, k);
+        return joinTokens(arena, src, toks, list.items, "");
+    }
+
     /// If the identifier at token `i` is declared there, return the token
     /// index where its declaration statement starts.
-    fn localDeclStart(self: *const File, i: u32, lower: u32) ?u32 {
+    pub fn localDeclStart(self: *const File, i: u32, lower: u32) ?u32 {
         const src = self.text;
         const toks = self.tokens;
         if (i + 1 >= toks.len) return null;
         const next = toks[i + 1];
+        // `T (*name)(params)` or `T (*name)[N]`: a pointer to a function
+        // or an array, after type words at a statement start.
+        if (next.isPunct(src, ')') and i >= lower + 3 and toks[i - 1].isPunct(src, '*') and toks[i - 2].isPunct(src, '(') and
+            i + 2 < toks.len and (toks[i + 2].isPunct(src, '(') or toks[i + 2].isPunct(src, '[')))
+        {
+            var j = i - 2;
+            var saw_type = false;
+            while (j > lower + 1) {
+                const t = toks[j - 1];
+                if (t.kind == .directive) {
+                    j -= 1;
+                } else if (t.kind == .identifier) {
+                    if (isStatementWord(t.text(src))) return null;
+                    saw_type = true;
+                    j -= 1;
+                } else break;
+            }
+            const boundary = toks[j - 1];
+            if (saw_type and (boundary.isPunct(src, ';') or boundary.isPunct(src, '{') or boundary.isPunct(src, '}'))) return j;
+            return null;
+        }
         if (!(next.isPunct(src, '=') or next.isPunct(src, ';') or next.isPunct(src, ',') or next.isPunct(src, '[') or next.isPunct(src, ')'))) return null;
         var j = i;
         var saw_type = false;
@@ -1363,6 +1405,20 @@ test "local scope: parameters and locals" {
     try testing.expectEqualStrings("int count", param.signature);
     const items_use = f.identifierAt(@intCast(std.mem.indexOf(u8, src, "items[i]").?)).?;
     try testing.expectEqualStrings("const int *items", (try f.findLocal(arena.allocator(), items_use.token.?)).?.signature);
+
+    // A pointer-to-function local keeps its whole declarator.
+    const fp_src = "int f(void) { int (*fp)(int a, int b) = 0; return fp(1, 2); }";
+    const fp_file = try File.parse(a, fp_src);
+    defer fp_file.destroy();
+    const fp_use = fp_file.identifierAt(@intCast(std.mem.lastIndexOf(u8, fp_src, "fp").?)).?;
+    const fp = (try fp_file.findLocal(arena.allocator(), fp_use.token.?)).?;
+    try testing.expectEqualStrings("int (*fp)(int a, int b)", fp.signature);
+    // A call through a dereferenced pointer is not a declaration.
+    const call_src = "int f(int (*g)(int)) { (*g)(1); return 0; }";
+    const call_file = try File.parse(a, call_src);
+    defer call_file.destroy();
+    const g_use = call_file.identifierAt(@intCast(std.mem.lastIndexOf(u8, call_src, "g)").?)).?;
+    try testing.expectEqualStrings("int (*g)(int)", (try call_file.findLocal(arena.allocator(), g_use.token.?)).?.signature);
 
     // Globals are not locals.
     const g = f.identifierAt(1).?;
