@@ -3,6 +3,13 @@
 Status: proposed design, 2026-12-02. Decisions needed are collected under
 [Open questions](#open-questions).
 
+> **Superseded in part (2026-12-02).** The formatter recommendation below,
+> "(a), zero config", was not taken. The user chose a native Zig formatter
+> that reads `.clang-format` (a supported subset) and matches clang-format's
+> output byte for byte, with `[fmt]` in `mc.toml` laid over it. See
+> [plan 002](../exec-plans/active/002-native-fmt.md). The analysis of the
+> hard parts and the linter part still apply.
+
 ## Goal
 
 `mc` should feel like Bun or Deno for C: one executable that also formats
