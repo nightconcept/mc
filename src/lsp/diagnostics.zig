@@ -454,6 +454,7 @@ pub fn lineSpan(text: []const u8, line: u32) Span {
 /// name nothing on the `#include` line.
 fn namedToken(message: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, message, "In included file ")) return null;
+    if (quotesTypes(message)) return null;
     if (std.mem.indexOf(u8, message, "(got ")) |i| {
         const rest = message[i + "(got ".len ..];
         if (rest.len < 3) return null;
@@ -469,13 +470,36 @@ fn namedToken(message: []const u8) ?[]const u8 {
     return message[open + 1 .. close];
 }
 
-/// Narrow a diagnostic on 0-based `line` of `text` to the token its message
-/// names (see `namedToken`) when that token occurs exactly once on the line;
-/// null keeps the whole-line range. Comments and string literals on the
-/// line don't count as occurrences. In a preprocessor line, identifiers
-/// are matched as whole words.
+/// Messages whose quotes hold C types (`cannot convert 'char [4]' to
+/// 'double'`), not tokens of the line: a one-word type such as `'int'`
+/// would otherwise match a declaration's `int`.
+fn quotesTypes(message: []const u8) bool {
+    const prefixes = [_][]const u8{
+        "cannot convert '",
+        "type '", // type 'T' does not match any association
+        "pointer type mismatch in ",
+        "type mismatch in conditional expression",
+    };
+    for (prefixes) |p| if (std.mem.startsWith(u8, message, p)) return true;
+    return false;
+}
+
+/// Narrow a diagnostic on 0-based `line` of `text`: to the token its
+/// message names (see `namedToken`) when that token occurs exactly once on
+/// the line, or for the messages about an assignment to the expression
+/// involved (see `narrowExpr`); null keeps the whole-line range. Comments
+/// and string literals on the line don't count as occurrences. In a
+/// preprocessor line, identifiers are matched as whole words.
 pub fn narrow(arena: std.mem.Allocator, text: []const u8, line: u32, message: []const u8) !?Span {
-    const name = namedToken(message) orelse return null;
+    const name = namedToken(message) orelse {
+        const part: ExprPart = if (std.mem.eql(u8, message, "assignment of read-only location"))
+            .target
+        else if (std.mem.startsWith(u8, message, "cannot convert '"))
+            .value
+        else
+            return null;
+        return narrowExpr(arena, lineText(text, line) orelse return null, part);
+    };
     const content = lineText(text, line) orelse return null;
     const lexed = try ctoken.tokenize(arena, content);
     var found: ?[2]usize = null;
@@ -501,6 +525,221 @@ pub fn narrow(arena: std.mem.Allocator, text: []const u8, line: u32, message: []
 }
 
 pub const Span = struct { start: u32, end: u32 };
+
+/// Which side of a modification `narrowExpr` underlines.
+const ExprPart = enum {
+    /// The object written: `*a` in `*a = *b;`, `c` in `c++;` or `c += 2;`,
+    /// `b` in `struct S b = a;` ("assignment of read-only location").
+    target,
+    /// The value assigned: `buf` in `double d = buf;`, or the operand of
+    /// `return p;` when the line assigns nothing ("cannot convert").
+    value,
+};
+
+/// tcc names no token in these messages, so find the expression from the
+/// line's tokens. Only when the line holds exactly one modification
+/// (`=`, a compound assignment, `++`/`--`; for `.value`, one assignment or
+/// else one `return`); otherwise, or when the tokens don't fit, null.
+fn narrowExpr(arena: std.mem.Allocator, content: []const u8, part: ExprPart) !?Span {
+    const toks = (try ctoken.tokenize(arena, content)).tokens;
+    if (toks.len == 0 or toks[0].kind == .directive) return null;
+    const x: Expr = .{ .src = content, .toks = toks };
+    const range = (switch (part) {
+        .target => x.modifiedOperand(),
+        .value => x.assignedValue(),
+    }) orelse return null;
+    const s = toks[range[0]].start;
+    const e = toks[range[1]].end;
+    const start = utf16Len(content[0..s]);
+    return .{ .start = start, .end = start + utf16Len(content[s..e]) };
+}
+
+/// The tokens of one line, read as just enough of an expression to find an
+/// assignment's operands. Ranges are inclusive token indices.
+const Expr = struct {
+    src: []const u8,
+    toks: []const ctoken.Token,
+
+    const Op = struct { first: usize, last: usize, assign: bool };
+
+    fn isP(x: Expr, k: usize, c: u8) bool {
+        return x.toks[k].isPunct(x.src, c);
+    }
+
+    fn touching(x: Expr, a: usize, b: usize) bool {
+        return x.toks[a].end == x.toks[b].start;
+    }
+
+    /// An identifier, literal, `)` or `]`: what ends an operand.
+    fn endsOperand(x: Expr, k: usize) bool {
+        const t = x.toks[k];
+        return switch (t.kind) {
+            .identifier, .number, .string, .char => true,
+            else => x.isP(k, ')') or x.isP(k, ']'),
+        };
+    }
+
+    /// The assignments (`=`, `+=`, `<<=`, ...) and increments (`++`,
+    /// `--`) on the line, up to 2 (more is as ambiguous as 2). tcc splits
+    /// none of them (ctoken only joins `->` and `...`), so they are runs of
+    /// touching one-character tokens.
+    fn ops(x: Expr, out: *[2]Op) usize {
+        var n: usize = 0;
+        var k: usize = 0;
+        while (k < x.toks.len and n < out.len) : (k += 1) {
+            const next_touches = k + 1 < x.toks.len and x.touching(k, k + 1);
+            if ((x.isP(k, '+') or x.isP(k, '-')) and next_touches and x.isP(k + 1, x.src[x.toks[k].start])) {
+                out[n] = .{ .first = k, .last = k + 1, .assign = false };
+                n += 1;
+                k += 1;
+                continue;
+            }
+            if (!x.isP(k, '=')) continue;
+            if (next_touches and x.isP(k + 1, '=')) { // `==`
+                k += 1;
+                continue;
+            }
+            var first = k;
+            if (k > 0 and x.touching(k - 1, k)) {
+                const c = x.src[x.toks[k - 1].start];
+                if (x.toks[k - 1].kind == .punct and x.toks[k - 1].end - x.toks[k - 1].start == 1) switch (c) {
+                    '+', '-', '*', '/', '%', '&', '|', '^' => first = k - 1,
+                    // `<<=`/`>>=`, but `<=`/`>=` compare.
+                    '<', '>' => if (k > 1 and x.touching(k - 2, k - 1) and x.isP(k - 2, c)) {
+                        first = k - 2;
+                    } else continue,
+                    '!' => continue,
+                    else => {},
+                };
+            }
+            out[n] = .{ .first = first, .last = k, .assign = true };
+            n += 1;
+        }
+        return n;
+    }
+
+    /// The operand the line's only modification writes.
+    fn modifiedOperand(x: Expr) ?[2]usize {
+        var buf: [2]Op = undefined;
+        if (x.ops(&buf) != 1) return null;
+        const op = buf[0];
+        if (op.assign or (op.first > 0 and x.endsOperand(op.first - 1))) return x.operandBefore(op.first);
+        return x.operandAfter(op.last + 1);
+    }
+
+    /// What the line's only assignment stores, else what its `return`
+    /// returns: up to a `;` or `,` outside brackets, a bracket that closes
+    /// one opened before, or the end of the line.
+    fn assignedValue(x: Expr) ?[2]usize {
+        var buf: [2]Op = undefined;
+        const n = x.ops(&buf);
+        var assigns: usize = 0;
+        var from: ?usize = null;
+        for (buf[0..n]) |op| if (op.assign) {
+            assigns += 1;
+            from = op.last + 1;
+        };
+        if (assigns > 1) return null;
+        if (assigns == 0) {
+            for (x.toks, 0..) |t, k| if (t.is(x.src, .identifier, "return")) {
+                if (from != null) return null;
+                from = k + 1;
+            };
+        }
+        const v0 = from orelse return null;
+        var depth: usize = 0;
+        var k = v0;
+        while (k < x.toks.len) : (k += 1) {
+            if (x.isP(k, '(') or x.isP(k, '[') or x.isP(k, '{')) depth += 1;
+            if (x.isP(k, ')') or x.isP(k, ']') or x.isP(k, '}')) {
+                if (depth == 0) break;
+                depth -= 1;
+            }
+            if (depth == 0 and (x.isP(k, ';') or x.isP(k, ','))) break;
+        }
+        if (k == v0) return null;
+        return .{ v0, k - 1 };
+    }
+
+    /// The operand ending right before token `end`: a name with `.x`,
+    /// `->x`, `[i]` and `(...)` parts, behind unary `*`s. Stops at a second
+    /// name, so `struct S b` gives `b` and `int *p` gives `p`.
+    fn operandBefore(x: Expr, end: usize) ?[2]usize {
+        if (end == 0) return null;
+        var first: ?usize = null;
+        var k = end;
+        var after_name = false;
+        while (k > 0) {
+            const i = k - 1;
+            if (x.isP(i, ')') or x.isP(i, ']')) {
+                // `[i]` and `(args)` follow a name; `if (c) e` is no call.
+                if (after_name) break;
+                const open = x.matchBack(i) orelse return null;
+                first = open;
+                k = open;
+                after_name = false;
+            } else if (x.toks[i].kind == .identifier) {
+                if (after_name) break;
+                first = i;
+                k = i;
+                after_name = true;
+            } else if (first != null and (x.isP(i, '.') or x.toks[i].is(x.src, .punct, "->"))) {
+                k = i;
+                after_name = false;
+            } else break;
+        }
+        var f = first orelse return null;
+        while (f > 0 and x.isP(f - 1, '*') and (f < 2 or !x.endsOperand(f - 2))) f -= 1;
+        return .{ f, end - 1 };
+    }
+
+    /// The operand starting at token `start` (after a prefix `++`/`--`).
+    fn operandAfter(x: Expr, start: usize) ?[2]usize {
+        var k = start;
+        while (k < x.toks.len and x.isP(k, '*')) k += 1;
+        if (k >= x.toks.len) return null;
+        if (x.toks[k].kind == .identifier) {
+            k += 1;
+        } else if (x.isP(k, '(')) {
+            k = (x.matchForward(k) orelse return null) + 1;
+        } else return null;
+        while (k < x.toks.len) {
+            const member = x.isP(k, '.') or x.toks[k].is(x.src, .punct, "->");
+            if (member and k + 1 < x.toks.len and x.toks[k + 1].kind == .identifier) {
+                k += 2;
+            } else if (x.isP(k, '[')) {
+                k = (x.matchForward(k) orelse return null) + 1;
+            } else break;
+        }
+        return .{ start, k - 1 };
+    }
+
+    fn matchBack(x: Expr, close: usize) ?usize {
+        var depth: usize = 0;
+        var k = close + 1;
+        while (k > 0) {
+            k -= 1;
+            if (x.isP(k, ')') or x.isP(k, ']')) depth += 1;
+            if (x.isP(k, '(') or x.isP(k, '[')) {
+                depth -= 1;
+                if (depth == 0) return k;
+            }
+        }
+        return null;
+    }
+
+    fn matchForward(x: Expr, open: usize) ?usize {
+        var depth: usize = 0;
+        for (open..x.toks.len) |k| {
+            if (x.isP(k, '(') or x.isP(k, '[')) depth += 1;
+            if (x.isP(k, ')') or x.isP(k, ']')) {
+                depth -= 1;
+                if (depth == 0) return k;
+            }
+        }
+        return null;
+    }
+};
 
 /// 0-based `line` of `text` without its line break, or null past the end.
 fn lineText(text: []const u8, line: u32) ?[]const u8 {
@@ -602,6 +841,98 @@ test "narrow underlines the token a message names when it occurs once" {
     // Whole words in a preprocessor line.
     try std.testing.expectEqual(Span{ .start = 4, .end = 7 }, (try narrow(arena, text, 4, "macro 'BAR' used with too few args")).?);
     try std.testing.expectEqual(@as(?Span, null), try narrow(arena, text, 1, "In included file a.h:1: 'foo' undeclared"));
+}
+
+/// The text `narrow` underlines for `message` on the only line of `line`,
+/// or null for the whole line.
+fn narrowed(arena: std.mem.Allocator, line: []const u8, message: []const u8) !?[]const u8 {
+    const span = try narrow(arena, line, 0, message) orelse return null;
+    return line[span.start..span.end]; // ASCII in these tests
+}
+
+test "parseMessage reads the messages of the upstream tcc merge" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Case = struct { []const u8, u32, Severity, []const u8 };
+    const cases = [_]Case{
+        .{ "/p/a.c:5: warning: assignment of read-only location", 4, .warning, "assignment of read-only location" },
+        .{ "/p/a.c:20: error: cannot convert 'char [4]' to 'double'", 19, .@"error", "cannot convert 'char [4]' to 'double'" },
+        .{ "/p/a.c:3: error: cannot convert 'extern int ()' to 'double'", 2, .@"error", "cannot convert 'extern int ()' to 'double'" },
+        // With `#pragma comment(option, "-Werror")` the warning is an error.
+        .{ "/p/a.c:7: error: assignment of read-only location", 6, .@"error", "assignment of read-only location" },
+        // Raised while relocating for `-run`, so never in the LSP's OBJ
+        // compiles; with no location it would land on line 0.
+        .{ "tcc: error: thread-local storage not supported with -run", 0, .@"error", "thread-local storage not supported with -run" },
+        .{ "tcc: warning: linker symbol 'end' already defined", 0, .warning, "linker symbol 'end' already defined" },
+    };
+    for (cases) |c| {
+        const d = try parseMessage(arena, "/p/a.c", c[0]);
+        try std.testing.expectEqual(c[1], d.line);
+        try std.testing.expectEqual(c[2], d.severity);
+        try std.testing.expectEqualStrings(c[3], d.message);
+    }
+}
+
+test "narrow: read-only assignments underline the object written" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const msg = "assignment of read-only location";
+    const Case = struct { []const u8, ?[]const u8 };
+    const cases = [_]Case{
+        .{ "    *a = *b; /* warn */", "*a" },
+        .{ "    struct S b = a;", "b" },
+        .{ "    const int *p = q;", "p" },
+        .{ "    s.inner.values[1] = 2;", "s.inner.values[1]" },
+        .{ "    p->v = x == y;", "p->v" },
+        .{ "    (*p).v = 1;", "(*p).v" },
+        .{ "    c += 2;", "c" },
+        .{ "    flags <<= 1;", "flags" },
+        .{ "    if (a <= b && c != d) e = 1;", "e" },
+        .{ "    c++;", "c" },
+        .{ "    --p->count;", "p->count" },
+        .{ "    arr[i]--;", "arr[i]" },
+        .{ "    pointer = 0;", "pointer" },
+        // More than one modification: tcc says which only by line.
+        .{ "    c++; --c; c += 2;", null },
+        .{ "    a = b = 1;", null },
+        .{ "    f(x);", null },
+        .{ "#define SET(x) x = 1", null },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("line `{s}`\n", .{c[0]});
+        const got = try narrowed(a, c[0], msg);
+        if (c[1]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expectEqual(@as(?[]const u8, null), got);
+    }
+}
+
+test "narrow: conversions underline the value, never the quoted types" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Case = struct { []const u8, []const u8, ?[]const u8 };
+    const cases = [_]Case{
+        .{ "    double dd = buf;", "cannot convert 'char [4]' to 'double'", "buf" },
+        .{ "    d = (double)buf; // char", "cannot convert 'extern char [4]' to 'double'", "(double)buf" },
+        .{ "    double x = 1, y = p;", "cannot convert 'char *' to 'double'", null },
+        .{ "    x = scale(p, 2);", "cannot convert 'char *' to 'double'", "scale(p, 2)" },
+        .{ "    return p;", "cannot convert 'char *' to 'double'", "p" },
+        .{ "    return g;", "cannot convert 'extern int ()' to 'double'", "g" },
+        .{ "    h(p);", "cannot convert 'char *' to 'double'", null },
+        // 'int' is a type here, not the `int` of the declaration.
+        .{ "    int n = 1; s = n;", "cannot convert 'int' to 'struct S'", null },
+        .{ "    s = n; int x;", "cannot convert 'int' to 'struct S'", "n" },
+        .{ "    return p == q; // int", "pointer type mismatch in comparison('int *' and 'double *')", null },
+        .{ "    int r = *(c ? p : q);", "pointer type mismatch in conditional expression ('int *' and 'double *')", null },
+        .{ "    int r = c ? s : 1; int", "type mismatch in conditional expression (have 'struct S' and 'int')", null },
+        .{ "    _Generic(x, int: 1);", "type 'int' does not match any association", null },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("line `{s}` message `{s}`\n", .{ c[0], c[1] });
+        const got = try narrowed(a, c[0], c[1]);
+        if (c[2]) |want| try std.testing.expectEqualStrings(want, got.?) else try std.testing.expectEqual(@as(?[]const u8, null), got);
+    }
 }
 
 test "functionBodies finds file-scope bodies only" {
