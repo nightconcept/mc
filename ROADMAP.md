@@ -72,6 +72,13 @@ needs no external tools. The clangd bridge stays available behind
       `ASSERT` from helpers, labelled actual/expected output with a failures
       summary and timing, per-test crash isolation, `--watch`, parallel `-j`.
 
+### Shipping 0.1.0
+- [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
+      `edge` tags from GitHub; `v0.1.0` will be the first release.
+- [ ] Merge `dev/0.1.0` into `main` via one reviewed PR, then re-enable the
+      Release workflow (GitHub disabled it for inactivity) so its first run
+      publishes `v0.1.0`.
+
 ### Licensing
 - [x] First-party code (cli, lsp, packages, runtime `mc/` headers, VS Code
       extension) is `MIT OR Apache-2.0`; the `.vsix` ships the license.
