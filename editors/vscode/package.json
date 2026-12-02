@@ -1,0 +1,187 @@
+{
+  "name": "modc",
+  "displayName": "ModC (mc)",
+  "description": "Language server, tasks and mc.toml validation for the mc C toolchain.",
+  "version": "0.1.0",
+  "publisher": "nightconcept",
+  "license": "(MIT OR Apache-2.0)",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nightconcept/mc.git",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/nightconcept/mc/issues"
+  },
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "keywords": [
+    "c",
+    "tinycc",
+    "tcc",
+    "lsp",
+    "mc"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/mc.toml",
+    "onLanguage:c"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "mc.restartLanguageServer",
+        "title": "Restart Language Server",
+        "category": "mc"
+      },
+      {
+        "command": "mc.build",
+        "title": "Build",
+        "category": "mc"
+      },
+      {
+        "command": "mc.run",
+        "title": "Run",
+        "category": "mc"
+      },
+      {
+        "command": "mc.test",
+        "title": "Test",
+        "category": "mc"
+      },
+      {
+        "command": "mc.init",
+        "title": "Init Project",
+        "category": "mc"
+      }
+    ],
+    "configuration": {
+      "title": "mc",
+      "properties": {
+        "mc.path": {
+          "type": "string",
+          "default": "mc",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to the `mc` executable. A bare name (default `mc`) is looked up on `PATH` (`mc.exe` on Windows); a relative path is resolved against the workspace folder; `~` expands to the home directory."
+        },
+        "mc.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start `mc lsp` for C files in folders that contain `mc.toml`. Turn off to leave C language features to another extension (Microsoft C/C++, clangd)."
+        },
+        "mc.lsp.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments appended after `mc lsp`."
+        },
+        "mc.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the JSON-RPC traffic between VS Code and mc lsp (shown in the \"mc\" output channel)."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "mc",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "build",
+              "run",
+              "test"
+            ],
+            "description": "The mc subcommand to run."
+          },
+          "file": {
+            "type": "string",
+            "description": "Source file for `run` (for example ${file}). Defaults to src/main.c."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra arguments. For `run` they are passed to the program after `--`."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Directory to run mc in. Defaults to the folder containing mc.toml."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "mc",
+        "owner": "mc",
+        "source": "mc",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(?:(\\d+):)? (error|warning): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ],
+    "languages": [
+      {
+        "id": "toml",
+        "filenames": [
+          "mc.toml",
+          "mc.lock"
+        ]
+      }
+    ],
+    "tomlValidation": [
+      {
+        "fileMatch": "mc.toml",
+        "url": "https://raw.githubusercontent.com/nightconcept/mc/main/editors/vscode/schemas/mc.schema.json"
+      }
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "bundle": "node esbuild.mjs --production",
+    "build": "npm run typecheck && npm run bundle",
+    "watch": "node esbuild.mjs --watch",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
+    "package": "vsce package --no-dependencies --skip-license",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
