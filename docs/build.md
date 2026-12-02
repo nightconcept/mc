@@ -7,13 +7,38 @@ counterpart to `mc run` (see [Run command](run.md)). This is the
 
 ## Usage
 
+```text
+$ mc build --help
+Usage:
+  mc build [--locked]
+  mc build <tcc args...>
+
+Build the mc.toml project into bin/ (or build.target), or compile files with
+raw tcc flags (-c, -S, -o, -I, -D, -l, ...). Run 'mc tcc --help' for every tcc
+flag.
+
+Options:
+  --locked     Fail if mc.lock is missing or stale
+  -h, --help   Show this help
+
+Examples:
+  mc build
+  mc build --locked
+  mc build hello.c -o hello
+  mc build -c util.c -o util.o
+```
+
 Two modes, chosen by whether any args follow `build`:
 
 ```sh
 mc build                       # project mode: reads mc.toml, no args
 mc build --locked              # project mode; require the checked-in lock
-mc build [args]                 # passthrough mode: raw tcc args
+mc build [args]                # passthrough mode: raw tcc args
 ```
+
+`-h`/`--help` anywhere after `build` shows the help above; `mc tcc --help`
+lists every tcc flag. `--locked` with other arguments is a usage error
+(exit 2): it applies to project mode only.
 
 ### Project mode (`mc build`, no args)
 

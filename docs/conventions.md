@@ -19,6 +19,28 @@ review/bisect apart.
   (LLVM-based, 120 columns, 4-space indent) unless a local `.clang-format`
   says otherwise.
 
+## CLI help and errors
+
+Every `mc` command's help lives in `src/cli/help.zig` (`commands`), which
+renders all of it, so a new command or flag is added there:
+
+- `mc`, `mc help`, `mc -h`/`--help` print the grouped command list to
+  stdout and exit 0.
+- `mc <command> -h`/`--help` and `mc help <command>` print `Usage:` lines,
+  a description, an `Options:` table (always ending in `-h, --help`), and
+  2-4 `Examples:`, to stdout, exit 0. The flag is mc's anywhere before
+  `--`; for `mc run`/`mc file.c`, only before the source file (what follows
+  is the program's). `mc tcc --help` is tcc's own help.
+- A usage error (unknown flag, missing/extra/malformed argument) is
+  `help.usageError`: `mc <command>: <message>` then
+  `Run 'mc <command> --help' for usage.` on stderr, exit 2.
+- `mc <word>` where the word is not a command and does not look like a file
+  (no `.`, `/`, `\`, not an existing file) is `mc: unknown command`, with
+  `Did you mean 'mc <command>'?` when it is one or two edits away.
+- Exit codes: 0 success, 1 the command ran and failed (compile error, test
+  failure, lint issue, missing `mc.toml`), 2 usage error. `mc run` exits
+  with the program's own code.
+
 ## Testing discipline
 
 Run the smallest relevant test suite before committing — see

@@ -6,6 +6,8 @@
   `build.zig.zon`, `scripts/`, `tests/`
 - `src/cli/mc.zig` — the `mc` frontend: parses the subcommand and dispatches
   to the matching package, or falls through to the raw `tcc` driver
+- `src/cli/help.zig` — every command's help text and the shared help,
+  usage-error, and unknown-command output (see `docs/conventions.md`)
 - `src/cli/test_cmd.zig` — `mc test` (reuses `mc build`'s source/flag
   resolution from `mc.zig`)
 - `src/cli/watch.zig` — the portable polling file watcher behind

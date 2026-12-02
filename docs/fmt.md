@@ -15,13 +15,30 @@
 
 ## Usage
 
-```sh
-mc fmt [--check] [files|.]
+```text
+$ mc fmt --help
+Usage:
+  mc fmt [--check] [file... | .]
+
+Format .c/.h files with clang-format, styled by mc.toml [fmt], .clang-format,
+or mc's default. With no files (or .), formats every .c/.h file in the
+project.
+
+Options:
+  --check      Change nothing; exit 1 if any file would change
+  -h, --help   Show this help
+
+Examples:
+  mc fmt
+  mc fmt src/main.c
+  mc fmt --check
 ```
 
 - `--check` exits 1 if any file would be reformatted, without writing —
   used by `just gate`/`gate-fast` and CI.
-- `.` formats all `.c`/`.h` files under the current directory.
+- No files, or `.`, formats every `.c`/`.h` file under the project root
+  (the nearest directory above with an `mc.toml`).
+- An unknown flag is a usage error (exit 2).
 
 ## In the editor
 

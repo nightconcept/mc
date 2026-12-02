@@ -22,22 +22,50 @@ Run a C file directly:
 mc hello.c
 ```
 
-Or route to an explicit subcommand:
+`mc --help` lists every command:
 
-```sh
-mc run file.c -- [args]       # compile and run (JIT via tcc)
-mc run [output] [-- args]     # build the mc.toml project in memory and run it
-mc build                      # build the mc.toml project (reads [build])
-mc build [args]               # build artifact (-c/-S/-o, ...)
-mc test [-w] [-j N] [filter]  # run *.test.c files and inline TEST()s (<mc/test.h>)
-mc test --timeout <seconds>   # per-test time limit (default 10; 0: none)
-mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
-mc fmt [--check] [files|.]    # format with clang-format
-mc lsp                        # language server on stdio (libtcc diagnostics, symbols, definition, hover)
-mc init                       # scaffold mc.toml in current directory
-mc tcc [args...]              # pass args straight through to tcc driver
-mc --version                  # print mc and tcc versions (also -V)
+```text
+$ mc --help
+mc 0.1.0 - the all-in-one C toolchain
+
+Usage:
+  mc <command> [arguments]
+  mc file.c [args...]
+
+Run & build:
+  run                Build and run the project, or run one C file
+  build              Build the project into bin/
+  test               Run *.test.c files and inline TEST()s
+
+Project:
+  init               Create mc.toml and src/main.c here
+  add                Add a Git package dependency and lock it
+  update             Refresh dependency revisions in mc.lock
+
+Code quality:
+  fmt                Format C files with clang-format
+  lint               Check C files (syntax gate + clang-tidy)
+
+Editor:
+  lsp                Start the language server on stdio
+
+Advanced:
+  build <tcc args>   Compile with raw tcc flags (-c, -S, -o, ...)
+  tcc                Run the embedded tcc driver ('mc tcc --help')
+
+Flags:
+  -h, --help         Show help ('mc help <command>' for one command)
+  -V, --version      Print mc and tcc versions
+
+Run 'mc <command> --help' for details.
+Docs: https://github.com/nightconcept/mc/tree/main/docs
 ```
+
+`mc <command> --help` (or `mc help <command>`) prints one command's usage,
+options, and examples. A usage error (an unknown flag, a missing or extra
+argument) prints `mc <command>: <problem>` and `Run 'mc <command> --help' for
+usage.` on stderr and exits 2; a mistyped command (`mc biuld`) gets a
+suggestion. See [Conventions](docs/conventions.md#cli-help-and-errors).
 
 See [docs/lsp.md](docs/lsp.md) for what the language server supports.
 

@@ -8,6 +8,30 @@ mc: it builds the project exactly as `mc build` would and runs it.
 
 ## Usage
 
+```text
+$ mc run --help
+Usage:
+  mc run [--locked] [--watch] [output] [-- args...]
+  mc run [--watch] [tcc flags] file.c [args...]
+  mc file.c [args...]
+
+Build the mc.toml project in memory and run it, or compile and run one C file.
+Arguments after file.c or -- go to the program.
+
+Options:
+  --locked     Fail if mc.lock is missing or stale (project mode)
+  --watch      Rebuild and rerun on every change
+  -h, --help   Show this help
+
+Examples:
+  mc run
+  mc run server -- --port 8080
+  mc run hello.c one two
+  mc run --watch
+```
+
+In detail:
+
 ```sh
 mc run                       # project mode: build the mc.toml project in memory, run it
 mc run -- [args]             # ... passing args to the program
@@ -22,6 +46,10 @@ mc run file.c [--] [args]    # single file: explicit form
 ends in `.c` or names an existing file, it is single-file mode, exactly as
 before project mode existed. Otherwise it is project mode.
 
+Only arguments before the source file (or `--`) are mc's: `mc run --help`
+prints the help above, but `mc run hello.c --help` and `mc hello.c --help`
+run `hello.c` with `--help` as its argument.
+
 ## Project mode
 
 `mc run` reads `mc.toml` (found by walking up from the current directory,
@@ -35,8 +63,8 @@ through the same code (`compileArgs()` in `src/cli/mc.zig`):
   missing or stale lock an error, as for `mc build --locked`).
 
 Instead of `-o <target>`, the program is run in memory. Everything after
-`--` is passed to it; without `--`, a second positional argument is an
-error (`mc run a b`), since the first one names an output. The program
+`--` is passed to it; without `--`, a second positional argument is a
+usage error (`mc run a b`, exit 2), since the first one names an output. The program
 runs inside the `mc` process, so it uses the terminal's stdin, stdout, and
 stderr directly (interactive programs work), and `mc run` exits with the
 program's exit code. A compile error exits 1 without running anything.

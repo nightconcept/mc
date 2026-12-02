@@ -15,12 +15,24 @@ defaults above when unset.
 
 ## Usage
 
-```sh
-mc lint [--syntax-only] file.c
+```text
+$ mc lint --help
+Usage:
+  mc lint [--syntax-only] <file...>
+
+Check C files: a tcc syntax gate, then clang-tidy with the project's flags.
+
+Options:
+  --syntax-only   Run only the tcc syntax gate
+  -h, --help      Show this help
+
+Examples:
+  mc lint src/main.c
+  mc lint --syntax-only src/main.c src/util.c
 ```
 
 - Exit code `0` on clean, `1` on issues found or if `clang-tidy` is
-  missing.
+  missing, `2` on a usage error (an unknown flag, or no files).
 - `--syntax-only` skips the clang-tidy pass and only runs the syntax gate.
 - Via `just`: `just lint <file>` (requires `just build` first).
 

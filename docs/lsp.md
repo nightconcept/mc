@@ -9,13 +9,25 @@ Zig. The one exception is formatting, which runs clang-format as `mc fmt`
 does, and is only offered when clang-format is found (see
 [Formatting](#formatting)).
 
-```sh
-mc lsp            # language server on stdio
-mc lsp --help     # usage
+```text
+$ mc lsp --help
+Usage:
+  mc lsp [--stdio]
+
+Run the language server over stdio, for editors: diagnostics, navigation,
+completion, and formatting.
+
+Options:
+  --stdio      Accepted and ignored; stdio is the only transport
+  -h, --help   Show this help
+
+Examples:
+  mc lsp
+  mc lsp --stdio
 ```
 
 `--stdio` is accepted and ignored (stdio is the only transport); any other
-argument is an error. Point an
+argument is a usage error (exit 2). Point an
 editor's generic LSP client at `mc lsp` for C files; the server finds the
 project by walking up from its working directory to the nearest `mc.toml`.
 

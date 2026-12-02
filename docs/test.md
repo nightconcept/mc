@@ -73,6 +73,31 @@ when stdout is a terminal and `NO_COLOR` is unset.
 
 ## Usage
 
+```text
+$ mc test --help
+Usage:
+  mc test [options] [filter...]
+
+Run the project's *.test.c files and inline TEST() blocks. A filter is a
+test-name substring, or a path if it has a / or ends in .c/.h.
+
+Options:
+  -w, --watch         Rerun when sources, headers, or tests change
+  -j, --jobs N        Runners to run at once (default: CPU count)
+  --timeout SECONDS   Per-test time limit (default: 10; 0: none)
+  --reporter junit    Also write a JUnit XML report (needs --output)
+  -o, --output FILE   Where --reporter junit writes its report
+  -h, --help          Show this help
+
+Examples:
+  mc test
+  mc test parse
+  mc test src/calc.test.c -j 4
+  mc test --reporter junit --output out/junit.xml
+```
+
+More examples:
+
 ```sh
 mc test                  # every *.test.c file and inline TEST
 mc test parse            # tests whose name contains "parse"
@@ -87,7 +112,8 @@ mc test --reporter junit --output out/junit.xml   # also write JUnit XML
 ```
 
 Several filters may be given; a test runs if it matches any name filter and
-any path filter.
+any path filter. An unknown flag or a bad value (`-j 0`, `--timeout 1.5`) is a usage
+error: exit 2, with the problem on stderr.
 
 ## `<mc/test.h>`
 
