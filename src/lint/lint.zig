@@ -116,13 +116,10 @@ fn runOnFile(
     defer alloc.free(header_arg);
     try argv.append(alloc, header_arg);
 
-    if (db_dir) |d| {
-        const db_arg = try std.fmt.allocPrint(alloc, "-p={s}", .{d});
-        defer alloc.free(db_arg);
-        try argv.append(alloc, db_arg);
-    } else {
-        try argv.append(alloc, "--");
-    }
+    // Freed after the spawn below, which still reads it through argv.
+    const db_arg: ?[]const u8 = if (db_dir) |d| try std.fmt.allocPrint(alloc, "-p={s}", .{d}) else null;
+    defer if (db_arg) |a| alloc.free(a);
+    try argv.append(alloc, db_arg orelse "--");
 
     var child = try std.process.spawn(io, .{
         .argv = argv.items,
