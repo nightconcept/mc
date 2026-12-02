@@ -497,7 +497,7 @@ def lsp_test(tmp):
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 1, diags
         assert "bad.h" in diags[0]["message"], diags
 
-        missing = client.request("textDocument/completion", {})
+        missing = client.request("textDocument/references", {})
         assert missing["error"]["code"] == -32601, missing
 
         client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
@@ -512,7 +512,7 @@ def lsp_test(tmp):
 
 
 def lsp_navigation_test(tmp):
-    """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol."""
+    """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol, completion."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     proj = tmp / "lsp_nav_test"
     (proj / "include").mkdir(parents=True)
@@ -562,6 +562,7 @@ def lsp_navigation_test(tmp):
         caps = init["result"]["capabilities"]
         for cap in ("documentSymbolProvider", "workspaceSymbolProvider", "definitionProvider", "hoverProvider"):
             assert caps.get(cap) is True, caps
+        assert set(caps["completionProvider"]["triggerCharacters"]) == {".", ">", '"', "<", "/"}, caps
         client.notify("initialized", {})
         client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": main_text}})
         assert client.diagnostics_for(uri)["diagnostics"] == []
@@ -619,6 +620,59 @@ def lsp_navigation_test(tmp):
         client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": edited}]})
         syms = client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})["result"]
         assert {s["name"] for s in syms} == {"total", "main"}, syms
+
+        # Completion on a half-typed buffer.
+        typing = (
+            '#include "lib.h"\n'
+            '#include "\n'
+            "\n"
+            "int main(void) {\n"
+            "    struct Point p = {1, 2};\n"
+            "    struct Point *ptr = &p;\n"
+            "    int local_total = 0;\n"
+            "    p.\n"
+            "    ;\n"
+            "    ptr->\n"
+            "    ;\n"
+            "    local_\n"
+            "    ;\n"
+            "    return ad\n"
+            "}\n"
+        )
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": typing}]})
+
+        def complete(line, character, trigger=None):
+            ctx = {"triggerKind": 2, "triggerCharacter": trigger} if trigger else {"triggerKind": 1}
+            params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}, "context": ctx}
+            result = client.request("textDocument/completion", params)["result"]
+            return result, {item["label"]: item for item in result["items"]}
+
+        # A function declared in the included header, with its doc comment.
+        result, items = complete(13, 13)
+        assert result["isIncomplete"] is False, result
+        add = items.get("add")
+        assert add and add["kind"] == 3 and add["detail"] == "int add(int a, int b)", result
+        assert "Add two integers" in add["documentation"]["value"], add
+        assert add["textEdit"] == {
+            "range": {"start": {"line": 13, "character": 11}, "end": {"line": 13, "character": 13}},
+            "newText": "add",
+        }, add
+
+        # Members after `p.` and `ptr->` come from struct Point only.
+        for line, character, trigger in ((7, 6, "."), (9, 9, ">")):
+            result, items = complete(line, character, trigger)
+            assert sorted(items) == ["x", "y"], result
+            assert items["x"]["kind"] == 5 and items["x"]["detail"] == "int x", result
+
+        # A local variable, ranked first.
+        result, items = complete(11, 10)
+        assert result["items"][0]["label"] == "local_total", result
+        assert items["local_total"]["kind"] == 6 and items["local_total"]["detail"] == "int local_total", result
+
+        # Header names after `#include "`, with the closing quote added.
+        result, items = complete(1, 10, '"')
+        lib = items.get("lib.h")
+        assert lib and lib["kind"] == 17 and lib["textEdit"]["newText"] == 'lib.h"', result
 
         assert client.request("shutdown")["result"] is None
         client.notify("exit")
