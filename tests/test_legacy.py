@@ -26,7 +26,6 @@ SKIP_CUSTOM_RECIPE = {
     "106_versym",
     "108_constructor",
     "113_btdll",
-    "117_builtins",
     "120_alias",
     "144_tls",
     "146_tls_extern",
@@ -39,11 +38,12 @@ SKIP_NON_I386 = {"98_al_ax_extend", "99_fastcall"}
 SKIP_NON_X86_ARM64_RISCV = {"146_tls_extern"}
 SKIP_NON_ARM64 = {"138_arm64_encoding", "139_arm64_errors", "140_arm64_extasm"}
 SKIP_NON_RISCV64 = {"141_riscv_asm"}
+# Upstream also skips the bounds-checking tests on Windows; with mc's own
+# bcheck.o 112, 115, 116, 126 and 132 pass there too. 114 needs <pthread.h>;
+# 117 relies on the __builtin_* renames of non-Windows targets.
 SKIP_WINDOWS = {
-    "106_versym", "112_backtrace", "113_btdll", "114_bound_signal",
-    "115_bound_setjmp", "116_bound_setjmp2", "117_builtins", "124_atomic_counter",
-    "126_bound_global", "132_bound_test", "144_tls", "146_tls_extern",
-    "148_linker_symbols",
+    "106_versym", "113_btdll", "114_bound_signal", "117_builtins", "124_atomic_counter",
+    "144_tls", "146_tls_extern", "148_linker_symbols",
 }
 SKIP_OSX = {"144_tls", "146_tls_extern", "148_linker_symbols"}
 
@@ -55,9 +55,15 @@ EXTRA_FLAGS = {
     "76_dollars_in_identifiers": ["-fdollars-in-identifiers"],
     "96_nodata_wanted": ["-dt"],
     "112_backtrace": ["-dt", "-b"],
+    "114_bound_signal": ["-b"],
+    "115_bound_setjmp": ["-b"],
+    "116_bound_setjmp2": ["-b"],
+    "121_struct_return": ["-b"],
+    "122_vla_reuse": ["-b"],
     "125_atomic_misc": ["-dt"],
     "126_bound_global": ["-b"],
     "128_run_atexit": ["-dt"],
+    "132_bound_test": ["-b"],
     "139_arm64_errors": ["-dt"],
     "156_typeof_unqual": ["-Wall", "-Werror"],
     "158_const_member_assignment": ["-dt"],
@@ -66,22 +72,21 @@ EXTRA_ARGS = {
     "31_args": ["arg1", "arg2", "arg3", "arg4", "arg5"],
     "46_grep": ["[^* ]*[:a:d: ]+\\:\\*-/: $"],  # + its own source file, appended below
 }
-NORUN = {"42_function_pointer", "126_bound_global"}
+NORUN = {"42_function_pointer"}
+# Built into an executable and run (as upstream does), instead of -run.
+EXE_RUN = {"114_bound_signal", "126_bound_global"}
 
 # TinyCC's ARM64 backend gap: some x86 asm-syntax tests hardcode instructions
 # ('jmp', ...) tcc's own arm64 assembler doesn't implement — an upstream
 # limitation, not a regression from mc's wiring.
 KNOWN_ARM64_GAPS = {"127_asm_goto"}
 
-# The bcheck (-b) backtrace unwinder shows an extra internal
-# ___bound_memmove/___bound_memcpy/etc. frame here when libtcc1.a is built by
-# self-hosting (our build path, since tcc can't load foreign ELF/Mach-O
-# objects — see scripts/build.py) instead of upstream's prebuilt toolchain;
-# the check still runs and reports the right violation, just with one more
-# frame than the vendored .expect anticipates.
-KNOWN_SELFHOST_GAPS = {"112_backtrace"}
+# Tests that cannot pass with mc's self-hosted runtime (none at the moment;
+# 112_backtrace needed the first-party bcheck.o, which starts its reports at
+# the user's frame).
+KNOWN_SELFHOST_GAPS = set()
 
-CUSTOM_RECIPES = {"148_linker_symbols"}
+CUSTOM_RECIPES = {"117_builtins", "148_linker_symbols"}
 
 
 def run_custom_recipe(name, tcc, runtime, tests_dir):
@@ -107,6 +112,18 @@ def run_custom_recipe(name, tcc, runtime, tests_dir):
                 if r.returncode != 0:
                     break
         return 0, out
+
+    if name == "117_builtins":
+        # Runs in memory twice, without and with bounds checking; both runs
+        # must print the expected output.
+        outs = []
+        for flags in ([], ["-b"]):
+            r = subprocess.run([str(tcc), f"-B{runtime}", "-I", ".", *flags, "-run", f"{name}.c"], cwd=tests_dir,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if r.returncode != 0:
+                return r.returncode, r.stdout
+            outs.append(r.stdout)
+        return 0, outs[0] if outs[0] == outs[1] else outs[0] + "\n--- with -b ---\n" + outs[1]
 
     raise ValueError(f"Unknown custom recipe for test {name}")
 
@@ -142,13 +159,17 @@ def skip_set():
     return skip
 
 
-def test_legacy():
+def test_legacy(only=()):
+    """Run the suite; `only` (test names) runs just those, even if normally skipped."""
     tcc = BUILD_DIR / f"tcc{EXE}"
     runtime = BUILD_DIR / "mc-runtime"
     tests_dir = tinycc_dir() / "tests" / "tests2"
 
     cases = sorted(p for p in tests_dir.glob("*.c") if re.match(r"^\d\d_", p.stem) or re.match(r"^\d\d\d_", p.stem))
     skip = skip_set()
+    if only:
+        cases = [c for c in cases if c.stem in only]
+        skip = set()
 
     # Address-like tokens the real Makefile normalizes away for tests whose
     # output embeds pointer values (backtraces / bounds-checker reports).
@@ -180,16 +201,25 @@ def test_legacy():
         # print short names ("03_struct.c:14: ...") matching .expect, same
         # as the real Makefile (which relies on VPATH + a relative filename).
         cmd = [str(tcc), f"-B{runtime}", "-I", ".", *EXTRA_FLAGS.get(name, [])]
-        cmd += ["-run", case.name] if name not in NORUN else ["-c", case.name, "-o", str(BUILD_DIR / f"{name}.discard.o")]
-        cmd += EXTRA_ARGS.get(name, [])
-        if name == "46_grep":
-            cmd.append(case.name)
-
-        result = subprocess.run(cmd, cwd=tests_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if name in EXE_RUN:
+            exe = BUILD_DIR / f"{name}.legacy{EXE}"
+            result = subprocess.run([*cmd, case.name, "-o", str(exe)], cwd=tests_dir, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            if result.returncode == 0:
+                result = subprocess.run([str(exe), *EXTRA_ARGS.get(name, [])], cwd=tests_dir, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, timeout=300)
+        else:
+            cmd += ["-run", case.name] if name not in NORUN else ["-c", case.name, "-o", str(BUILD_DIR / f"{name}.discard.o")]
+            cmd += EXTRA_ARGS.get(name, [])
+            if name == "46_grep":
+                cmd.append(case.name)
+            result = subprocess.run(cmd, cwd=tests_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         expected = expect.read_text()
         actual = result.stdout if name not in NORUN else ""
         if name in FILTER_ADDRS:
-            actual = re.sub(r"[0-9A-Fa-f]{5,}", "........", actual)
+            # TinyCC's filter: runs of 5+ hex digits or x (so "0x1234..0x5678"
+            # collapses whole), then any remaining 0x<hex>.
+            actual = re.sub(r"[0-9A-Fa-fx]{5,}", "........", actual)
             actual = re.sub(r"0x[0-9A-Fa-f]+", "0x?", actual)
         if name in NORUN:
             ok = result.returncode == 0
@@ -210,4 +240,4 @@ def test_legacy():
 
 
 if __name__ == "__main__":
-    test_legacy()
+    test_legacy(sys.argv[1:])
