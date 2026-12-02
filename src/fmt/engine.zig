@@ -1882,8 +1882,13 @@ const Engine = struct {
         while (k <= end) : (k += 1) {
             const after_comma = forced_only and arg_break != null and arg_break.? == depth and depth > 0 and depth <= parens.len and e.isP(k - 1, ",") and
                 !e.isComment(k);
+            // AlwaysBreakBeforeMultilineStrings: a string literal chain
+            // that breaks, first in a call's arguments, starts a line.
+            const multiline_string = forced_only and e.style.always_break_before_multiline_strings and k + 1 < end and
+                e.kind(k) == .string and ((e.isP(k - 1, "(") and depth == 1) or (e.isP(k - 1, ",") and depth > 0 and depth <= parens.len)) and
+                e.kind(k + 1) == .string and e.forcedBreak(k + 1);
             const breaks = k < end and e.toks[k].t.kind != .eod and if (forced_only)
-                e.forcedBreak(k) or after_comma
+                e.forcedBreak(k) or after_comma or multiline_string
             else
                 ((e.toks[k].t.nl_before > 0 or e.toks[k].t.esc_nl_before) and e.keepsBreak(first, k) or
                     e.toks[k - 1].t.kind == .line_comment);
@@ -1897,6 +1902,8 @@ const Engine = struct {
                 if (string_chain) arg_break = depth;
                 t.sp = if (string_chain)
                     chain
+                else if (multiline_string)
+                    (if (e.isP(k - 1, ",") and e.style.align_after_open_bracket == .@"align") parens[depth - 1] else indent + e.style.continuation_indent_width)
                 else if (after_comma)
                     (if (e.style.align_after_open_bracket == .@"align") parens[depth - 1] else indent + e.style.continuation_indent_width)
                 else if (e.style.align_after_open_bracket == .@"align" and depth > 0 and depth <= parens.len and e.isP(k - 1, ",") and

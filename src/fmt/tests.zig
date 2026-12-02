@@ -1077,3 +1077,29 @@ test "pointer alignment left with aligned declarations" {
         \\
     );
 }
+
+test "always break before multiline strings" {
+    try expectFormat("{BasedOnStyle: Google}",
+        \\void f(void) {
+        \\  printf("usage: fib n"
+        \\         "Compute");
+        \\  g(x, "a"
+        \\       "b");
+        \\  return "a"
+        \\         "b";
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  printf(
+        \\      "usage: fib n"
+        \\      "Compute");
+        \\  g(x,
+        \\    "a"
+        \\    "b");
+        \\  return "a"
+        \\         "b";
+        \\}
+        \\
+    );
+}
