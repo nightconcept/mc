@@ -27,9 +27,11 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
   VS Code labels C++ (its default). If you would rather VS Code treat headers
   as C everywhere, add `"files.associations": { "*.h": "c" }`.
 - Commands (`Ctrl+Shift+P`, prefix `mc:`): **Build** (`mc build`), **Run**
-  (`mc run` on the active C file, else `src/main.c`), **Test** (`mc test`),
-  **Init Project** (`mc init`, or `mc init --package <git-url>`) and
-  **Restart Language Server**.
+  (project-mode `mc run`: builds the `mc.toml` project in memory and runs it
+  in the task terminal, where it can read input; without an `mc.toml` it
+  runs the active C file), **Run Current File** (`mc run <active file>`,
+  ignoring `mc.toml`), **Test** (`mc test`), **Init Project** (`mc init`, or
+  `mc init --package <git-url>`) and **Restart Language Server**.
 - Tasks of type `mc` (**Tasks: Run Task** → `mc`), with the `$mc` problem
   matcher for `file:line: error: msg` / `file:line: warning: msg` output.
   The test task adds `$mc-test`, which turns `mc test`'s failed checks
@@ -41,13 +43,18 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
     "version": "2.0.0",
     "tasks": [
       { "type": "mc", "command": "build", "args": ["--locked"], "problemMatcher": ["$mc"] },
-      { "type": "mc", "command": "run", "file": "${file}", "args": ["arg1"] }
+      { "type": "mc", "command": "run", "args": ["arg1"] },
+      { "type": "mc", "command": "run", "output": "server", "args": ["--port", "8080"] },
+      { "type": "mc", "command": "run", "file": "${file}" },
+      { "type": "mc", "command": "test", "args": ["--timeout", "30"] }
     ]
   }
   ```
 
-  `run` passes `args` to the program after `--`; `cwd` overrides the folder
-  mc runs in (default: the folder containing `mc.toml`).
+  `run` without `file` runs the project (`mc run [output] -- args`; set
+  `output` when `build.outputs` has several); with `file` it runs that one
+  file. Either way `args` go to the program after `--`. `cwd` overrides the
+  folder mc runs in (default: the folder containing `mc.toml`).
 - `mc.toml` completion and validation through a JSON schema
   (`editors/vscode/schemas/mc.schema.json`), contributed via the
   `tomlValidation` point of the

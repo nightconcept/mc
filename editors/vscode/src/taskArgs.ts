@@ -8,11 +8,9 @@ export const MC_TASK_COMMANDS: readonly McTaskCommand[] = ["build", "run", "test
 export interface McTaskFields {
   command: McTaskCommand;
   file?: string | undefined;
+  output?: string | undefined;
   args?: readonly string[] | undefined;
 }
-
-/** Default source for `mc run` when no file is given (what `mc init` scaffolds). */
-export const DEFAULT_RUN_FILE = "src/main.c";
 
 /** VS Code variable for the active editor's file, resolved by the task system. */
 export const CURRENT_FILE = "${file}";
@@ -21,10 +19,16 @@ export function isMcTaskCommand(value: unknown): value is McTaskCommand {
   return typeof value === "string" && (MC_TASK_COMMANDS as readonly string[]).includes(value);
 }
 
+function given(value: string | undefined): value is string {
+  return value !== undefined && value.trim() !== "";
+}
+
 /**
  * Arguments passed to `mc`:
  * - build: `mc build [args]` (no args = project mode, reads mc.toml)
- * - run:   `mc run <file> [-- args]` (args go to the program)
+ * - run:   `mc run [output] [-- args]` builds and runs the mc.toml project;
+ *          with `file`, `mc run <file> [-- args]` runs that one file
+ *          (args go to the program either way)
  * - test:  `mc test [args]`
  */
 export function mcTaskArgs(def: McTaskFields): string[] {
@@ -35,14 +39,15 @@ export function mcTaskArgs(def: McTaskFields): string[] {
     case "test":
       return ["test", ...extra];
     case "run": {
-      const file = def.file && def.file.trim() !== "" ? def.file : DEFAULT_RUN_FILE;
-      return extra.length > 0 ? ["run", file, "--", ...extra] : ["run", file];
+      const target = given(def.file) ? [def.file] : given(def.output) ? [def.output] : [];
+      return extra.length > 0 ? ["run", ...target, "--", ...extra] : ["run", ...target];
     }
   }
 }
 
 /** Label shown in "Tasks: Run Task". */
 export function mcTaskLabel(def: McTaskFields): string {
-  if (def.command !== "run" || !def.file) return def.command;
-  return def.file === CURRENT_FILE ? "run current file" : `run ${def.file}`;
+  if (def.command !== "run") return def.command;
+  if (given(def.file)) return def.file === CURRENT_FILE ? "run current file" : `run ${def.file}`;
+  return given(def.output) ? `run ${def.output}` : "run";
 }

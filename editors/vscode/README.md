@@ -4,7 +4,8 @@ Editor support for [mc](https://github.com/nightconcept/mc), the single-executab
 C toolchain:
 
 - Starts `mc lsp` for C files in folders that contain `mc.toml`.
-- `mc: Build`, `mc: Run`, `mc: Test`, `mc: Init Project` and
+- `mc: Build`, `mc: Run` (builds and runs the `mc.toml` project in memory
+  with `mc run`), `mc: Run Current File`, `mc: Test`, `mc: Init Project` and
   `mc: Restart Language Server` commands.
 - `mc` tasks (`Tasks: Run Task` → `mc`) with a `$mc` problem matcher for
   `file:line: error|warning: message` output; the test task also uses

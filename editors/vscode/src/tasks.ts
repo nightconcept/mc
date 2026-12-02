@@ -1,12 +1,9 @@
 // TaskProvider for `"type": "mc"` tasks (mc build / mc run / mc test).
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import * as vscode from "vscode";
 import { configuredMcPath, findMcRoots, resolveMc } from "./project.ts";
 import {
   CURRENT_FILE,
-  DEFAULT_RUN_FILE,
   isMcTaskCommand,
   mcTaskArgs,
   mcTaskLabel,
@@ -18,6 +15,7 @@ export const MC_TASK_TYPE = "mc";
 export interface McTaskDefinition extends vscode.TaskDefinition {
   command: McTaskCommand;
   file?: string;
+  output?: string;
   args?: string[];
   cwd?: string;
 }
@@ -56,11 +54,9 @@ export class McTaskProvider implements vscode.TaskProvider {
       const defs: McTaskDefinition[] = [
         { type: MC_TASK_TYPE, command: "build" },
         { type: MC_TASK_TYPE, command: "test" },
+        { type: MC_TASK_TYPE, command: "run" },
         { type: MC_TASK_TYPE, command: "run", file: CURRENT_FILE },
       ];
-      if (fs.existsSync(path.join(root, DEFAULT_RUN_FILE))) {
-        defs.push({ type: MC_TASK_TYPE, command: "run" });
-      }
       for (const def of defs) {
         if (root !== scopeRoot(root)) def.cwd = root;
         tasks.push(createMcTask(def, root));

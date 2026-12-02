@@ -52,6 +52,11 @@
         "category": "mc"
       },
       {
+        "command": "mc.runFile",
+        "title": "Run Current File",
+        "category": "mc"
+      },
+      {
         "command": "mc.test",
         "title": "Test",
         "category": "mc"
@@ -114,7 +119,11 @@
           },
           "file": {
             "type": "string",
-            "description": "Source file for `run` (for example ${file}). Defaults to src/main.c."
+            "description": "For `run`: run this one source file (for example ${file}) instead of the mc.toml project."
+          },
+          "output": {
+            "type": "string",
+            "description": "For `run`: which of build.outputs to run, when the project has several."
           },
           "args": {
             "type": "array",

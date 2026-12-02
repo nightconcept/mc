@@ -13,7 +13,7 @@ import {
 } from "vscode-languageclient/node";
 import { notFoundMessage } from "./mcPath.ts";
 import { configuredMcPath, findMcRoots, pickMcRoot, resolveMc, rootForFile } from "./project.ts";
-import { CURRENT_FILE, DEFAULT_RUN_FILE, type McTaskCommand } from "./taskArgs.ts";
+import { CURRENT_FILE, type McTaskCommand } from "./taskArgs.ts";
 import { createMcTask, MC_TASK_TYPE, McTaskProvider } from "./tasks.ts";
 
 const DOCS_URL = "https://github.com/nightconcept/mc/blob/main/docs/editors.md";
@@ -32,6 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("mc.restartLanguageServer", () => restartClient(true)),
     vscode.commands.registerCommand("mc.build", () => runTask("build")),
     vscode.commands.registerCommand("mc.run", () => runTask("run")),
+    vscode.commands.registerCommand("mc.runFile", () => runCurrentFile()),
     vscode.commands.registerCommand("mc.test", () => runTask("test")),
     vscode.commands.registerCommand("mc.init", () => initProject()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -137,6 +138,8 @@ function showNotFound(): void {
 
 async function runTask(command: McTaskCommand): Promise<void> {
   const root = await pickMcRoot();
+  // Without a project, "mc: Run" can still run the C file being edited.
+  if (!root && command === "run") return runCurrentFile();
   if (!root) {
     void vscode.window.showErrorMessage("mc: no mc.toml found in this workspace. Run \"mc: Init Project\" first.");
     return;
@@ -146,19 +149,25 @@ async function runTask(command: McTaskCommand): Promise<void> {
     return;
   }
 
-  let file: string | undefined;
-  if (command === "run") {
-    const active = vscode.window.activeTextEditor?.document;
-    if (active?.uri.scheme === "file" && active.languageId === "c" && rootForFile([root], active.uri.fsPath)) {
-      if (active.isDirty) await active.save();
-      file = CURRENT_FILE;
-    } else if (!fs.existsSync(path.join(root, DEFAULT_RUN_FILE))) {
-      void vscode.window.showErrorMessage(`mc: open a C file to run (no ${DEFAULT_RUN_FILE} in ${root}).`);
-      return;
-    }
-  }
+  // `mc run` with no file builds and runs the whole project (mc.toml).
+  await vscode.tasks.executeTask(createMcTask({ type: MC_TASK_TYPE, command }, root));
+}
 
-  const def = { type: MC_TASK_TYPE, command, ...(file ? { file } : {}) };
+/** `mc run <active file>`: one C file, without reading mc.toml. */
+async function runCurrentFile(): Promise<void> {
+  const active = vscode.window.activeTextEditor?.document;
+  if (active?.uri.scheme !== "file" || active.languageId !== "c") {
+    void vscode.window.showErrorMessage("mc: open a C file to run.");
+    return;
+  }
+  const dir = path.dirname(active.uri.fsPath);
+  const root = rootForFile(await findMcRoots(), active.uri.fsPath) ?? dir;
+  if (!resolveMc(root)) {
+    showNotFound();
+    return;
+  }
+  if (active.isDirty) await active.save();
+  const def = { type: MC_TASK_TYPE, command: "run" as const, file: CURRENT_FILE };
   await vscode.tasks.executeTask(createMcTask(def, root));
 }
 
@@ -224,7 +233,7 @@ async function initProject(): Promise<void> {
   }
 
   void vscode.window.showInformationMessage(`mc: initialized ${kind.value} in ${dir}.`);
-  const main = path.join(dir, DEFAULT_RUN_FILE);
+  const main = path.join(dir, "src", "main.c");
   if (fs.existsSync(main)) await vscode.window.showTextDocument(vscode.Uri.file(main));
   if (!client) await startClient(false);
 }

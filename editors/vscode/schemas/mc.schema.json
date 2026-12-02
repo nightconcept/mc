@@ -128,7 +128,7 @@
     },
     "test": {
       "type": "object",
-      "description": "`mc test` settings. Keys other than sources fall back to [build] when unset.",
+      "description": "`mc test` settings. Keys other than sources and timeout fall back to [build] when unset.",
       "additionalProperties": false,
       "properties": {
         "sources": {
@@ -139,7 +139,13 @@
         "include_dirs": { "$ref": "#/definitions/include_dirs" },
         "defines": { "$ref": "#/definitions/defines" },
         "lib_dirs": { "$ref": "#/definitions/lib_dirs" },
-        "libs": { "$ref": "#/definitions/libs" }
+        "libs": { "$ref": "#/definitions/libs" },
+        "timeout": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10,
+          "description": "Seconds one test may run before its runner is killed and the test is reported as TIMEOUT (the rest of the file still runs). 0 turns the limit off. `mc test --timeout` overrides it."
+        }
       }
     },
     "lsp": {
