@@ -88,4 +88,10 @@ describe("mc task arguments", () => {
     assert.equal(titles["mc.run"], "Run");
     assert.equal(titles["mc.runFile"], "Run Current File");
   });
+
+  it("contributes the status bar's command picker and output commands", () => {
+    const titles = Object.fromEntries(manifest.contributes.commands.map((c) => [c.command, c.title]));
+    assert.equal(titles["mc.showCommands"], "Show Commands");
+    assert.equal(titles["mc.showOutput"], "Show Output");
+  });
 });

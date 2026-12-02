@@ -94,3 +94,17 @@ export function notFoundMessage(configured: string | undefined, platform: NodeJS
     `Put ${exe} on your PATH, or set "mc.path" to its full path, then run "mc: Restart Language Server".`
   );
 }
+
+export interface McVersion {
+  /** mc's own version, e.g. `0.1.0`. */
+  version: string;
+  /** The bundled TinyCC version, e.g. `0.9.28rc`, when printed. */
+  tcc: string | undefined;
+}
+
+/** Parse `mc --version` output: `mc X.Y.Z (tcc ...)`. */
+export function parseMcVersion(text: string): McVersion | undefined {
+  const m = /^\s*mc\s+(\S+)(?:\s+\(tcc\s+([^)]+)\))?/m.exec(text);
+  if (!m?.[1]) return undefined;
+  return { version: m[1], tcc: m[2]?.trim() };
+}

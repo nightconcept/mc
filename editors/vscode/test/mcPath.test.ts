@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { candidateNames, isPathLike, notFoundMessage, resolveMcPath } from "../src/mcPath.ts";
+import { candidateNames, isPathLike, notFoundMessage, parseMcVersion, resolveMcPath } from "../src/mcPath.ts";
 
 function fakeFs(files: string[]): (p: string) => boolean {
   const set = new Set(files.map((f) => f.toLowerCase()));
@@ -100,5 +100,17 @@ describe("notFoundMessage", () => {
     assert.match(msg, /"mc\.path" is "mc"/);
     assert.match(msg, /mc\.exe on your PATH/);
     assert.match(notFoundMessage("/x/mc", "linux"), /"\/x\/mc"/);
+  });
+});
+
+describe("parseMcVersion", () => {
+  it("reads `mc X.Y.Z (tcc ...)`", () => {
+    assert.deepEqual(parseMcVersion("mc 0.1.0 (tcc 0.9.28rc)\n"), { version: "0.1.0", tcc: "0.9.28rc" });
+    assert.deepEqual(parseMcVersion("mc 1.2.3-dev\r\n"), { version: "1.2.3-dev", tcc: undefined });
+  });
+
+  it("rejects other output", () => {
+    assert.equal(parseMcVersion(""), undefined);
+    assert.equal(parseMcVersion("tcc version 0.9.28"), undefined);
   });
 });

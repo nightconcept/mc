@@ -9,6 +9,7 @@ import * as vscode from "vscode";
 import { ClientManager } from "./clients.ts";
 import { notFoundMessage } from "./mcPath.ts";
 import { configuredMcPath, ProjectRegistry, resolveMc } from "./project.ts";
+import { McStatusBar } from "./statusBar.ts";
 import { CURRENT_FILE, type McTaskCommand } from "./taskArgs.ts";
 import { createMcTask, createProjectTask, MC_TASK_TYPE, McTaskProvider } from "./tasks.ts";
 
@@ -33,6 +34,7 @@ export function activate(context: vscode.ExtensionContext): void {
     output,
     registry,
     clients,
+    new McStatusBar(registry),
     vscode.tasks.registerTaskProvider(MC_TASK_TYPE, new McTaskProvider(registry)),
     vscode.commands.registerCommand("mc.restartLanguageServer", () => restartServers()),
     vscode.commands.registerCommand("mc.build", () => runTask("build")),
@@ -40,6 +42,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("mc.runFile", () => runCurrentFile()),
     vscode.commands.registerCommand("mc.test", () => runTask("test")),
     vscode.commands.registerCommand("mc.init", () => initProject()),
+    vscode.commands.registerCommand("mc.showOutput", () => output.show()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("mc.path") || e.affectsConfiguration("mc.lsp")) void clients?.restart();
     }),

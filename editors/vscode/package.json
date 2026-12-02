@@ -65,6 +65,16 @@
         "command": "mc.init",
         "title": "Init Project",
         "category": "mc"
+      },
+      {
+        "command": "mc.showCommands",
+        "title": "Show Commands",
+        "category": "mc"
+      },
+      {
+        "command": "mc.showOutput",
+        "title": "Show Output",
+        "category": "mc"
       }
     ],
     "configuration": {
