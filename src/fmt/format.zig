@@ -21,7 +21,8 @@ pub const RunArgs = struct {
     environ_map: ?*const std.process.Environ.Map = null,
 };
 
-/// Entry point called by mc.zig for `mc fmt`.
+/// Entry point called by mc.zig for `mc fmt`, which has checked the
+/// arguments and handled `--help` (src/cli/help.zig).
 pub fn run(ra: RunArgs) !u8 {
     const alloc = ra.allocator;
     var check_only = false;
@@ -31,17 +32,6 @@ pub fn run(ra: RunArgs) !u8 {
     for (ra.args) |arg| {
         if (std.mem.eql(u8, arg, "--check")) {
             check_only = true;
-        } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            var buffer: [512]u8 = undefined;
-            var stderr = std.Io.File.stderr().writer(ra.io, &buffer);
-            try stderr.interface.writeAll(
-                "mc fmt [--check] [file.c ...]\n" ++
-                    "  Format C/H source files using clang-format.\n" ++
-                    "  --check  Exit 1 if any file would be changed (for CI).\n" ++
-                    "  .        Format all .c/.h files under current directory.\n",
-            );
-            try stderr.interface.flush();
-            return 0;
         } else {
             try paths.append(alloc, arg);
         }

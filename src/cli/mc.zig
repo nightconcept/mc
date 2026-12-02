@@ -11,6 +11,7 @@ const packages_pkg = @import("packages");
 const test_cmd = @import("test_cmd.zig");
 const run_watch = @import("run_watch.zig");
 const watch = @import("watch.zig");
+const help = @import("help.zig");
 
 extern fn tcc_main(argc: c_int, argv: [*c][*c]u8) c_int;
 
@@ -18,27 +19,6 @@ const runtime_archive = runtime_pkg.archive;
 const tcc_version = std.mem.trim(u8, runtime_pkg.version, " \r\n");
 /// mc's own version: build.zig.zon's `.version`, stamped by scripts/build.py.
 const mc_version = std.mem.trim(u8, runtime_pkg.mc_version, " \r\n");
-
-const usage =
-    \\mc (ModC) -- TinyCC-backed C compiler and toolchain
-    \\Usage:
-    \\  mc file.c [args]              Compile and run (JIT via tcc)
-    \\  mc run file.c -- [args]       Compile and run
-    \\  mc run [output] [-- args]     Build the mc.toml project in memory and run it
-    \\  mc run --watch [...]          Rerun on every change (project or file.c)
-    \\  mc build [--locked]           Build the mc.toml project (reads [build])
-    \\  mc add <git-url>              Add a URL package and generate mc.lock
-    \\  mc update [git-url...]        Refresh URL package revisions in mc.lock
-    \\  mc build [args]               Build artifact (-c/-S/-o, ...)
-    \\  mc test [-w] [-j N] [filter]  Run *.test.c files and inline TESTs (<mc/test.h>)
-    \\  mc lint [--syntax-only] file  Lint (syntax gate + clang-tidy)
-    \\  mc fmt [--check] [files|.]    Format with clang-format
-    \\  mc lsp                        Language server (stdio)
-    \\  mc init                       Scaffold mc.toml in current directory
-    \\  mc tcc [args]                 Raw tcc interface
-    \\  mc --version, -V              Print mc and tcc versions
-    \\
-;
 
 pub fn main(init: std.process.Init) u8 {
     return run(init) catch |err| {
@@ -50,81 +30,111 @@ pub fn main(init: std.process.Init) u8 {
 fn run(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    const io = init.io;
 
-    if (args.len == 1 or (args.len == 2 and (eql(args[1], "help") or eql(args[1], "--help") or eql(args[1], "-h")))) {
-        var buffer: [1024]u8 = undefined;
-        var stdout = Io.File.stdout().writer(init.io, &buffer);
-        try stdout.interface.writeAll(usage);
-        try stdout.interface.flush();
-        return 0;
-    }
+    // `mc`, `mc help [command]`, `mc -h|--help [command]`.
+    if (args.len == 1) return help.printTop(io, mc_version);
+    if (eql(args[1], "help") or help.isHelpFlag(args[1])) return helpCommand(arena, io, init.environ_map, args);
 
     if (args.len == 2 and (eql(args[1], "--version") or eql(args[1], "-V"))) {
         var buffer: [128]u8 = undefined;
-        var stdout = Io.File.stdout().writer(init.io, &buffer);
+        var stdout = Io.File.stdout().writer(io, &buffer);
         try stdout.interface.print("mc {s} (tcc {s})\n", .{ mc_version, tcc_version });
         try stdout.interface.flush();
         return 0;
     }
 
     const sub = args[1];
+    const rest = args[2..];
+
+    if (help.find(sub)) |cmd| {
+        if (!cmd.passthrough and wantsCommandHelp(sub, rest, io)) return help.printCommand(io, cmd);
+    } else if (!isRunTarget(sub, io)) {
+        return help.unknownCommand(io, sub);
+    }
 
     if (eql(sub, "fmt")) {
-        const project_root = try findProjectRoot(init.io, arena);
+        if (unknownFlag(rest, &.{"--check"})) |a| return help.usageError(io, "fmt", "unknown flag '{s}'", .{a});
+        const project_root = try findProjectRoot(io, arena);
         return fmt_pkg.run(.{
-            .args = args[2..],
+            .args = rest,
             .project_root = project_root,
             .allocator = arena,
-            .io = init.io,
+            .io = io,
             .environ_map = init.environ_map,
         });
     }
 
     if (eql(sub, "lsp")) {
-        const cache = try prepareRuntime(arena, init.io, init.environ_map);
-        return lsp_pkg.run(init.io, init.environ_map, .{ .args = args[2..], .runtime_dir = cache });
+        for (rest) |a| {
+            if (eql(a, "--stdio")) continue; // stdio is the only transport
+            if (isFlag(a)) return help.usageError(io, "lsp", "unknown flag '{s}'", .{a});
+            return help.usageError(io, "lsp", "unexpected argument '{s}'", .{a});
+        }
+        const cache = try prepareRuntime(arena, io, init.environ_map);
+        return lsp_pkg.run(io, init.environ_map, .{ .runtime_dir = cache });
     }
 
     if (eql(sub, "init")) {
-        return runInit(init.io, arena, args[2..]);
+        if (rest.len > 0) {
+            if (!eql(rest[0], "--package")) {
+                if (isFlag(rest[0])) return help.usageError(io, "init", "unknown flag '{s}'", .{rest[0]});
+                return help.usageError(io, "init", "unexpected argument '{s}'", .{rest[0]});
+            }
+            if (rest.len < 2) return help.usageError(io, "init", "--package needs the package's Git URL", .{});
+            if (rest.len > 2) return help.usageError(io, "init", "unexpected argument '{s}'", .{rest[2]});
+            if (!isGitUrl(rest[1])) return badGitUrl(io, "init", rest[1]);
+        }
+        return runInit(io, arena, rest);
     }
 
     if (eql(sub, "add")) {
-        if (args.len != 3) return commandUsage(init.io, "Usage: mc add <git-url>\n");
-        const root = try findProjectRoot(init.io, arena);
-        packages_pkg.add(init.io, arena, init.environ_map, root, args[2]) catch |err| {
-            return packageError(init.io, "mc add", err);
+        if (unknownFlag(rest, &.{})) |a| return help.usageError(io, "add", "unknown flag '{s}'", .{a});
+        if (rest.len == 0) return help.usageError(io, "add", "missing the Git URL of the package to add", .{});
+        if (rest.len > 1) return help.usageError(io, "add", "expected one Git URL, got {d} arguments", .{rest.len});
+        if (!isGitUrl(rest[0])) return badGitUrl(io, "add", rest[0]);
+        const root = (try requireManifest(io, arena, "add")) orelse return 1;
+        packages_pkg.add(io, arena, init.environ_map, root, rest[0]) catch |err| {
+            return packageError(io, "mc add", err);
         };
         return 0;
     }
 
     if (eql(sub, "update")) {
-        const root = try findProjectRoot(init.io, arena);
-        packages_pkg.update(init.io, arena, init.environ_map, root, args[2..]) catch |err| {
-            return packageError(init.io, "mc update", err);
+        if (unknownFlag(rest, &.{})) |a| return help.usageError(io, "update", "unknown flag '{s}'", .{a});
+        for (rest) |url| if (!isGitUrl(url)) return badGitUrl(io, "update", url);
+        const root = (try requireManifest(io, arena, "update")) orelse return 1;
+        packages_pkg.update(io, arena, init.environ_map, root, rest) catch |err| {
+            // The URLs are well-formed (checked above), so one is not declared.
+            if (err == error.InvalidDependencyUrl) {
+                return commandError(io, "mc update: every URL must be one of mc.toml's dependencies\n");
+            }
+            return packageError(io, "mc update", err);
         };
         return 0;
     }
 
     if (eql(sub, "test")) {
-        return test_cmd.run(arena, init.io, init.environ_map, args[2..]);
+        return test_cmd.run(arena, io, init.environ_map, rest);
     }
 
     if (eql(sub, "lint")) {
+        if (unknownFlag(rest, &.{"--syntax-only"})) |a| return help.usageError(io, "lint", "unknown flag '{s}'", .{a});
         var syntax_only = false;
         var files: std.ArrayList([:0]const u8) = .empty;
-        for (args[2..]) |arg| {
+        for (rest) |arg| {
             if (eql(arg, "--syntax-only")) {
                 syntax_only = true;
             } else {
                 try files.append(arena, arg);
             }
         }
+        if (files.items.len == 0) return help.usageError(io, "lint", "no files given", .{});
 
         // tcc has no -fsyntax-only; -c -o <discard> parses and generates
         // code without linking, which is the same gate intent.
         const discard_obj = if (builtin.os.tag == .windows) "NUL" else "/dev/null";
-        const cache = try prepareRuntime(arena, init.io, init.environ_map);
+        const cache = try prepareRuntime(arena, io, init.environ_map);
 
         var tcc_argv: std.ArrayList([:0]const u8) = .empty;
         try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-B{s}", .{cache}, 0));
@@ -140,39 +150,46 @@ fn run(init: std.process.Init) !u8 {
         if (syntax_rc != 0) return @intCast(syntax_rc);
         if (syntax_only) return 0;
 
-        const project_root = try findProjectRoot(init.io, arena);
+        const project_root = try findProjectRoot(io, arena);
         var plain_files: std.ArrayList([]const u8) = .empty;
         for (files.items) |f| try plain_files.append(arena, f);
         return lint_pkg.run(.{
             .files = plain_files.items,
             .project_root = project_root,
             .allocator = arena,
-            .io = init.io,
+            .io = io,
             .environ_map = init.environ_map,
-            .compile_db = try lintCompileDb(arena, init.io, init.environ_map, project_root, plain_files.items),
+            .compile_db = try lintCompileDb(arena, io, init.environ_map, project_root, plain_files.items),
         });
     }
 
-    if (eql(sub, "build") and (args.len == 2 or (args.len == 3 and eql(args[2], "--locked")))) {
-        const cache = try prepareRuntime(arena, init.io, init.environ_map);
-        return projectBuild(arena, init.io, cache, init.environ_map, args.len == 3);
+    if (eql(sub, "build")) {
+        const locked = for (rest) |a| {
+            if (eql(a, "--locked")) break true;
+        } else false;
+        if (rest.len == 0 or (rest.len == 1 and locked)) {
+            const cache = try prepareRuntime(arena, io, init.environ_map);
+            return projectBuild(arena, io, cache, init.environ_map, locked);
+        }
+        // Raw tcc mode compiles the files given; there is no lock to check.
+        if (locked) return help.usageError(io, "build", "--locked takes no other arguments", .{});
     }
 
     if (eql(sub, "run")) {
-        if (try run_watch.stripWatchFlag(arena, args[2..], init.io)) |rest| {
-            return run_watch.run(arena, init.io, rest);
+        if (try run_watch.stripWatchFlag(arena, rest, io)) |watch_args| {
+            return run_watch.run(arena, io, watch_args);
         }
-        const mode = parseRunArgs(args[2..], init.io) catch return commandUsage(init.io, run_usage);
+        const mode = parseRunArgs(rest, io) catch return runUsageError(io, rest);
         switch (mode) {
             .file => {},
             .project => |opts| {
-                const cache = try prepareRuntime(arena, init.io, init.environ_map);
-                return projectRun(arena, init.io, cache, init.environ_map, opts);
+                const cache = try prepareRuntime(arena, io, init.environ_map);
+                return projectRun(arena, io, cache, init.environ_map, opts);
             },
         }
     }
 
-    const cache = try prepareRuntime(arena, init.io, init.environ_map);
+    const cache = try prepareRuntime(arena, io, init.environ_map);
     const routed = try route(arena, cache, args[1..]);
     var argv = try arena.alloc([*c]u8, routed.len + 1);
     argv[0] = @constCast(args[0].ptr);
@@ -180,18 +197,102 @@ fn run(init: std.process.Init) !u8 {
     return exitCode(tcc_main(@intCast(argv.len), argv.ptr));
 }
 
+/// `mc help [command]` and `mc -h|--help [command]`.
+fn helpCommand(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
+    const rest = args[2..];
+    if (rest.len == 0) return help.printTop(io, mc_version);
+    if (rest.len > 1) return help.usageError(io, "", "'{s}' takes one command name", .{args[1]});
+    const cmd = help.find(rest[0]) orelse {
+        var buffer: [512]u8 = undefined;
+        var stderr = Io.File.stderr().writer(io, &buffer);
+        try help.writeUnknownCommand(&stderr.interface, "help", rest[0]);
+        try stderr.interface.flush();
+        return help.usage_exit;
+    };
+    if (!cmd.passthrough) return help.printCommand(io, cmd);
+    // `mc help tcc` is `mc tcc --help`: tcc's own option list.
+    const cache = try prepareRuntime(arena, io, env);
+    return exitCode(try callTcc(arena, try route(arena, cache, &.{ "tcc", "--help" })));
+}
+
+/// Whether `mc <sub> <rest>` asks for the command's help: `-h`/`--help`
+/// before `--`, and for `mc run` before the source file too, since what
+/// follows the file is the program's.
+fn wantsCommandHelp(sub: []const u8, rest: []const [:0]const u8, io: Io) bool {
+    for (rest) |a| {
+        if (eql(a, "--")) return false;
+        if (eql(sub, "run") and isRunSourceArg(a, io)) return false;
+        if (help.isHelpFlag(a)) return true;
+    }
+    return false;
+}
+
+/// Whether `mc <arg>` (not a command) is the `mc file.c` shorthand: a flag
+/// for tcc, a path, a name with an extension, or an existing file. Any other
+/// bare word is a mistyped command.
+pub fn isRunTarget(arg: []const u8, io: ?Io) bool {
+    if (arg.len == 0) return false;
+    if (arg[0] == '-') return true;
+    if (std.mem.indexOfAny(u8, arg, "./\\") != null) return true;
+    if (io) |i| return isFile(i, arg);
+    return false;
+}
+
+fn isFlag(arg: []const u8) bool {
+    return arg.len > 1 and arg[0] == '-';
+}
+
+/// The first flag in `args` that is not in `allowed`.
+pub fn unknownFlag(args: []const [:0]const u8, allowed: []const []const u8) ?[]const u8 {
+    for (args) |a| {
+        if (!isFlag(a)) continue;
+        for (allowed) |ok| {
+            if (eql(a, ok)) break;
+        } else return a;
+    }
+    return null;
+}
+
+fn isGitUrl(url: []const u8) bool {
+    packages_pkg.validateUrl(url) catch return false;
+    return true;
+}
+
+fn badGitUrl(io: Io, cmd: []const u8, url: []const u8) !u8 {
+    return help.usageError(io, cmd, "'{s}' is not a Git URL (expected https://, ssh://, file://, or git@...)", .{url});
+}
+
+/// The root of the mc.toml project around cwd, or null after saying there
+/// is none.
+fn requireManifest(io: Io, arena: std.mem.Allocator, cmd: []const u8) !?[]const u8 {
+    const root = try findProjectRoot(io, arena);
+    const toml_path = try std.fs.path.join(arena, &.{ root, "mc.toml" });
+    if (fmt_pkg.fileExists(io, toml_path)) return root;
+    var buffer: [256]u8 = undefined;
+    var stderr = Io.File.stderr().writer(io, &buffer);
+    try stderr.interface.print("mc {s}: no mc.toml found in this directory or its parents\nRun `mc init` to create one.\n", .{cmd});
+    try stderr.interface.flush();
+    return null;
+}
+
+/// The usage error for `mc run` arguments that `parseRunArgs` rejected.
+pub fn runUsageError(io: Io, args: []const [:0]const u8) !u8 {
+    var output = false;
+    for (args) |a| {
+        if (eql(a, "--")) break;
+        if (eql(a, "--locked")) continue;
+        if (a.len == 0 or a[0] == '-') return help.usageError(io, "run", "unknown flag '{s}'", .{a});
+        if (output) return help.usageError(io, "run", "unexpected argument '{s}' (program arguments go after --)", .{a});
+        output = true;
+    }
+    return help.usageError(io, "run", "invalid arguments", .{});
+}
+
 /// A process exit status from tcc's return value: the JIT-run program's own
 /// exit code, or tcc's (1 on compile errors, -1 on a link failure).
 fn exitCode(rc: c_int) u8 {
     return @truncate(@as(c_uint, @bitCast(rc)));
 }
-
-pub const run_usage =
-    \\Usage: mc run [--locked] [output] [-- args...]   run the mc.toml project
-    \\       mc run file.c [args...]                    run one file
-    \\       mc run --watch ...                         either; rerun on every change
-    \\
-;
 
 /// How `mc run` was invoked.
 pub const RunMode = union(enum) {
@@ -982,13 +1083,9 @@ fn runInit(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
         try initScaffold(io, allocator);
         return 0;
     }
-    if (args.len == 2 and eql(args[0], "--package")) {
-        packages_pkg.initPackage(io, allocator, args[1]) catch |err| return packageError(io, "mc init", err);
-        return 0;
-    }
-    try stderr.interface.writeAll("Usage: mc init [--package <git-url>]\n");
-    try stderr.interface.flush();
-    return 1;
+    // `mc init --package <git-url>`, as checked by the caller.
+    packages_pkg.initPackage(io, allocator, args[1]) catch |err| return packageError(io, "mc init", err);
+    return 0;
 }
 
 fn initScaffold(
@@ -1053,7 +1150,8 @@ fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn commandUsage(io: Io, message: []const u8) !u8 {
+/// Print a (non-usage) error `message` and return exit code 1.
+fn commandError(io: Io, message: []const u8) !u8 {
     var buffer: [512]u8 = undefined;
     var stderr = Io.File.stderr().writer(io, &buffer);
     try stderr.interface.writeAll(message);
@@ -1105,6 +1203,7 @@ fn writeGitFailure(w: *Io.Writer, failure: packages_pkg.GitFailure) !void {
 }
 
 test "routes commands" {
+    _ = help;
     _ = fmt_pkg;
     _ = lint_pkg;
     _ = lsp_pkg;
@@ -1314,4 +1413,14 @@ test "writeGitFailure shows the command, Git's output, and a long-path hint" {
         \\  hint: the package cache path is too long for Git; set MC_PACKAGE_CACHE_DIR to a shorter directory
         \\
     , out.written());
+}
+
+test "isRunTarget tells a file to run from a mistyped command" {
+    for ([_][]const u8{ "hello.c", "src/main.c", "dir\\x", "-bt", "./prog" }) |a| try std.testing.expect(isRunTarget(a, null));
+    for ([_][]const u8{ "biuld", "hello", "" }) |a| try std.testing.expect(!isRunTarget(a, null));
+}
+
+test "unknownFlag finds the first flag a command does not take" {
+    try std.testing.expectEqual(@as(?[]const u8, null), unknownFlag(&.{ "--check", "a.c", "-" }, &.{"--check"}));
+    try std.testing.expectEqualStrings("--chek", unknownFlag(&.{ "a.c", "--chek", "-x" }, &.{"--check"}).?);
 }

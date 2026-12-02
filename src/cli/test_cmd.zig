@@ -30,17 +30,7 @@ const watch = @import("watch.zig");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
 const fmt_pkg = @import("fmt");
-
-const usage =
-    \\Usage: mc test [options] [filter...]
-    \\  filter               test-name substring, or a path (src/calc.test.c, src/)
-    \\  -w, --watch          rerun when sources, headers, or tests change
-    \\  -j, --jobs N         runners to run at once (default: CPU count)
-    \\  --timeout SECONDS    per-test time limit (default: 10; 0: none)
-    \\  --reporter junit --output FILE
-    \\                       also write a JUnit XML report
-    \\
-;
+const help = @import("help.zig");
 
 pub const Options = struct {
     names: []const []const u8 = &.{},
@@ -57,14 +47,10 @@ pub const Options = struct {
 pub const default_timeout_s: u32 = 10;
 
 pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
-    var stderr_buf: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writerStreaming(io, &stderr_buf);
-    const err_w = &stderr.interface;
-
-    const opts = parseArgs(arena, args) catch {
-        try err_w.writeAll(usage);
-        try err_w.flush();
-        return 1;
+    var diag: Diag = .{};
+    const opts = parseArgsDiag(arena, args, &diag) catch |err| switch (err) {
+        error.Usage => return diag.report(io),
+        else => |e| return e,
     };
 
     const stdout_file = Io.File.stdout();
@@ -94,10 +80,31 @@ pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
     }
 }
 
+/// Why `mc test` arguments were rejected: a message about one argument.
+pub const Diag = struct {
+    message: []const u8 = "invalid arguments",
+    arg: []const u8 = "",
+
+    fn fail(self: ?*Diag, message: []const u8, arg: []const u8) error{Usage} {
+        if (self) |d| d.* = .{ .message = message, .arg = arg };
+        return error.Usage;
+    }
+
+    fn report(self: Diag, io: Io) !u8 {
+        if (self.arg.len == 0) return help.usageError(io, "test", "{s}", .{self.message});
+        return help.usageError(io, "test", "{s}'{s}'", .{ self.message, self.arg });
+    }
+};
+
 /// Parse `mc test` arguments. A filter that looks like a path (has a `/` or
 /// `\`, or ends in `.c`/`.h`) selects files; anything else is a test-name
 /// substring.
 pub fn parseArgs(arena: std.mem.Allocator, args: []const [:0]const u8) !Options {
+    return parseArgsDiag(arena, args, null);
+}
+
+/// `parseArgs`, recording why the arguments are rejected in `diag`.
+pub fn parseArgsDiag(arena: std.mem.Allocator, args: []const [:0]const u8, diag: ?*Diag) !Options {
     var opts: Options = .{};
     var names: std.ArrayList([]const u8) = .empty;
     var paths: std.ArrayList([]const u8) = .empty;
@@ -109,48 +116,50 @@ pub fn parseArgs(arena: std.mem.Allocator, args: []const [:0]const u8) !Options 
             opts.watch = true;
         } else if (eql(a, "-j") or eql(a, "--jobs")) {
             i += 1;
-            if (i >= args.len) return error.Usage;
-            opts.jobs = try parseJobs(args[i]);
+            if (i >= args.len) return Diag.fail(diag, "missing value for ", a);
+            opts.jobs = try parseJobs(args[i], diag);
         } else if (std.mem.startsWith(u8, a, "--jobs=")) {
-            opts.jobs = try parseJobs(a["--jobs=".len..]);
+            opts.jobs = try parseJobs(a["--jobs=".len..], diag);
         } else if (std.mem.startsWith(u8, a, "-j")) {
-            opts.jobs = try parseJobs(a[2..]);
+            opts.jobs = try parseJobs(a[2..], diag);
         } else if (eql(a, "--timeout")) {
             i += 1;
-            if (i >= args.len) return error.Usage;
-            opts.timeout = try parseTimeout(args[i]);
+            if (i >= args.len) return Diag.fail(diag, "missing value for ", a);
+            opts.timeout = try parseTimeout(args[i], diag);
         } else if (std.mem.startsWith(u8, a, "--timeout=")) {
-            opts.timeout = try parseTimeout(a["--timeout=".len..]);
+            opts.timeout = try parseTimeout(a["--timeout=".len..], diag);
         } else if (eql(a, "--reporter")) {
             i += 1;
-            if (i >= args.len or !eql(args[i], "junit")) return error.Usage;
+            if (i >= args.len) return Diag.fail(diag, "missing value for ", a);
+            if (!eql(args[i], "junit")) return Diag.fail(diag, "the only --reporter is junit, not ", args[i]);
             reporter = true;
         } else if (eql(a, "--output") or eql(a, "-o")) {
             i += 1;
-            if (i >= args.len) return error.Usage;
+            if (i >= args.len) return Diag.fail(diag, "missing value for ", a);
             opts.junit = args[i];
         } else if (std.mem.startsWith(u8, a, "-")) {
-            return error.Usage;
+            return Diag.fail(diag, "unknown flag ", a);
         } else if (isPathFilter(a)) {
             try paths.append(arena, try normalizeFilter(arena, a));
         } else {
             try names.append(arena, a);
         }
     }
-    if (reporter != (opts.junit != null)) return error.Usage;
+    if (reporter and opts.junit == null) return Diag.fail(diag, "--reporter junit needs --output FILE", "");
+    if (!reporter and opts.junit != null) return Diag.fail(diag, "--output needs --reporter junit", "");
     opts.names = names.items;
     opts.paths = paths.items;
     return opts;
 }
 
-fn parseJobs(text: []const u8) !usize {
-    const n = std.fmt.parseInt(usize, text, 10) catch return error.Usage;
-    if (n == 0) return error.Usage;
+fn parseJobs(text: []const u8, diag: ?*Diag) !usize {
+    const n = std.fmt.parseInt(usize, text, 10) catch return Diag.fail(diag, "--jobs needs a positive whole number, not ", text);
+    if (n == 0) return Diag.fail(diag, "--jobs needs a positive whole number, not ", text);
     return n;
 }
 
-fn parseTimeout(text: []const u8) !u32 {
-    return std.fmt.parseInt(u32, text, 10) catch error.Usage;
+fn parseTimeout(text: []const u8, diag: ?*Diag) !u32 {
+    return std.fmt.parseInt(u32, text, 10) catch Diag.fail(diag, "--timeout needs whole seconds, not ", text);
 }
 
 fn isPathFilter(arg: []const u8) bool {
@@ -946,6 +955,13 @@ test "parseArgs splits name and path filters and reads options" {
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--timeout"}));
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--timeout", "-1" }));
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--timeout=1.5"}));
+
+    var diag: Diag = .{};
+    try std.testing.expectError(error.Usage, parseArgsDiag(arena, &.{ "x", "--bogus" }, &diag));
+    try std.testing.expectEqualStrings("unknown flag ", diag.message);
+    try std.testing.expectEqualStrings("--bogus", diag.arg);
+    try std.testing.expectError(error.Usage, parseArgsDiag(arena, &.{"-j0"}, &diag));
+    try std.testing.expectEqualStrings("0", diag.arg);
 }
 
 test "configuredTimeout reads [test] timeout" {

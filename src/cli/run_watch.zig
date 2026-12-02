@@ -64,16 +64,8 @@ pub fn run(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     try argv.appendSlice(arena, &.{ self_exe, "run" });
     for (args) |a| try argv.append(arena, a);
 
-    const target: Target = switch (cli.parseRunArgs(args, io) catch {
-        try err_w.writeAll(cli.run_usage);
-        try err_w.flush();
-        return 1;
-    }) {
-        .file => .{ .file = sourceArg(args, io) orelse {
-            try err_w.writeAll(cli.run_usage);
-            try err_w.flush();
-            return 1;
-        } },
+    const target: Target = switch (cli.parseRunArgs(args, io) catch return cli.runUsageError(io, args)) {
+        .file => .{ .file = sourceArg(args, io) orelse return cli.runUsageError(io, args) },
         .project => blk: {
             const root = try cli.findProjectRoot(io, arena);
             const toml_path = try std.fs.path.join(arena, &.{ root, "mc.toml" });

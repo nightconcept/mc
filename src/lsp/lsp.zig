@@ -9,39 +9,13 @@ const diagnostics = @import("diagnostics.zig");
 const fmt_pkg = @import("fmt");
 
 pub const Options = struct {
-    /// Arguments after `mc lsp`.
-    args: []const [:0]const u8,
     /// Extracted mc runtime directory (tcc's `-B`), from mc.zig.
     runtime_dir: []const u8,
 };
 
-pub const usage =
-    \\Usage: mc lsp
-    \\  Language server on stdio (diagnostics via libtcc).
-    \\  --stdio      accepted and ignored; stdio is the only transport
-    \\  -h, --help   print this help
-    \\
-;
-
-/// Entry point called by mc.zig for `mc lsp`.
+/// Entry point called by mc.zig for `mc lsp`, which has checked the
+/// arguments and handled `--help` (src/cli/help.zig).
 pub fn run(io: std.Io, env: *const std.process.Environ.Map, opts: Options) !u8 {
-    for (opts.args) |arg| {
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
-            var buffer: [512]u8 = undefined;
-            var stdout = std.Io.File.stdout().writer(io, &buffer);
-            try stdout.interface.writeAll(usage);
-            try stdout.interface.flush();
-            return 0;
-        } else if (std.mem.eql(u8, arg, "--stdio")) {
-            // Accepted for clients that always pass it; stdio is the only transport.
-        } else {
-            var buffer: [512]u8 = undefined;
-            var stderr = std.Io.File.stderr().writer(io, &buffer);
-            try stderr.interface.print("mc lsp: unknown argument '{s}'\n{s}", .{ arg, usage });
-            try stderr.interface.flush();
-            return 2;
-        }
-    }
     return runNative(io, env, opts.runtime_dir);
 }
 
