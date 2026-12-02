@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Merged 48 upstream TinyCC commits into the fork (upstream PT_GNU_STACK replaces ours; typeof_unqual, stricter qualifier checks, Windows TLS and linker-symbol fixes); legacy suite now 120 (Windows) / 127 (Linux).
 - [x] Added the native `mc fmt` engine (phase 1): reads `.clang-format` with `[fmt]` overriding per key, token-equivalence safety check, also used by `mc lsp`.
 - [x] Fixed attributes being dropped after glibc < 2.43 system headers (sys/cdefs.h shim), aarch64 strong CAS running relaxed (fork atomic.S), and macOS SDK headers shadowing tcc's (fork include order).
 - [x] Replaced TinyCC's unlicensed runtime objects and standard headers with clean-room MIT code (spec, isolated implementer, independent similarity review; record in docs/cleanroom/runtime).

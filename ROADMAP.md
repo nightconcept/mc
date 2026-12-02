@@ -110,8 +110,10 @@ bridge (`mc lsp --clangd`) has been removed.
       Release workflow (GitHub disabled it for inactivity) so its first run
       publishes `v0.1.0`.
 
-- [ ] Merge tinycc fork branch `dev/0.1.0` (PT_GNU_STACK fix) into the
-      fork's `mc` branch; `build.zig.zon` pins it by commit meanwhile.
+- [x] Merged upstream TinyCC `mob` (48 commits, to 79ba9908) into the fork's
+      `dev/0.1.0`; pull upstream again before each mc release.
+- [ ] Merge tinycc fork branch `dev/0.1.0` into the fork's `mc` branch;
+      `build.zig.zon` pins it by commit meanwhile.
 
 ### Licensing
 - [x] First-party code (cli, lsp, packages, runtime `mc/` headers, VS Code
