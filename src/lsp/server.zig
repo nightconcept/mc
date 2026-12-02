@@ -24,6 +24,7 @@ const signature = @import("signature.zig");
 const semantic = @import("semantic.zig");
 const inlay = @import("inlay.zig");
 const folding = @import("folding.zig");
+const inactive = @import("inactive.zig");
 
 const Value = std.json.Value;
 
@@ -46,6 +47,13 @@ pub const Server = struct {
     line_folding_only: bool = false,
     /// The last semanticTokens/full result per URI, for full/delta.
     semantic_results: std.StringHashMapUnmanaged(SemanticResult) = .empty,
+    /// Inactive preprocessor regions per open URI, from its last check.
+    inactive_regions: std.StringHashMapUnmanaged(InactiveEntry) = .empty,
+    /// The client handles `workspace/semanticTokens/refresh` and
+    /// `workspace/inlayHint/refresh` (sent when inactive regions change).
+    semantic_refresh: bool = false,
+    inlay_refresh: bool = false,
+    next_request_id: u64 = 0,
     next_result_id: u64 = 0,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
@@ -54,7 +62,11 @@ pub const Server = struct {
         return .{
             .gpa = gpa,
             .out = out,
-            .compile_options = compile_options,
+            .compile_options = co: {
+                var co = compile_options;
+                co.io = co.io orelse io;
+                break :co co;
+            },
             .docs = .init(gpa),
             .index = .init(gpa, io, index_cfg),
         };
@@ -69,6 +81,12 @@ pub const Server = struct {
             self.gpa.free(kv.value_ptr.data);
         }
         self.semantic_results.deinit(self.gpa);
+        var ii = self.inactive_regions.iterator();
+        while (ii.next()) |kv| {
+            self.gpa.free(kv.key_ptr.*);
+            kv.value_ptr.deinit(self.gpa);
+        }
+        self.inactive_regions.deinit(self.gpa);
         self.docs.deinit();
         self.index.deinit();
     }
@@ -147,6 +165,9 @@ pub const Server = struct {
             self.snippets = boolField(item_caps, "snippetSupport") orelse false;
             self.document_changes = boolField(field(field(field(params, "capabilities"), "workspace"), "workspaceEdit"), "documentChanges") orelse false;
             self.line_folding_only = boolField(field(field(field(params, "capabilities"), "textDocument"), "foldingRange"), "lineFoldingOnly") orelse false;
+            const ws = field(field(params, "capabilities"), "workspace");
+            self.semantic_refresh = boolField(field(ws, "semanticTokens"), "refreshSupport") orelse false;
+            self.inlay_refresh = boolField(field(ws, "inlayHint"), "refreshSupport") orelse false;
             return jsonrpc.writeResult(self.out, arena, id, initializeResult());
         }
         if (std.mem.eql(u8, method, "shutdown")) {
@@ -201,6 +222,7 @@ pub const Server = struct {
         const path = self.uriPath(self.gpa, uri);
         defer if (path) |p| self.gpa.free(p);
         _ = try self.docs.open(uri, path, version, text);
+        self.forgetProbes(uri);
         try self.markDirty(uri);
     }
 
@@ -212,7 +234,10 @@ pub const Server = struct {
         if (changes != .array or changes.array.items.len == 0) return;
         // Full sync: each change carries the whole text; the last one wins.
         const text = stringField(changes.array.items[changes.array.items.len - 1], "text") orelse return;
-        if (try self.docs.replace(uri, version, text) != null) try self.markDirty(uri);
+        if (try self.docs.replace(uri, version, text) != null) {
+            self.forgetProbes(uri);
+            try self.markDirty(uri);
+        }
     }
 
     fn didClose(self: *Server, arena: std.mem.Allocator, params: Value) !void {
@@ -222,6 +247,11 @@ pub const Server = struct {
         if (self.semantic_results.fetchRemove(uri)) |kv| {
             self.gpa.free(kv.key);
             self.gpa.free(kv.value.data);
+        }
+        if (self.inactive_regions.fetchRemove(uri)) |kv| {
+            self.gpa.free(kv.key);
+            var entry = kv.value;
+            entry.deinit(self.gpa);
         }
         // Clear the problems panel for the closed file.
         try self.publish(arena, uri, null, &.{});
@@ -480,10 +510,30 @@ pub const Server = struct {
         return .{ .view = view, .start = f.offset(s), .end = f.offset(e) };
     }
 
-    /// Encoded semantic tokens for the identifiers starting in `[start, end)`.
+    /// Encoded semantic tokens for the identifiers starting in `[start, end)`,
+    /// leaving out inactive preprocessor regions.
     fn semanticData(self: *Server, arena: std.mem.Allocator, view: index_mod.View, start: u32, end: u32) ![]u32 {
         const names = try semantic.Names.build(arena, &self.index, &self.docs, view);
-        return semantic.encode(arena, view.file, try semantic.classify(arena, &names, view.file, start, end));
+        const all = try semantic.classify(arena, &names, view.file, start, end);
+        const regions = self.inactiveFor(view);
+        var kept: std.ArrayList(semantic.Classified) = try .initCapacity(arena, all.len);
+        for (all) |c| {
+            if (!inactive.contains(regions, view.file.lines.lineOf(c.start))) kept.appendAssumeCapacity(c);
+        }
+        return semantic.encode(arena, view.file, kept.items);
+    }
+
+    /// The inactive regions of the open document in `view`, from its last
+    /// check. Between an edit and the check that follows, the previous
+    /// version's regions are used while the line count is unchanged (typing
+    /// within lines), so inactive code doesn't flash colored; otherwise none
+    /// are, and the check sends a refresh (see `storeInactive`).
+    fn inactiveFor(self: *Server, view: index_mod.View) []const inactive.Region {
+        const doc = self.docs.get(view.uri) orelse return &.{};
+        const entry = self.inactive_regions.getPtr(view.uri) orelse return &.{};
+        if (entry.version == doc.version or entry.line_count == view.file.lines.starts.len) return entry.regions;
+        entry.served_without = true;
+        return &.{};
     }
 
     /// Keep `data` as the latest full result for `uri`; returns its id.
@@ -538,12 +588,14 @@ pub const Server = struct {
         const r = try self.rangeParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
         const names = try semantic.Names.build(arena, &self.index, &self.docs, r.view);
         const found = try inlay.hints(arena, &names, r.view.file, r.start, r.end);
-        const out = try arena.alloc(InlayHint, found.len);
-        for (found, out) |h, *o| {
+        const regions = self.inactiveFor(r.view);
+        var out: std.ArrayList(InlayHint) = try .initCapacity(arena, found.len);
+        for (found) |h| {
             const p = r.view.file.position(h.offset);
-            o.* = .{ .position = .{ .line = p.line, .character = p.character }, .label = h.label };
+            if (inactive.contains(regions, p.line)) continue;
+            out.appendAssumeCapacity(.{ .position = .{ .line = p.line, .character = p.character }, .label = h.label });
         }
-        return jsonrpc.writeResult(self.out, arena, id, out);
+        return jsonrpc.writeResult(self.out, arena, id, out.items);
     }
 
     fn foldingRange(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
@@ -598,13 +650,15 @@ pub const Server = struct {
         while (self.dirty.pop()) |kv| {
             defer self.gpa.free(kv.key);
             const doc = self.docs.get(kv.key) orelse continue;
-            const found = diagnostics.check(arena, self.compile_options, doc.path, doc.text) catch |err| {
+            const previous = if (self.inactive_regions.get(doc.uri)) |e| e.probed else null;
+            const result = diagnostics.check(arena, self.compile_options, doc.path, doc.text, previous) catch |err| {
                 std.debug.print("mc lsp: cannot check {s}: {s}\n", .{ doc.uri, @errorName(err) });
                 continue;
             };
-            const out = try arena.alloc(LspDiagnostic, found.len);
-            for (found, out) |d, *o| {
-                const span = diagnostics.lineSpan(doc.text, d.line);
+            const found = result.diagnostics;
+            const out = try arena.alloc(LspDiagnostic, found.len + result.inactive.len);
+            for (found, out[0..found.len]) |d, *o| {
+                const span = try diagnostics.narrow(arena, doc.text, d.line, d.message) orelse diagnostics.lineSpan(doc.text, d.line);
                 o.* = .{
                     .range = .{
                         .start = .{ .line = d.line, .character = span.start },
@@ -614,8 +668,66 @@ pub const Server = struct {
                     .message = d.message,
                 };
             }
+            // Inactive regions as faded hints (DiagnosticTag.Unnecessary),
+            // which editors render greyed out.
+            for (result.inactive, out[found.len..]) |r, *o| o.* = .{
+                .range = .{
+                    .start = .{ .line = r.start_line, .character = 0 },
+                    .end = .{ .line = r.end_line, .character = diagnostics.lineLength(doc.text, r.end_line) },
+                },
+                .severity = 4,
+                .message = "inactive preprocessor region",
+                .tags = &.{1},
+            };
             try self.publish(arena, doc.uri, doc.version, out);
+            try self.storeInactive(arena, doc.uri, doc.version, @intCast(std.mem.count(u8, doc.text, "\n") + 1), result);
         }
+    }
+
+    /// Remember the inactive regions of `uri` at `version` (`line_count`
+    /// lines), and ask the client to re-request semantic tokens and inlay
+    /// hints when they changed, or when a request was answered without them
+    /// (see `inactiveFor`).
+    fn storeInactive(self: *Server, arena: std.mem.Allocator, uri: []const u8, version: i64, line_count: u32, result: diagnostics.Result) !void {
+        const regions = result.inactive;
+        var entry: InactiveEntry = .{ .version = version, .line_count = line_count, .regions = try self.gpa.dupe(inactive.Region, regions) };
+        errdefer entry.deinit(self.gpa);
+        if (result.probed) |p| entry.probed = .{ .key = p.key, .fired = try self.gpa.dupe(bool, p.fired), .reached = p.reached };
+        const gop = try self.inactive_regions.getOrPut(self.gpa, uri);
+        var refresh = regions.len > 0;
+        if (gop.found_existing) {
+            refresh = !inactive.eql(gop.value_ptr.regions, regions) or (gop.value_ptr.served_without and regions.len > 0);
+            gop.value_ptr.deinit(self.gpa);
+        } else {
+            gop.key_ptr.* = self.gpa.dupe(u8, uri) catch |err| {
+                self.inactive_regions.removeByPtr(gop.key_ptr);
+                return err;
+            };
+        }
+        gop.value_ptr.* = entry;
+        if (!refresh) return;
+        if (self.semantic_refresh) try self.request(arena, "workspace/semanticTokens/refresh");
+        if (self.inlay_refresh) try self.request(arena, "workspace/inlayHint/refresh");
+    }
+
+    /// Another document changed: it may be a header the others include, so
+    /// their branch probes must run again.
+    fn forgetProbes(self: *Server, uri: []const u8) void {
+        var it = self.inactive_regions.iterator();
+        while (it.next()) |kv| {
+            if (std.mem.eql(u8, kv.key_ptr.*, uri)) continue;
+            const p = kv.value_ptr.probed orelse continue;
+            self.gpa.free(p.fired);
+            kv.value_ptr.probed = null;
+        }
+    }
+
+    /// Send a parameterless server-to-client request. The client's response
+    /// is ignored (see `handleMessage`).
+    fn request(self: *Server, arena: std.mem.Allocator, method: []const u8) !void {
+        self.next_request_id += 1;
+        const id = try std.fmt.allocPrint(arena, "mc-{d}", .{self.next_request_id});
+        try jsonrpc.writeRequest(self.out, arena, id, method);
     }
 
     fn publish(self: *Server, arena: std.mem.Allocator, uri: []const u8, version: ?i64, diags: []const LspDiagnostic) !void {
@@ -634,6 +746,27 @@ const LspDiagnostic = struct {
     severity: u8,
     source: []const u8 = "mc",
     message: []const u8,
+    /// DiagnosticTag values (1 = Unnecessary); left out when empty.
+    tags: []const u8 = &.{},
+
+    pub fn jsonStringify(self: LspDiagnostic, jw: anytype) !void {
+        try jw.beginObject();
+        try jw.objectField("range");
+        try jw.write(self.range);
+        try jw.objectField("severity");
+        try jw.write(self.severity);
+        try jw.objectField("source");
+        try jw.write(self.source);
+        try jw.objectField("message");
+        try jw.write(self.message);
+        if (self.tags.len > 0) {
+            try jw.objectField("tags");
+            try jw.beginArray();
+            for (self.tags) |t| try jw.write(t);
+            try jw.endArray();
+        }
+        try jw.endObject();
+    }
 };
 const PublishParams = struct {
     uri: []const u8,
@@ -657,6 +790,23 @@ const TextDocumentEdit = struct {
 const ParameterInformation = struct { label: [2]u32 };
 
 const SemanticResult = struct { id: u64, data: []u32 };
+
+const InactiveEntry = struct {
+    version: i64,
+    line_count: u32,
+    regions: []inactive.Region,
+    /// A semantic tokens or inlay hint request for a newer version was
+    /// answered without regions since these were stored.
+    served_without: bool = false,
+    /// The branch probe outcome (`fired` owned), reused by the next check
+    /// while the document's preprocessor lines stay the same.
+    probed: ?diagnostics.Probed = null,
+
+    fn deinit(self: *InactiveEntry, gpa: std.mem.Allocator) void {
+        gpa.free(self.regions);
+        if (self.probed) |p| gpa.free(p.fired);
+    }
+};
 
 const InlayHint = struct {
     position: Position,
@@ -1128,6 +1278,65 @@ test "inlay hint request" {
     try std.testing.expectEqualStrings(
         \\{"jsonrpc":"2.0","id":6,"result":[{"position":{"line":2,"character":14},"label":"a:","kind":2,"paddingRight":true},{"position":{"line":2,"character":17},"label":"b:","kind":2,"paddingRight":true}]}
     , hints);
+}
+
+test "inactive regions hide semantic tokens and inlay hints, and trigger a refresh" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    _ = try openCalls(&h, "{\"workspace\":{\"semanticTokens\":{\"refreshSupport\":true},\"inlayHint\":{\"refreshSupport\":true}}}");
+    // As a check of version 1 would store them: line 2 is inactive.
+    h.out.clearRetainingCapacity();
+    var regions = [_]inactive.Region{.{ .start_line = 2, .end_line = 2 }};
+    var fired = [_]bool{ false, false };
+    try h.server.storeInactive(h.arena.allocator(), "untitled:1", 1, 6, .{
+        .diagnostics = &.{},
+        .inactive = &regions,
+        .probed = .{ .key = 7, .fired = &fired, .reached = 1 },
+    });
+    try std.testing.expect(std.mem.indexOf(u8, h.out.written(), "{\"jsonrpc\":\"2.0\",\"id\":\"mc-1\",\"method\":\"workspace/semanticTokens/refresh\"}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, h.out.written(), "{\"jsonrpc\":\"2.0\",\"id\":\"mc-2\",\"method\":\"workspace/inlayHint/refresh\"}") != null);
+    // The client's response to the refresh is ignored.
+    try std.testing.expectEqualStrings("", try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"mc-1\",\"result\":null}"));
+
+    const full = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"untitled:1"}}}
+    );
+    // Line 0 (add, a, b), line 1 (main), nothing from line 2, then `x` on line 3.
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":2,"result":{"resultId":"1","data":[0,4,3,4,1,0,8,1,7,1,0,7,1,7,1,1,4,4,4,3,2,9,1,6,0]}}
+    , full);
+    const hints = try h.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"untitled:1"},"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}}}}
+    );
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[]}", hints);
+
+    // An edit within lines: the last regions still apply until the check.
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"untitled:1","version":2},"contentChanges":[{"text":"int add(int a, int b);\nint main(void) {\n  int y = add(1, 2);\n  return y;\n}\n"}]}}
+    );
+    const same_lines = try h.send(
+        \\{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"untitled:1"},"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}}}}
+    );
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[]}", same_lines);
+    // Its check finds the same regions: no refresh.
+    h.out.clearRetainingCapacity();
+    try h.server.storeInactive(h.arena.allocator(), "untitled:1", 2, 6, .{ .diagnostics = &.{}, .inactive = &regions, .probed = null });
+    try std.testing.expectEqualStrings("", h.out.written());
+
+    // A line added: the regions can't be trusted until the check, which
+    // then asks for a refresh even though they are the same.
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"untitled:1","version":3},"contentChanges":[{"text":"int add(int a, int b);\nint main(void) {\n  int y = add(1, 2);\n  return y;\n}\n\n"}]}}
+    );
+    const moved = try h.send(
+        \\{"jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"untitled:1"},"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, moved, "\"label\":\"a:\"") != null);
+    try std.testing.expect(h.server.inactive_regions.get("untitled:1").?.served_without);
+    h.out.clearRetainingCapacity();
+    try h.server.storeInactive(h.arena.allocator(), "untitled:1", 3, 7, .{ .diagnostics = &.{}, .inactive = &regions, .probed = null });
+    try std.testing.expect(std.mem.indexOf(u8, h.out.written(), "workspace/semanticTokens/refresh") != null);
 }
 
 test "folding and selection range requests" {

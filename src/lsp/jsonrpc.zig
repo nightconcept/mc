@@ -129,6 +129,22 @@ pub fn writeError(
     try writeMessage(writer, body);
 }
 
+/// Serialize a parameterless server-to-client request.
+pub fn writeRequest(
+    writer: *std.Io.Writer,
+    allocator: std.mem.Allocator,
+    id: []const u8,
+    method: []const u8,
+) !void {
+    const body = try std.json.Stringify.valueAlloc(allocator, .{
+        .jsonrpc = "2.0",
+        .id = id,
+        .method = method,
+    }, .{});
+    defer allocator.free(body);
+    try writeMessage(writer, body);
+}
+
 /// Serialize a server-to-client notification.
 pub fn writeNotification(
     writer: *std.Io.Writer,
