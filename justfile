@@ -60,6 +60,16 @@ fmt-check:
 lint file:
     ./build/mc lint {{file}}
 
+# ── VS Code extension (editors/vscode; needs node + npm) ─────────────────────
+# `npm --prefix` keeps the recipes shell-agnostic (works from cmd/pwsh/sh).
+vscode-build:
+    npm --prefix editors/vscode ci
+    npm --prefix editors/vscode run build
+    npm --prefix editors/vscode test
+
+vscode-package: vscode-build
+    npm --prefix editors/vscode run package
+
 # ── meta ──────────────────────────────────────────────────────────────────────
 # Update TinyCC: push changes to nightconcept/tinycc mc branch, then run:
 # just update-tinycc
