@@ -37,6 +37,8 @@ compiler is a thin `mc` frontend (Zig) around TinyCC; first-party packages
 - [Lint](docs/lint.md) — `mc lint` checks and usage
 - [Language server](docs/lsp.md) — native `mc lsp` (libtcc diagnostics),
   supported methods, limitations; `--clangd` bridge
+- [Editors](docs/editors.md) — VS Code extension (`editors/vscode/`), `mc lsp`
+  in Neovim/Helix
 - [Testing](docs/testing.md) — legacy/toolchain suites, quality gates
 - [Conventions](docs/conventions.md) — commit style, code style, tool pins
 - [PR Workflow](docs/conventions.md#branch-workflow) — topic branches, PR-only
@@ -77,11 +79,6 @@ entries to keep this file ≤100 lines; the detailed record lives in
 - Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.
 - Confirmed the tcc 3-stage bootstrap stress target already ships in `tests/test_stress.py` and passes on Windows.
 - Fixed released binaries crashing with SIGILL on CPUs older than the CI runner: added `scripts/build.py --cpu` (default `native`), pointed `just ci` at the new `just build-portable` (`--cpu baseline`), and made `just package` refuse a native-CPU build.
-- Ported custom multi-step T1 build recipes in test_legacy.py for tests 148-151 (linker symbols, copy relocations, linker boundaries, DSO symbols) and fixed tool PATH resolution in src/fmt/format.zig.
-- Added 2x weekly scheduled and force-dispatch release workflow on main targeting yyyy.mm.dd-mc-<hash> releases, and removed legacy edge pre-releases.
-- Adopted a PR-gated `main` workflow with no bypass, required platform CI, and no `dev` branch.
-- Added URL-sourced C packages: package/application manifests, full Git URL dependencies, shared immutable checkout caching, committed `mc.lock`, `mc add`/`mc update`/`mc build --locked`, source/header graph integration, and local-Git end-to-end coverage.
-- Updated `mc init` to scaffold `src/main.c` (Hello World) and a clean `mc.toml`, changed default LSP `c_standard` to `c99`, and added `mc init` test coverage in `test_toolchain.py`.
 
 ## Engineering Standards
 

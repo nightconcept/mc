@@ -18,6 +18,8 @@
 - `src/toml/toml.zig` — `mc.toml` config parsing, shared by fmt/lint
 - `src/packages/packages.zig` — package manifests, URL Git resolution,
   shared immutable checkout cache, `mc.lock`, and resolved C source graphs
+- `editors/vscode/` — VS Code extension (TypeScript/npm, independent of the
+  Zig build; talks to `mc lsp` over standard LSP) — see `docs/editors.md`
 - `build/` — out-of-tree build output (objects, libs, `tcc`, `mc`); repo
   root and `src/` stay clean
 - `dist/` — packaged output from `just package`

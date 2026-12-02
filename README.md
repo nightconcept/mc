@@ -40,6 +40,12 @@ mc --version                  # print mc and tcc versions (also -V)
 
 See [docs/lsp.md](docs/lsp.md) for what the language server supports.
 
+## Editor support
+
+A VS Code extension (`mc lsp`, build/run/test tasks, `mc.toml` schema) lives
+in `editors/vscode/`; see [docs/editors.md](docs/editors.md) for installing
+it and for Neovim/Helix setup.
+
 ## Development
 
 All repository tasks go through `just` (see `justfile`):
