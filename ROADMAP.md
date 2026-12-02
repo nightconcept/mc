@@ -31,12 +31,14 @@ inside `mc`, uses the embedded libtcc for real-compiler diagnostics, and
 needs no external tools. The clangd bridge stays available behind
 `mc lsp --clangd` until the native server reaches parity, then is removed.
 
-- [ ] Phase 1 — protocol core: JSON-RPC framing over stdio, lifecycle
+- [x] Phase 1 — protocol core: JSON-RPC framing over stdio, lifecycle
       (`initialize`/`shutdown`/`exit`), full-text document sync, project
       discovery from `mc.toml` (include dirs, defines, dependency headers).
-- [ ] Phase 2 — diagnostics: compile open buffers in-process with libtcc
+- [x] Phase 2 — diagnostics: compile open buffers in-process with libtcc
       (`tcc_compile_string` + error callback), publish errors and warnings
-      as `textDocument/publishDiagnostics` on open/change (debounced).
+      as `textDocument/publishDiagnostics` on open/change (coalesced).
+      Limits: tcc stops at the first error and reports no columns; see
+      [docs/lsp.md](docs/lsp.md).
 - [ ] Phase 3 — navigation: a Zig C indexer (preprocessor-aware enough for
       top-level declarations) for `documentSymbol`, `workspace/symbol`,
       `definition` and `hover` (show the declaration).
