@@ -171,7 +171,7 @@
     "build": "npm run typecheck && npm run bundle",
     "watch": "node esbuild.mjs --watch",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
-    "package": "vsce package --no-dependencies --skip-license",
+    "package": "vsce package --no-dependencies",
     "vscode:prepublish": "npm run build"
   },
   "dependencies": {
