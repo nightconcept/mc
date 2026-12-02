@@ -206,8 +206,10 @@
     "build": "npm run typecheck && npm run bundle",
     "watch": "node esbuild.mjs --watch",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.ts\"",
+    "notices": "node scripts/notices.mjs",
+    "check-notices": "node scripts/notices.mjs --check",
     "package": "vsce package --no-dependencies",
-    "vscode:prepublish": "npm run build"
+    "vscode:prepublish": "npm run build && npm run check-notices"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
