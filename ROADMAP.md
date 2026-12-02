@@ -142,6 +142,10 @@ needs no external tools. The clangd bridge stays available behind
 
 ## Later
 
+- [ ] Native `mc fmt`/`mc lint` without clang tools — proposal in
+      [docs/research/004-native-fmt-lint.md](docs/research/004-native-fmt-lint.md);
+      waiting on the user's answers to its open questions.
+
 - Sign Mach-O output in-process instead of shelling out to `codesign`
   (tcc's `CONFIG_CODESIGN`), so macOS builds need no external tool.
 - Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
