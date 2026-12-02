@@ -9,6 +9,31 @@ pub const Error = error{ NotFileUri, InvalidPercentEncoding, OutOfMemory };
 
 const native_windows = builtin.os.tag == .windows;
 
+/// `path` in its real on-disk spelling: symlinks resolved and, on Windows,
+/// 8.3 short names (`RUNNER~1`) expanded to long names. The same file reached
+/// through different spellings then has one key in the index. Falls back to a
+/// copy of `path` when it can't be resolved (e.g. it doesn't exist). The
+/// caller owns the result.
+pub fn canonicalPath(io: std.Io, allocator: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real = if (std.Io.Dir.cwd().realPathFile(io, path, &buf)) |n| buf[0..n] else |_| path;
+    if (native_windows) {
+        if (longPathName(allocator, real)) |long| return long else |_| {}
+    }
+    return allocator.dupe(u8, real);
+}
+
+extern "kernel32" fn GetLongPathNameW(short: [*:0]const u16, long: [*]u16, len: u32) callconv(.winapi) u32;
+
+fn longPathName(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    const wide = try std.unicode.wtf8ToWtf16LeAllocZ(allocator, path);
+    defer allocator.free(wide);
+    var out: [std.os.windows.PATH_MAX_WIDE + 1]u16 = undefined;
+    const n = GetLongPathNameW(wide.ptr, &out, out.len);
+    if (n == 0 or n >= out.len) return error.Unresolved;
+    return std.unicode.wtf16LeToWtf8Alloc(allocator, out[0..n]);
+}
+
 /// Convert a `file://` URI to a native path. The caller owns the result.
 pub fn toPath(allocator: std.mem.Allocator, uri: []const u8) Error![]u8 {
     return toPathFor(allocator, uri, native_windows);

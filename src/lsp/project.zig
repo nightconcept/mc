@@ -1,9 +1,10 @@
 //! Project discovery for `mc lsp`: locates the `mc.toml` root and reads the
-//! compile configuration (C standard, include dirs, defines, sources) plus the
+//! compile configuration (include dirs, defines, sources) plus the
 //! exported include roots and sources of locked URL packages. Shared by the
 //! native server and the clangd bridge so both see the same project.
 
 const std = @import("std");
+const uri_mod = @import("uri.zig");
 const toml = @import("toml");
 const fmt_pkg = @import("fmt"); // for fileExists
 const packages = @import("packages");
@@ -11,7 +12,11 @@ const packages = @import("packages");
 /// Walk up from the current directory looking for `mc.toml`. Falls back to
 /// the last directory examined (the filesystem root) when none is found.
 pub fn findProjectRoot(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
-    const cur = try std.process.currentPathAlloc(io, allocator);
+    // Real on-disk spelling (8.3 short names and symlinks resolved), so paths
+    // found by walking the project match the paths of buffers the editor opens.
+    const cwd = try std.process.currentPathAlloc(io, allocator);
+    defer allocator.free(cwd);
+    const cur: []const u8 = try uri_mod.canonicalPath(io, allocator, cwd);
     var dir: []const u8 = cur;
     var attempts: u8 = 20;
     while (attempts > 0) : (attempts -= 1) {

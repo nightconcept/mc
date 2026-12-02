@@ -175,7 +175,7 @@ pub const Server = struct {
         const uri = stringField(td, "uri") orelse return;
         const text = stringField(td, "text") orelse return;
         const version = intField(td, "version") orelse 0;
-        const path = uri_mod.toPath(self.gpa, uri) catch null;
+        const path = self.uriPath(self.gpa, uri);
         defer if (path) |p| self.gpa.free(p);
         _ = try self.docs.open(uri, path, version, text);
         try self.markDirty(uri);
@@ -205,8 +205,19 @@ pub const Server = struct {
     /// The parsed text of `uri`: its open buffer, else the file on disk.
     fn viewFor(self: *Server, arena: std.mem.Allocator, uri: []const u8) !?index_mod.View {
         if (self.docs.get(uri)) |doc| return try self.index.document(arena, doc);
-        const path = uri_mod.toPath(arena, uri) catch return null;
+        const path = self.uriPath(arena, uri) orelse return null;
         return self.index.file(arena, &self.docs, path);
+    }
+
+    /// The file path for a `file:` URI, resolved to its real on-disk spelling
+    /// (8.3 short names, symlinks) when it exists, so a buffer opened under one
+    /// spelling and the same file found by the project walk under another are
+    /// one file to the index.
+    fn uriPath(self: *Server, allocator: std.mem.Allocator, uri: []const u8) ?[]u8 {
+        const path = uri_mod.toPath(allocator, uri) catch return null;
+        const real = uri_mod.canonicalPath(self.index.io, allocator, path) catch return path;
+        allocator.free(path);
+        return real;
     }
 
     const At = struct { view: index_mod.View, offset: u32 };
