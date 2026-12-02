@@ -35,7 +35,9 @@ wins over `.clang-format`.
 - [x] `mc fmt` and `mc lsp` use the native engine by default;
   `MC_FMT_ENGINE=clang-format` escape hatch.
 - [x] `tests/fmt_diff.py` differential harness; numbers recorded below.
-- [ ] Phase 2: close the remaining non-breaking diff categories.
+- [ ] Phase 2: close the remaining non-breaking diff categories (in
+  progress: 86-92% of no-break files identical per config; `llvm` and
+  `google` past the 90% target, the others not yet).
 - [ ] Phase 3 (phase B of line breaking): penalty-based line breaker.
 - [ ] Phase 4: drop the escape hatch and clang-format from `fetch_tools.py`
   for `fmt` (keep it only while `mc lint` needs clang-tidy).
@@ -90,7 +92,7 @@ wins over `.clang-format`.
 | 9 | `SortIncludes`, `IncludeBlocks` (Preserve/Merge/Regroup with the preset's categories) | done; custom `IncludeCategories` ignored |
 | 10 | `MaxEmptyLinesToKeep`, `KeepEmptyLines*`, `InsertNewlineAtEOF`, `LineEnding` | done |
 | 11 | `ColumnLimit` | partial: used for merging decisions and `\` alignment, no breaking |
-| 12 | `AlignConsecutiveAssignments/Declarations`, `AlignEscapedNewlines` | phase 2 |
+| 12 | `AlignConsecutiveAssignments/Declarations`, `AlignEscapedNewlines` | done in phase 2 (one-row statements; `AlignCompound`/`PadOperators` with phase 3) |
 | 13 | `BinPackArguments/Parameters`, `AlignAfterOpenBracket`, `BreakAfterReturnType`, `AlwaysBreakBeforeMultilineStrings`, `ReflowComments` | phase 3 (needs the line breaker) |
 | — | `InsertBraces`, `RemoveBracesLLVM`, `RemoveParentheses`, `RemoveSemicolon`, `QualifierAlignment`, `SeparateDefinitionBlocks`, `IntegerLiteralSeparator`, `IndentCaseBlocks`, `AlignConsecutiveBitFields` | unsupported (note, ignored) |
 
@@ -155,11 +157,75 @@ sqlite 3.53.3 (amalgamation skipped by `--max-size`), doomgeneric-sdl,
 raylib 6.0, tinycc) via `tests/.cache/mc-mods` or `MC_FMT_CORPUS`. Configs:
 `mc-default` (no `.clang-format`), `llvm`, `google`, `llvm-allman-4`
 (IndentWidth 4, Allman, ColumnLimit 100, PointerAlignment Left,
-IndentCaseLabels), `microsoft`.
+IndentCaseLabels), `microsoft`, `llvm-align` (LLVM with
+`AlignConsecutiveAssignments`/`Declarations: Consecutive`).
+
+The harness also checks idempotency (`mc fmt --check` on its own output)
+and, with `--subset`, reports the **no-break subset**: files whose
+clang-format output needs no line breaking, i.e. clang-format with
+`ColumnLimit: 10000` (otherwise the same style) gives the same output. That
+subset is what phase 2 is measured on. `--dump DIR` writes one `.diff` per
+differing file for bucketing.
 
 ### Results
 
-Run on 2026-12-02 (`python tests/fmt_diff.py`, oracle clang-format 22.1.8,
+**Phase 2** (2026-12-02, `python tests/fmt_diff.py --subset`, oracle
+clang-format 22.1.8, 776 files: the corpus above without files over
+`--max-size`). "% lines" counts the oracle's lines the native output
+matches (`git diff --numstat`). "no-break" columns are the subset defined
+above; "before" is the same harness on the phase 1 engine.
+
+| config | identical files | % files | % lines | no-break identical | % no-break (before) | % no-break lines | refused | not idempotent |
+|---|---|---|---|---|---|---|---|---|
+| mc-default | 450 / 776 | 58.0 | 93.5 | 430 / 501 | 85.8 (65.9) | 97.9 | 0 | 0 |
+| llvm | 323 / 776 | 41.6 | 87.7 | 294 / 321 | **91.6** (78.5) | 98.2 | 0 | 1 |
+| google | 322 / 776 | 41.5 | 87.4 | 289 / 315 | **91.7** (60.0) | 98.1 | 0 | 1 |
+| llvm-allman-4 | 378 / 776 | 48.7 | 91.5 | 362 / 407 | 88.9 (62.1) | 97.3 | 0 | 2 |
+| microsoft | 451 / 776 | 58.1 | 92.6 | 434 / 507 | 85.6 (60.8) | 97.5 | 0 | 0 |
+| llvm-align | 309 / 776 | 39.8 | 87.2 | 283 / 317 | 89.3 (new) | 98.1 | 0 | 1 |
+
+Speed is unchanged from phase 1: `--bench` (sequential batches, both
+tools) gives clang-format 32.7 s vs native 4.4 s for `llvm` and 31.6 s vs
+4.8 s for `mc-default` on the 776 files; on TinyCC's `tccgen.c` (9118
+lines) `mc fmt --stdout` takes about 55 ms per run against clang-format's
+600 ms, and the same as the phase 1 build. (Phase 1's "about 30x" came from
+an older harness that started clang-format once per file.)
+
+Fixed in phase 2: multi-line `#define` bodies (parsed like code one level
+in, `\` aligned per `AlignEscapedNewlines`, joined when they fit); other
+`\`-continued directives joined; `#if 0` regions kept verbatim; block
+comment decoration; `__has_include(<...>)`; `IndentExternBlock:
+AfterExternBlock`; short functions with a wrapped brace; main include only
+in the first block; empty lines inside a statement keep their break; case
+blocks and `} break;`; function pointer casts and declarators, `&&label`,
+`goto *p`, asm colons, `#x` after a comma; braced lists with a trailing
+comma (one per line or columns); `= {` across a directive and the first
+part of a directive-split statement formatted; clang-format's comment line
+levels (`setCommentLineLevels`); the argument after a broken string
+literal chain and `AlwaysBreakBeforeMultilineStrings`; adjacent string
+literals always break (`BreakAdjacentStringLiterals`); `#pragma` arguments
+spaced like code; `AlignConsecutiveAssignments`/`Declarations`.
+
+Remaining no-break buckets, largest first (each a handful of files):
+
+- Braced initializer lists that need clang-format's column layout or
+  bin-packing (`{"a", b},` rows, lists with comments): phase 3 work.
+- Pointer/multiplication guesses clang-format makes from context: the
+  first parameter of `char *(name)(T * p, ...)`, `T(MACRO *name)` and
+  `x *(a)` in macro bodies.
+- Line comments inside braced lists (`{// fist` rows).
+- Macro bodies whose `\` lines hold comments spanning lines (elf.h);
+  adjacent string literals in macro bodies (clang-format breaks them).
+- TinyCC's preprocessor tests (`tests/pp/*`): macro-call lines without
+  `;` that clang-format joins or splits by its own heuristics.
+- K&R function definitions, statement expressions, `_Generic` colons.
+- Idempotency: TinyCC's `testfp.c` (a stray `\` line splice outside a
+  macro) and `c67-gen.c` with Allman (a trailing comment on a line over
+  the column limit) change on a second pass.
+- Multi-line statements whose continuation lines clang-format re-indents
+  (`return a ||` / `       b`): that is the line breaker's job.
+
+**Phase 1** run on 2026-12-02 (`python tests/fmt_diff.py`, oracle clang-format 22.1.8,
 930 files: mc 2, pinned TinyCC 361, mc-mods 567, which repeats TinyCC at
 another commit). "% lines" counts the oracle's lines that the native output
 matches (difflib), so it shows how close the files that differ are.
@@ -217,6 +283,14 @@ fixed.
 
 **Exit criteria:** ≥ 90% byte-identical for files with no line over the
 column limit in clang-format's output, in every config; no refusals.
+
+**Status:** [ ] in progress. All items above are in; the no-break subset
+is at 86-92% per config (see Results) with 0 refusals: `llvm` and
+`google` meet the exit criterion, `mc-default`, `microsoft`,
+`llvm-allman-4` and `llvm-align` do not yet. The rest is the
+bucket list under Results; several of its items (column-layout braced
+lists, comments inside braced lists) are better done with phase 3's
+breaker than as special cases. Phase 3 has not started.
 
 ---
 
