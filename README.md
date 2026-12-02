@@ -43,7 +43,7 @@ Project:
   update             Refresh dependency revisions in mc.lock
 
 Code quality:
-  fmt                Format C files with clang-format
+  fmt                Format C files (reads .clang-format)
   lint               Check C files (reads .clang-tidy)
 
 Editor:

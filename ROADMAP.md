@@ -154,9 +154,13 @@ bridge (`mc lsp --clangd`) has been removed.
 
 ## Later
 
-- [ ] Native `mc fmt` phases 2-4 and native `mc lint` — see
+- [ ] Native `mc fmt` phases 2-4 — see
       [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 (native
       engine reading `.clang-format`, `[fmt]` overriding it per key) is done.
+- [ ] Native `mc lint` phases 2+ (macro-aware checks, fix-its, type-aware
+      checks) — see [plan 003](docs/exec-plans/active/003-native-lint.md).
+      Phase 1 is done: native checks named after clang-tidy's, `.clang-tidy`
+      with `[lint]` overriding per key, findings in `mc lsp`.
 - Sign Mach-O output in-process instead of shelling out to `codesign`
   (tcc's `CONFIG_CODESIGN`), so macOS builds need no external tool.
 - Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
