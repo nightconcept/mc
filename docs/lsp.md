@@ -3,8 +3,8 @@
 `mc lsp` is a language server built into `mc`. It speaks LSP over stdio and
 needs no external tools: diagnostics come from the same TinyCC that `mc build`
 uses, linked in-process as libtcc, and navigation (symbols, go to definition,
-hover, references, rename, signature help) and completion come from a small
-C indexer written in Zig.
+hover, references, rename, signature help), completion, semantic tokens,
+inlay hints and folding come from a small C indexer written in Zig.
 
 ```sh
 mc lsp            # native server (default)
@@ -35,6 +35,10 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/prepareRename` | `{range, placeholder}` for the identifier, `null` when the cursor is not on one, or a `RequestFailed` (-32803) error saying why it can't be renamed (keyword, declared outside the project, no declaration). |
 | `textDocument/rename` | `WorkspaceEdit` replacing every occurrence. `documentChanges` (with each open buffer's `version`, `null` for files on disk) when the client advertises `workspace.workspaceEdit.documentChanges`, else `changes`. Refused with `RequestFailed` for an invalid or keyword new name, or a name that would clash (see below). |
 | `textDocument/signatureHelp` | One `SignatureInformation` for the call around the cursor: the function's declaration (or `NAME(a, b)` for a function-like macro), its parameters as label offsets, the doc comment, and `activeParameter`. Trigger characters `(` and `,`; retrigger `)`. `null` outside a call. |
+| `textDocument/semanticTokens/full`, `/full/delta`, `/range` | Every identifier classified (see below). Token types `type` (typedefs), `struct` (also unions), `enum`, `enumMember`, `function`, `macro`, `variable`, `parameter`, `property` (members); modifiers `declaration`, `definition`, `readonly`, `static`, `defaultLibrary`. Keywords, literals and comments are left to the editor's grammar. `full/delta` answers with one edit against the previous result, or full tokens when the client's `previousResultId` is not the last one sent. |
+| `textDocument/inlayHint` | Parameter names before call arguments (`InlayHintKind.Parameter`, label `name:`, `paddingRight`) in the requested range (see below). |
+| `textDocument/foldingRange` | `{...}` blocks, multi-line `/* */` comments and runs of `//` lines, `#if`/`#ifdef` regions (each `#elif`/`#else` branch on its own) and runs of `#include` lines. With the client's `lineFoldingOnly`, a block ends on the line before its `}`. |
+| `textDocument/selectionRange` | For each position: the token (or comment, or word in a preprocessor line), then each enclosing bracket pair's contents and the pair itself, the top-level declaration, the document. |
 
 Requests that arrive before `initialize` get `ServerNotInitialized` (-32002);
 requests after `shutdown` get `InvalidRequest` (-32600). Other requests get
@@ -73,6 +77,10 @@ All code lives in `src/lsp/`:
   refers to, the occurrence scan, and the rename checks.
 - `signature.zig`: signature help: the call around the cursor and the
   parameter split.
+- `semantic.zig`: semantic tokens: the name table of a document and its
+  headers, the identifier classifier and the LSP relative encoding.
+- `inlay.zig`: parameter-name inlay hints and their suppression rules.
+- `folding.zig`: folding ranges and selection ranges from the token list.
 - `clangd.zig`: the legacy bridge. It writes `.mccache/compile_commands.json`
   and proxies stdio to clangd.
 
@@ -181,7 +189,8 @@ The list is rediscovered at most every 2 seconds, and again after a
    kind is accepted.
 2. Inside a function body, the server looks for a local declaration before
    the cursor, then a parameter. A local declaration is an identifier that
-   has type-like words before it and is followed by `=`, `;`, `,` or `[`.
+   has type-like words before it and is followed by `=`, `;`, `,` or `[`,
+   or the name in a `(*name)` declarator (`int (*fp)(int a)`).
    Block scopes are ignored, so the nearest earlier declaration with that
    name wins.
 3. Next come the current file and the headers it includes, transitively,
@@ -324,6 +333,102 @@ parameters. Calls through a function-pointer variable or member use the
 pointer's declared parameter list. A function-like macro shows as
 `NAME(a, b)`. Arguments past a `...` highlight the `...`.
 
+### Semantic tokens
+
+Semantic tokens run on the cached parse and never compile. Each request
+builds a name table from the document and the headers it includes, by C
+name space: ordinary names, macros, tags and members, the first
+declaration of a name winning (the document first, then its headers in
+include order). That is the translation unit as tcc sees it: a C name has
+to be declared there before it is used, so, unlike definition, the rest of
+the project is not searched. Then every identifier token, and the
+identifiers inside preprocessor lines, is classified:
+
+1. A declaration in this file (the recognizer's symbols, including struct
+   members and enum constants) gets its kind plus `declaration`, and
+   `definition` when it is one (a function body, a non-`extern` variable,
+   an aggregate with a body, a typedef, a macro).
+2. After `.` or `->`: `property`. After `struct`/`union`: `struct`, after
+   `enum`: `enum`, even when nothing declares the tag.
+3. Inside a function definition, a forward pass tracks the parameters and
+   the locals declared so far (the local-scope scan's rules), so a local
+   or parameter shadows a global of the same name. Parameter names in
+   prototypes are `parameter` + `declaration`.
+4. Otherwise a macro, then a function, variable, typedef or enum constant,
+   then a member name (as definition falls back to any name space). A
+   function-like macro only counts when a `(` follows, so
+   `#define max(a, b) ...` next to a function `max` colors `max(1, 2)` as
+   the macro and `&max` as the function.
+
+In a `#define` line the macro name is a `macro` declaration, its
+parameters are `parameter`s (also where the body uses them) and the rest of
+the body is classified with step 4. Names after `#ifdef`, `#ifndef`,
+`#undef` and `defined` are `macro`s, and so are known macros in `#if` and
+`#elif`; nothing in `#include`, `#pragma` or `#error` lines is.
+
+Modifiers: `static` for `static` functions and variables (locals too),
+`readonly` for objects that are themselves `const` (`const int n`,
+`char *const p`, not `const char *p`) and for enum constants,
+`defaultLibrary` for names declared under the system include directories
+(the mc runtime's `include`, `/usr/include`).
+
+`range` classifies only the identifiers that start in the range, but starts
+its walk at the function around the range so the locals declared above it
+are known. `full/delta` keeps the last `full` result per document and
+answers with a single edit (common prefix and suffix kept).
+
+On tcc's `tccgen.c` (9,000 lines, 267 KB, 14,300 tokens; Windows, the
+release build), measured as round trips from a client: the first
+`semanticTokens/full` takes about 60 ms, because it parses the 60-odd
+headers `tcc.h` pulls in (`windows.h` included). After that `full` and
+`full/delta` take 21 to 25 ms, `range` over 60 lines 16 ms, and
+`foldingRange` under 1 ms. Most of the cost of a warm request is building
+the name table (the include walk and hashing the headers' symbols), about
+15 ms of it.
+
+### Inlay hints
+
+`textDocument/inlayHint` shows the parameter name before each argument of
+a call inside a function body, using the same name table as semantic
+tokens (locals first, so calls through a function-pointer local get hints
+too, and members for `s.cb(1, 2)`). The callee's declaration is split by
+the signature-help code, and the name is the declarator's identifier
+(`const char *fmt` is `fmt`, `int (*cmp)(...)` is `cmp`). If the first
+declaration found leaves the parameters unnamed (`int add(int, int);`),
+another declaration of the function that names them is used. Leading and
+trailing underscores are dropped, so the Windows CRT's
+`memcpy(void *_Dst, ...)` shows `Dst:`.
+
+No hint is shown:
+
+- for a function with a single parameter (a variadic `...` doesn't count,
+  so `printf` gets none),
+- for the arguments that fill a variadic `...`,
+- for unnamed parameters,
+- when the argument is a name, optionally behind `&` or `*` and through
+  `.`/`->`, that equals or ends with the parameter name, ignoring case
+  (`len`, `&len`, `s->len` and `buf_len` for `len`),
+- when a comment sits right before the argument (`f(/*len=*/ 3)`),
+- for function-like macros and for declarations inside a body
+  (`int f(int a);`).
+
+Hints are computed for the requested range only. On `tccgen.c` a 60-line
+range takes about 16 ms and the whole file (920 hints) about 19 ms.
+
+### Folding and selection ranges
+
+Both come straight from the token list and take under a millisecond on
+`tccgen.c` (1,250 folds). Braces are matched with a stack, so a `{` that
+only one `#if` branch closes leaves an outer fold open-ended instead of
+failing. `#if` regions fold each branch from its directive to the line
+before the next `#elif`, `#else` or `#endif`. A run of `//` comments folds
+when each starts its own line on consecutive lines; `#include` runs need
+consecutive lines too.
+
+Selection ranges grow in strictly nested steps. There is no statement or
+expression level between a token and its enclosing brackets (the indexer
+has no expression parser).
+
 ## Limitations
 
 - **One error per compile.** tcc stops at the first error, so a buffer with
@@ -368,6 +473,14 @@ pointer's declared parameter list. A function-like macro shows as
   macro expansion or token pasting (`DECLARE(foo)`, `a##b`) is not seen.
 - Rename computes edits for files that aren't open from their saved
   contents (the client applies them).
+- Semantic tokens are name-based like the rest: every member named `x` is
+  a `property` wherever it is accessed, and a name the recognizer doesn't
+  declare (one made by a macro, `DECLARE(foo)`) is left unclassified.
+  Preprocessor conditionals are not evaluated, so code in `#if 0` is
+  colored like live code (there is no inactive-region reporting), and when
+  two headers declare the same name differently the first one wins.
+- The local-scope scan treats `a * b;` as a declaration of `b`, so it is
+  colored as a local.
 - Signature help shows one signature (the first definition found; C has
   no overloads). An object-like macro that aliases a function
   (`#define f real_f`) is not followed, and neither are calls through
@@ -377,18 +490,16 @@ pointer's declared parameter list. A function-like macro shows as
 
 These are the gaps before the `--clangd` bridge can be retired:
 
-- **Semantic tokens**: classify identifiers with the name-space rules of
-  the lookup (locals, parameters, macros, types, members) over the cached
-  token list.
 - **Formatting** (`textDocument/formatting`, range formatting) and **code
   actions** (lint fixes) routed through `mc fmt` / `mc lint` once those no
   longer need clang tools (see ROADMAP Later).
-- **Inlay hints** (parameter names at call sites, reusing the signature
-  split) and **call hierarchy** (incoming calls from the references scan).
+- **Call hierarchy** (incoming calls from the references scan).
 - **Type-aware navigation**: resolve `p->x` by `p`'s type for definition,
   hover and references, as completion already does.
 - **Multiple diagnostics and columns**, which need changes in tcc's error
   reporting.
+- **Inactive regions**: report `#if 0` and other disabled branches (as
+  clangd's inactive-region extension does), which needs evaluating
+  conditionals with the project's defines.
 - `textDocument/typeDefinition`, `implementation`-style jumps between a
-  prototype and its definition, `foldingRange`, `selectionRange` and
-  `documentLink` for `#include` lines.
+  prototype and its definition, and `documentLink` for `#include` lines.
