@@ -57,7 +57,7 @@ pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
     // deterministic regardless of directory iteration order.
     var test_files: std.ArrayList([]const u8) = .empty;
     const patterns: []const []const u8 = if (test_sec) |t| t.getArray("sources") orelse &.{default_pattern} else &.{default_pattern};
-    for (patterns) |pat| try cli.resolveSourcePattern(arena, io, project_root, pat, &test_files);
+    for (patterns) |pat| try cli.resolveSourcePattern(arena, io, project_root, pat, .include_tests, &test_files);
     std.mem.sort([]const u8, test_files.items, {}, lessThanPath);
     if (test_files.items.len == 0) {
         try err_w.print("mc test: no test files found (checked [test] sources, default {s})\n", .{default_pattern});

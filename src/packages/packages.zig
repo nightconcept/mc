@@ -469,6 +469,7 @@ fn joinRelative(allocator: std.mem.Allocator, root: []const u8, relative: []cons
 fn expandSourcePattern(io: std.Io, allocator: std.mem.Allocator, root: []const u8, pattern: []const u8, out: *std.ArrayList([]const u8)) !void {
     try validateRelative(pattern);
     const star = std.mem.indexOfScalar(u8, pattern, '*') orelse {
+        if (isTestSource(pattern)) return;
         try out.append(allocator, try joinRelative(allocator, root, pattern));
         return;
     };
@@ -478,7 +479,12 @@ fn expandSourcePattern(io: std.Io, allocator: std.mem.Allocator, root: []const u
     defer dir.close(io);
     var walker = try dir.walk(allocator);
     defer walker.deinit();
-    while (try walker.next(io)) |entry| if (entry.kind == .file and std.mem.endsWith(u8, entry.basename, ".c")) try out.append(allocator, try std.fs.path.join(allocator, &.{ dir_path, entry.path }));
+    while (try walker.next(io)) |entry| if (entry.kind == .file and std.mem.endsWith(u8, entry.basename, ".c") and !isTestSource(entry.basename)) try out.append(allocator, try std.fs.path.join(allocator, &.{ dir_path, entry.path }));
+}
+/// `*.test.c` files are `mc test` sources: package source sets (like
+/// `mc build`'s) never include them, whatever the pattern says.
+pub fn isTestSource(path: []const u8) bool {
+    return std.mem.endsWith(u8, path, ".test.c");
 }
 fn countMainDefs(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !usize {
     const content = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch return 0;
@@ -491,6 +497,13 @@ fn countMainDefs(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !us
     return count;
 }
 
+test "isTestSource matches only *.test.c" {
+    try std.testing.expect(isTestSource("src/calc.test.c"));
+    try std.testing.expect(isTestSource("parse.test.c"));
+    try std.testing.expect(!isTestSource("src/calc.c"));
+    try std.testing.expect(!isTestSource("src/test.c"));
+    try std.testing.expect(!isTestSource("src/calc.test.h"));
+}
 test "project kind defaults to application" {
     var doc = try toml.parse("[project]\nname = \"app\"\n", std.testing.allocator);
     defer doc.deinit();

@@ -389,7 +389,9 @@ fn buildOne(
     return @intCast(rc);
 }
 
-/// Resolve `sources` patterns from `view` (default: `src/**/*.c`).
+/// Resolve `sources` patterns from `view` (default: `src/**/*.c`). Test
+/// sources (`*.test.c`) are never part of a build, even when a pattern or
+/// explicit path names one.
 pub fn collectSources(
     arena: std.mem.Allocator,
     io: Io,
@@ -398,7 +400,7 @@ pub fn collectSources(
     out: *std.ArrayList([]const u8),
 ) !void {
     if (view.getArray("sources")) |patterns| {
-        for (patterns) |pat| try resolveSourcePattern(arena, io, project_root, pat, out);
+        for (patterns) |pat| try resolveSourcePattern(arena, io, project_root, pat, .exclude_tests, out);
     }
     if (out.items.len == 0) {
         try defaultSources(arena, io, project_root, out);
@@ -475,50 +477,93 @@ pub fn appendLibs(arena: std.mem.Allocator, view: BuildView, tcc_argv: *std.Arra
     }
 }
 
-/// Recursively collect `*.c` files under `<project_root>/src` (fallback when
-/// `mc.toml` sets no `build.sources`).
-pub fn defaultSources(arena: std.mem.Allocator, io: Io, project_root: []const u8, out: *std.ArrayList([]const u8)) !void {
-    const src_dir = try std.fs.path.join(arena, &.{ project_root, "src" });
-    var dir = Io.Dir.cwd().openDir(io, src_dir, .{ .iterate = true }) catch return;
+/// `*.test.c`: a test source. `mc test` runs it; `mc build`, main()
+/// detection, and package source sets always leave it out.
+pub const isTestSource = packages_pkg.isTestSource;
+
+/// Whether a source walk keeps or drops `*.test.c` files.
+pub const TestSources = enum { exclude_tests, include_tests };
+
+/// Directories a source walk never enters: hidden ones (`.git`, `.mccache`,
+/// `tests/.cache`), `node_modules`, and the default build output `bin/`
+/// when it sits directly under the walk's starting directory at the
+/// project root.
+pub fn skipSourceDir(basename: []const u8, is_root_bin_candidate: bool) bool {
+    if (basename.len > 0 and basename[0] == '.') return true;
+    if (std.mem.eql(u8, basename, "node_modules")) return true;
+    return is_root_bin_candidate and std.mem.eql(u8, basename, "bin");
+}
+
+/// Recursively collect files under `full_dir` whose name ends in `suffix`
+/// (all files if empty), skipping `skipSourceDir` directories. `at_root`
+/// says `full_dir` is the project root (so its `bin/` is build output).
+pub fn walkSources(
+    arena: std.mem.Allocator,
+    io: Io,
+    full_dir: []const u8,
+    at_root: bool,
+    suffix: []const u8,
+    tests: TestSources,
+    out: *std.ArrayList([]const u8),
+) !void {
+    var dir = Io.Dir.cwd().openDir(io, full_dir, .{ .iterate = true }) catch return;
     defer dir.close(io);
-    var walker = try dir.walk(arena);
+    var walker = try dir.walkSelectively(arena);
     defer walker.deinit();
     while (try walker.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".c")) continue;
-        try out.append(arena, try std.fs.path.join(arena, &.{ src_dir, entry.path }));
+        switch (entry.kind) {
+            .directory => {
+                if (!skipSourceDir(entry.basename, at_root and entry.depth() == 1)) try walker.enter(io, entry);
+            },
+            .file => {
+                if (!std.mem.endsWith(u8, entry.basename, suffix)) continue;
+                if (tests == .exclude_tests and isTestSource(entry.basename)) continue;
+                try out.append(arena, try std.fs.path.join(arena, &.{ full_dir, entry.path }));
+            },
+            else => {},
+        }
     }
 }
 
-/// Resolve one `build.sources` entry. Plain paths are used as-is; any
-/// pattern containing `*` (`src/*.c`, `src/**/*.c`) walks the directory
-/// portion before the first `*` recursively, keeping files with the
-/// pattern's suffix (usually `.c`). This is not full glob syntax — it's
-/// enough to let a project pick one platform-variant file over another by
-/// listing it explicitly instead of a wildcard.
+/// Recursively collect `*.c` files under `<project_root>/src` (fallback when
+/// `mc.toml` sets no `build.sources`), minus `*.test.c`.
+pub fn defaultSources(arena: std.mem.Allocator, io: Io, project_root: []const u8, out: *std.ArrayList([]const u8)) !void {
+    const src_dir = try std.fs.path.join(arena, &.{ project_root, "src" });
+    try walkSources(arena, io, src_dir, false, ".c", .exclude_tests, out);
+}
+
+/// Resolve one `sources` entry. Plain paths are used as-is; any pattern
+/// containing `*` (`src/*.c`, `src/**/*.c`, `**/*.test.c`) walks the
+/// directory portion before the first `*` recursively, keeping files that
+/// end with the text after the last `*` (usually `.c`). This is not full
+/// glob syntax -- it's enough to let a project pick one platform-variant
+/// file over another by listing it explicitly instead of a wildcard.
 pub fn resolveSourcePattern(
     arena: std.mem.Allocator,
     io: Io,
     project_root: []const u8,
     pattern: []const u8,
+    tests: TestSources,
     out: *std.ArrayList([]const u8),
 ) !void {
     const star = std.mem.indexOfScalar(u8, pattern, '*') orelse {
+        if (tests == .exclude_tests and isTestSource(pattern)) return;
         try out.append(arena, try joinRelative(arena, project_root, pattern));
         return;
     };
     const dir_part = if (std.mem.lastIndexOfScalar(u8, pattern[0..star], '/')) |slash| pattern[0..slash] else ".";
-    const suffix = if (std.mem.endsWith(u8, pattern, ".c")) ".c" else "";
     const full_dir = try joinRelative(arena, project_root, dir_part);
+    try walkSources(arena, io, full_dir, std.mem.eql(u8, dir_part, "."), patternSuffix(pattern), tests, out);
+}
 
-    var dir = Io.Dir.cwd().openDir(io, full_dir, .{ .iterate = true }) catch return;
-    defer dir.close(io);
-    var walker = try dir.walk(arena);
-    defer walker.deinit();
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        if (suffix.len > 0 and !std.mem.endsWith(u8, entry.basename, suffix)) continue;
-        try out.append(arena, try std.fs.path.join(arena, &.{ full_dir, entry.path }));
-    }
+/// The file-name suffix a `*` pattern keeps: the text after its last `*`
+/// (`.test.c` for `**/*.test.c`), or `.c`/nothing when that text spans a
+/// directory (`src/*/main.c`).
+pub fn patternSuffix(pattern: []const u8) []const u8 {
+    const last = std.mem.lastIndexOfScalar(u8, pattern, '*') orelse return "";
+    const tail = pattern[last + 1 ..];
+    if (std.mem.indexOfScalar(u8, tail, '/') == null) return tail;
+    return if (std.mem.endsWith(u8, pattern, ".c")) ".c" else "";
 }
 
 /// Cheap top-level `int main(`/`int main (` line scan — good enough to catch
@@ -837,4 +882,22 @@ test "cachePathFor errors without required env vars" {
     try std.testing.expectError(error.MissingCacheDirectory, cachePathFor(arena, &env, .windows, "x86_64"));
     try std.testing.expectError(error.MissingCacheDirectory, cachePathFor(arena, &env, .macos, "x86_64"));
     try std.testing.expectError(error.MissingCacheDirectory, cachePathFor(arena, &env, .linux, "x86_64"));
+}
+
+test "source walks skip hidden dirs, node_modules, and the root bin/" {
+    try std.testing.expect(skipSourceDir(".git", false));
+    try std.testing.expect(skipSourceDir(".mccache", false));
+    try std.testing.expect(skipSourceDir("node_modules", false));
+    try std.testing.expect(skipSourceDir("bin", true));
+    try std.testing.expect(!skipSourceDir("bin", false));
+    try std.testing.expect(!skipSourceDir("src", true));
+    try std.testing.expect(!skipSourceDir("tests", true));
+}
+
+test "patternSuffix keeps the text after the last star" {
+    try std.testing.expectEqualStrings(".c", patternSuffix("src/**/*.c"));
+    try std.testing.expectEqualStrings(".test.c", patternSuffix("**/*.test.c"));
+    try std.testing.expectEqualStrings("", patternSuffix("tests/*"));
+    try std.testing.expectEqualStrings(".c", patternSuffix("src/*/main.c"));
+    try std.testing.expectEqualStrings("", patternSuffix("src/main.c"));
 }
