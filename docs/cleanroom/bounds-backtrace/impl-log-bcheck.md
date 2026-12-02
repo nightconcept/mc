@@ -164,3 +164,32 @@ boundtest case 3: 1.39 -> 1.59. All within 2x of the baseline.
 - Linux (WSL Debian, fresh clone): build ok; legacy 127/127 (18 skipped)
   before -> 129/129 (16 skipped) after; test_runtime and test_toolchain pass.
 - macOS: not built or run.
+
+## Follow-up: macOS argv (commit 641cfb1, on dev/0.1.0 ec06816)
+
+macOS arm64 CI: `bcheck_cases_test` case `argv` (`argv[0][strlen + 1]`) was not
+reported. Diagnosis: spec 50 sec. 2.6 / 51 sec. 5.5. On macOS, `__bound_main_arg` is
+not a constructor, because macOS initializers are not handed
+`(argc, argv, envp)` the way glibc's `.init_array` and mc's Windows startup
+code are. Nothing else registered the argument strings either, so they were
+unknown memory and went unchecked. The checker itself was active (all other
+cases passed).
+
+Fix: `bc_platform_program_args()` (posix.c), called once from the first
+`__bound_init` of a process. On macOS it calls `__bound_main_arg` with
+libSystem's `*_NSGetArgc()`, `*_NSGetArgv()` and `*_NSGetEnviron()`
+(Apple's `<crt_externs.h>`, a public interface; declared by hand so no SDK
+header is needed). These are the arrays dyld passes to `main`. Each string
+is registered on its own (strlen + 1), as on Linux. Judgment calls:
+- It is skipped in mode 1 (in-memory run), where the process arguments
+  belong to mc, not the program; macOS `-run` programs' arguments stay
+  unchecked, as the spec allows ("optional on macOS").
+- It is a no-op on Linux, where the glibc constructor path is unchanged,
+  and on Windows.
+- It is hooked into `__bound_init` rather than a constructor of its own,
+  because `__bt_init` runs from the executable's initializers after
+  libSystem is set up.
+
+Verification: Windows build + test_runtime, Linux (WSL, fresh clone) build +
+test_runtime/test_toolchain/test_legacy. macOS not run here (CI). Sources
+read: only my own bcheck files and the spec; nothing new accessed.
