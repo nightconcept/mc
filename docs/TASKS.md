@@ -9,6 +9,9 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added the native `mc fmt` engine (phase 1): reads `.clang-format` with `[fmt]` overriding per key, token-equivalence safety check, also used by `mc lsp`.
+- [x] Fixed attributes being dropped after glibc < 2.43 system headers (sys/cdefs.h shim), aarch64 strong CAS running relaxed (fork atomic.S), and macOS SDK headers shadowing tcc's (fork include order).
+- [x] Replaced TinyCC's unlicensed runtime objects and standard headers with clean-room MIT code (spec, isolated implementer, independent similarity review; record in docs/cleanroom/runtime).
 - [x] Polished the CLI: one shared help format for every command, grouped `mc --help`, `mc help <cmd>`, usage errors exit 2 with a hint, and "did you mean" for misspelled commands.
 - [x] Removed the `mc lsp --clangd` bridge; `mc lint` now generates `.mccache/compile_commands.json` itself (and a freed `-p` argument bug is fixed).
 - [x] Added LGPL change notices to the tinycc fork's modified files (re-pinned) and generated, CI-checked third-party notices in the `.vsix`.

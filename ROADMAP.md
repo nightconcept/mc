@@ -120,12 +120,11 @@ bridge (`mc lsp --clangd`) has been removed.
       [docs/licensing.md](docs/licensing.md); each zip ships `LICENSE-MIT`,
       `LICENSE-APACHE` and `THIRD_PARTY_NOTICES`; the exact tinycc source is
       attached as `tinycc-src-<commit>.tar.gz`; relinking is documented.
-- [ ] Replace the unlicensed (so LGPL-2.1) tcc runtime objects and headers
+- [x] Replaced the unlicensed (so LGPL-2.1) tcc runtime objects and headers
       linked into user programs (Windows startup, `__chkstk`, `alloca`,
       `va_list`, builtins, atomics, tcov, backtrace helpers, standard
-      headers) with first-party MIT code, built clean-room: a spec written
-      from the originals, an implementer who never reads them, and an
-      independent similarity review. In progress.
+      headers) with first-party MIT code, built clean-room — record in
+      [docs/cleanroom/runtime](docs/cleanroom/runtime/README.md).
 - [ ] Clean-room replacement of `bcheck.c` (bounds checking, `-b`) and
       `bt-exe.c` (backtraces in built executables, `-bt`), the last LGPL
       code that can end up in a user's binary. Same spec → implement →
@@ -153,10 +152,9 @@ bridge (`mc lsp --clangd`) has been removed.
 
 ## Later
 
-- [ ] Native `mc fmt`/`mc lint` without clang tools — proposal in
-      [docs/research/004-native-fmt-lint.md](docs/research/004-native-fmt-lint.md);
-      waiting on the user's answers to its open questions.
-
+- [ ] Native `mc fmt` phases 2-4 and native `mc lint` — see
+      [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 (native
+      engine reading `.clang-format`, `[fmt]` overriding it per key) is done.
 - Sign Mach-O output in-process instead of shelling out to `codesign`
   (tcc's `CONFIG_CODESIGN`), so macOS builds need no external tool.
 - Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
