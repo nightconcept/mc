@@ -276,13 +276,9 @@ fn callShape(s: csyntax.Symbol) @FieldType(Candidate, "call") {
     return null;
 }
 
-pub const c_keywords = [_][]const u8{
-    "auto",     "break",  "case",   "char",     "const",    "continue", "default",   "do",
-    "double",   "else",   "enum",   "extern",   "float",    "for",      "goto",      "if",
-    "inline",   "int",    "long",   "register", "restrict", "return",   "short",     "signed",
-    "sizeof",   "static", "struct", "switch",   "typedef",  "union",    "unsigned",  "void",
-    "volatile", "while",  "_Bool",  "_Alignas", "_Alignof", "_Generic", "_Noreturn", "_Static_assert",
-};
+/// Offered after the identifiers: tcc's keywords (see
+/// `csyntax.tcc_keywords`).
+pub const c_keywords = csyntax.tcc_keywords;
 
 const directives = [_][]const u8{ "define", "undef", "include", "if", "ifdef", "ifndef", "elif", "else", "endif", "error", "warning", "pragma", "line" };
 
@@ -863,7 +859,8 @@ test "identifiers: locals first, then file symbols and keywords; snippets" {
         \\}
     ;
     const got = try env.run(src, .{});
-    try testing.expectEqualStrings("count_arg counter count_all COUNT_MAX const continue", try labels(a, got));
+    // Prefix matches first; tcc's GNU spellings only match fuzzily here.
+    try testing.expectEqualStrings("count_arg counter count_all COUNT_MAX const continue __const __const__ _Complex", try labels(a, got));
     const all = findItem(got, "count_all").?;
     try testing.expectEqual(ItemKind.function, all.kind);
     try testing.expectEqualStrings("int count_all(int n)", all.detail.?);
@@ -879,6 +876,8 @@ test "identifiers: locals first, then file symbols and keywords; snippets" {
     try testing.expectEqual(@as(?u8, 2), findItem(snip, "add").?.insertTextFormat);
     try testing.expectEqualStrings("SQ($1)", findItem(snip, "SQ").?.textEdit.newText);
     try testing.expectEqual(ItemKind.keyword, findItem(snip, "_Static_assert").?.kind);
+    // tcc's C23 `typeof_unqual`, in both spellings.
+    try testing.expectEqualStrings("typeof_unqual __typeof_unqual__", try labels(a, try env.run("int main(void) { typeof_u|", .{})));
 
     // In `#ifdef` only macros; tags after `struct`.
     try testing.expectEqualStrings("COUNT_MAX", try labels(a, try env.run("#define COUNT_MAX 1\nint count;\n#ifdef COU|", .{})));

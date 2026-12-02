@@ -400,6 +400,9 @@ pub const File = struct {
                     if (isStatementWord(t.text(src))) return null;
                     saw_type = true;
                     j -= 1;
+                } else if (self.specifierGroup(j - 1, lower)) |w| {
+                    saw_type = saw_type or groupIsType(toks[w].text(src));
+                    j = w;
                 } else break;
             }
             const boundary = toks[j - 1];
@@ -417,6 +420,10 @@ pub const File = struct {
                 if (isStatementWord(t.text(src))) return null;
                 saw_type = true;
                 j -= 1;
+            } else if (self.specifierGroup(j - 1, lower)) |w| {
+                // `typeof_unqual(x) name`, `_Atomic(int) name`.
+                saw_type = saw_type or groupIsType(toks[w].text(src));
+                j = w;
             } else break;
         }
         // toks[j - 1] is the boundary.
@@ -451,7 +458,33 @@ pub const File = struct {
         const t1 = toks[k + 1];
         if (t0.kind != .identifier or isStatementWord(t0.text(src))) return null;
         if (t1.kind == .identifier or t1.isPunct(src, '*')) return k;
+        if (t1.isPunct(src, '(') and groupIsType(t0.text(src))) return k; // `typeof(x) a = 1, b;`
         return null;
+    }
+
+    /// If token `close` is the `)` of a `specifier_groups` word's group
+    /// after token `lower` (`typeof_unqual(x)`, `__attribute__((unused))`),
+    /// the index of the word.
+    fn specifierGroup(self: *const File, close: u32, lower: u32) ?u32 {
+        const src = self.text;
+        const toks = self.tokens;
+        if (!toks[close].isPunct(src, ')')) return null;
+        var depth: u32 = 0;
+        var k = close + 1;
+        while (k > lower + 1) {
+            k -= 1;
+            const t = toks[k];
+            if (t.isPunct(src, ')')) depth += 1;
+            if (t.isPunct(src, '(')) {
+                depth -= 1;
+                if (depth == 0) break;
+            }
+            if (t.isPunct(src, ';') or t.isPunct(src, '{') or t.isPunct(src, '}')) return null;
+        } else return null;
+        if (k <= lower + 1) return null;
+        const w = toks[k - 1];
+        if (w.kind != .identifier or !specifier_groups.has(w.text(src))) return null;
+        return k - 1;
     }
 };
 
@@ -530,23 +563,78 @@ const Ctx = enum { top, member };
 
 /// Type specifiers, qualifiers and storage classes.
 pub const keywords = std.StaticStringMap(void).initComptime(.{
-    .{"void"},          .{"char"},       .{"short"},        .{"int"},          .{"long"},
-    .{"float"},         .{"double"},     .{"signed"},       .{"unsigned"},     .{"_Bool"},
-    .{"bool"},          .{"_Complex"},   .{"_Imaginary"},   .{"const"},        .{"volatile"},
-    .{"restrict"},      .{"__restrict"}, .{"__restrict__"}, .{"_Atomic"},      .{"static"},
-    .{"extern"},        .{"auto"},       .{"register"},     .{"typedef"},      .{"inline"},
-    .{"__inline"},      .{"__inline__"}, .{"_Noreturn"},    .{"noreturn"},     .{"_Thread_local"},
-    .{"thread_local"},  .{"__thread"},   .{"struct"},       .{"union"},        .{"enum"},
-    .{"__extension__"}, .{"__int64"},    .{"__int128"},     .{"__cdecl"},      .{"__stdcall"},
-    .{"__fastcall"},    .{"constexpr"},  .{"__const"},      .{"__volatile__"}, .{"__signed__"},
+    .{"void"},          .{"char"},       .{"short"},        .{"int"},       .{"long"},
+    .{"float"},         .{"double"},     .{"signed"},       .{"unsigned"},  .{"_Bool"},
+    .{"bool"},          .{"_Complex"},   .{"_Imaginary"},   .{"const"},     .{"volatile"},
+    .{"restrict"},      .{"__restrict"}, .{"__restrict__"}, .{"_Atomic"},   .{"static"},
+    .{"extern"},        .{"auto"},       .{"register"},     .{"typedef"},   .{"inline"},
+    .{"__inline"},      .{"__inline__"}, .{"_Noreturn"},    .{"noreturn"},  .{"_Thread_local"},
+    .{"thread_local"},  .{"__thread"},   .{"struct"},       .{"union"},     .{"enum"},
+    .{"__extension__"}, .{"__int64"},    .{"__int128"},     .{"__cdecl"},   .{"__stdcall"},
+    .{"__fastcall"},    .{"constexpr"},  .{"__const"},      .{"__const__"}, .{"__volatile"},
+    .{"__volatile__"},  .{"__signed"},   .{"__signed__"},
 });
+
+/// tcc's keywords: the keyword section of tcctok.h, every spelling, plus
+/// `_Noreturn` (listed with the attributes there, parsed as a specifier).
+/// The C99/C11 words first, in the order completion lists them. `restrict`
+/// is still a keyword (tcc parses and ignores it); `_Optional` is not.
+/// tests/test_toolchain.py checks this list against the pinned tcctok.h.
+pub const tcc_keywords = [_][]const u8{
+    "auto",              "break",         "case",          "char",           "const",         "continue",
+    "default",           "do",            "double",        "else",           "enum",          "extern",
+    "float",             "for",           "goto",          "if",             "inline",        "int",
+    "long",              "register",      "restrict",      "return",         "short",         "signed",
+    "sizeof",            "static",        "struct",        "switch",         "typedef",       "union",
+    "unsigned",          "void",          "volatile",      "while",          "_Bool",         "_Alignas",
+    "_Alignof",          "_Generic",      "_Noreturn",     "_Static_assert", "_Atomic",       "_Complex",
+    "_Thread_local",     "typeof",        "typeof_unqual", "asm",            "__asm",         "__asm__",
+    "__const",           "__const__",     "__volatile",    "__volatile__",   "__signed",      "__signed__",
+    "__inline",          "__inline__",    "__restrict",    "__restrict__",   "__extension__", "__thread",
+    "__attribute",       "__attribute__", "__alignof",     "__alignof__",    "__typeof",      "__typeof__",
+    "__typeof_unqual__", "__label__",
+};
+
+pub fn isTccKeyword(w: []const u8) bool {
+    for (tcc_keywords) |k| if (std.mem.eql(u8, k, w)) return true;
+    return false;
+}
 
 /// Words followed by a parenthesized group that is not a declarator.
 const attribute_words = std.StaticStringMap(void).initComptime(.{
-    .{"__attribute__"}, .{"__attribute"}, .{"__declspec"}, .{"_Alignas"},      .{"alignas"},
-    .{"__asm__"},       .{"__asm"},       .{"asm"},        .{"__typeof__"},    .{"__typeof"},
-    .{"typeof"},        .{"_Atomic"},     .{"_Pragma"},    .{"typeof_unqual"}, .{"__pragma"},
+    .{"__attribute__"},     .{"__attribute"}, .{"__declspec"}, .{"_Alignas"},      .{"alignas"},
+    .{"__asm__"},           .{"__asm"},       .{"asm"},        .{"__typeof__"},    .{"__typeof"},
+    .{"typeof"},            .{"_Atomic"},     .{"_Pragma"},    .{"typeof_unqual"}, .{"__pragma"},
+    .{"__typeof_unqual__"},
 });
+
+/// tcc's `typeof` operators, every spelling (tcctok.h). The `_unqual`
+/// ones drop the qualifiers of the type they name.
+pub const typeof_words = std.StaticStringMap(void).initComptime(.{
+    .{"typeof"}, .{"__typeof"}, .{"__typeof__"}, .{"typeof_unqual"}, .{"__typeof_unqual__"},
+});
+
+/// `typeof_unqual` in either spelling.
+pub fn isUnqualTypeof(w: []const u8) bool {
+    return std.mem.eql(u8, w, "typeof_unqual") or std.mem.eql(u8, w, "__typeof_unqual__");
+}
+
+/// Words whose parenthesized group is part of the declaration specifiers
+/// of a local (`typeof_unqual(x) y;`, `_Atomic(int) n;`,
+/// `__attribute__((unused)) int z;`). Unlike `attribute_words`, no
+/// `asm`/`_Pragma`, which may come before a statement that declares
+/// nothing.
+pub const specifier_groups = std.StaticStringMap(void).initComptime(.{
+    .{"typeof"},  .{"__typeof"},      .{"__typeof__"},  .{"typeof_unqual"}, .{"__typeof_unqual__"},
+    .{"_Atomic"}, .{"__attribute__"}, .{"__attribute"}, .{"__declspec"},    .{"_Alignas"},
+    .{"alignas"},
+});
+
+/// Whether a `specifier_groups` word names a type (`typeof(x)`,
+/// `_Atomic(int)`) rather than an attribute or alignment.
+pub fn groupIsType(w: []const u8) bool {
+    return typeof_words.has(w) or std.mem.eql(u8, w, "_Atomic");
+}
 
 /// Statements at file scope that declare nothing.
 const skip_words = std.StaticStringMap(void).initComptime(.{
@@ -1425,6 +1513,60 @@ test "local scope: parameters and locals" {
     try testing.expectEqual(@as(?Local, null), try f.findLocal(arena.allocator(), g.token.?));
     // Inside a string or comment there is no identifier.
     try testing.expect(f.identifierAt(@intCast(std.mem.indexOf(u8, src, "sum").?)) != null);
+}
+
+test "typeof, typeof_unqual and _Atomic specifiers: globals, parameters and locals" {
+    const a = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const src =
+        \\const int limit = 10;
+        \\typeof_unqual(limit) counter;
+        \\__typeof_unqual__(limit) other = 3;
+        \\__typeof__(limit) third;
+        \\_Atomic(int) atom;
+        \\int f(typeof_unqual(limit) pb, __typeof_unqual__(pb) *pc) {
+        \\    typeof_unqual(limit) local = 1;
+        \\    __typeof_unqual__(local) second = local, third_l;
+        \\    _Atomic(long) an = 0;
+        \\    typeof(int (*)(void)) fp = 0;
+        \\    __attribute__((unused)) int quiet = 0;
+        \\    _Pragma("once") stray = 1;
+        \\    return local + second + third_l + pb + *pc + an + quiet + stray;
+        \\}
+    ;
+    const f = try File.parse(a, src);
+    defer f.destroy();
+    _ = try expectSym(f, "counter", .variable, "typeof_unqual(limit) counter");
+    _ = try expectSym(f, "other", .variable, "__typeof_unqual__(limit) other");
+    _ = try expectSym(f, "third", .variable, "__typeof__(limit) third");
+    _ = try expectSym(f, "atom", .variable, "_Atomic(int) atom");
+    _ = try expectSym(f, "f", .function, "int f(typeof_unqual(limit) pb, __typeof_unqual__(pb) *pc)");
+
+    const ret = std.mem.indexOf(u8, src, "return").?;
+    const Case = struct { []const u8, ?[]const u8 };
+    const cases = [_]Case{
+        .{ "local", "typeof_unqual(limit) local" },
+        .{ "second", "__typeof_unqual__(local) second" },
+        .{ "third_l", "__typeof_unqual__(local) second = local, third_l" },
+        .{ "an", "_Atomic(long) an" },
+        .{ "quiet", "__attribute__((unused)) int quiet" },
+        .{ "pb", "typeof_unqual(limit) pb" },
+        .{ "pc", "__typeof_unqual__(pb) *pc" },
+        // `_Pragma(...)` before an assignment declares nothing.
+        .{ "stray", null },
+    };
+    for (cases) |c| {
+        const use = std.mem.indexOfPos(u8, src, ret, c[0]).?;
+        const id = f.identifierAt(@intCast(use)).?;
+        const local = try f.findLocal(arena.allocator(), id.token.?);
+        if (c[1]) |sig| {
+            try testing.expectEqualStrings(sig, local.?.signature);
+        } else try testing.expectEqual(@as(?Local, null), local);
+    }
+    const fp_use = std.mem.indexOf(u8, src, "fp = 0").?;
+    const fp_tok = f.identifierAt(@intCast(fp_use)).?.token.?;
+    try testing.expect(f.localDeclStart(fp_tok, f.tokenStartingAt(@intCast(std.mem.indexOf(u8, src, "{").?)).?) != null);
 }
 
 test "identifierAt rejects comments and literals" {

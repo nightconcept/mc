@@ -24,10 +24,10 @@ const View = index_mod.View;
 const Symbol = csyntax.Symbol;
 const File = csyntax.File;
 
-pub const TokenType = enum(u32) { type, @"struct", @"enum", enum_member, function, macro, variable, parameter, property };
+pub const TokenType = enum(u32) { type, @"struct", @"enum", enum_member, function, macro, variable, parameter, property, keyword };
 
 /// The legend, in `TokenType` order.
-pub const token_types = [_][]const u8{ "type", "struct", "enum", "enumMember", "function", "macro", "variable", "parameter", "property" };
+pub const token_types = [_][]const u8{ "type", "struct", "enum", "enumMember", "function", "macro", "variable", "parameter", "property", "keyword" };
 /// Modifier names; bit `n` of a token's modifiers is `token_modifiers[n]`.
 pub const token_modifiers = [_][]const u8{ "declaration", "definition", "readonly", "static", "defaultLibrary" };
 
@@ -145,6 +145,12 @@ pub fn qualifiersOf(decl: []const u8, name: []const u8) Qualifiers {
             while (i < decl.len and ctoken.isIdentChar(decl[i])) i += 1;
             const w = decl[s..i];
             if (std.mem.eql(u8, w, name)) break;
+            if (csyntax.isUnqualTypeof(w)) {
+                // `typeof_unqual(const int) x`: the qualifiers inside don't apply.
+                while (i < decl.len and std.ascii.isWhitespace(decl[i])) i += 1;
+                if (i < decl.len and decl[i] == '(') i = skipParens(decl, i);
+                continue;
+            }
             if (std.mem.eql(u8, w, "static")) q.static = true;
             if (std.mem.eql(u8, w, "const")) q.readonly = true;
             continue;
@@ -154,6 +160,25 @@ pub fn qualifiersOf(decl: []const u8, name: []const u8) Qualifiers {
     }
     return q;
 }
+
+/// Index just past the `)` matching the `(` at `open` (or the end).
+fn skipParens(s: []const u8, open: usize) usize {
+    var depth: usize = 0;
+    var i = open;
+    while (i < s.len) : (i += 1) {
+        if (s[i] == '(') depth += 1;
+        if (s[i] == ')') {
+            depth -= 1;
+            if (depth == 0) return i + 1;
+        }
+    }
+    return s.len;
+}
+
+/// The `typeof` family is classified `keyword`: editors' C grammars
+/// predate C23's `typeof_unqual` (and often miss the GNU spellings), so
+/// the server colors all five the same way.
+const keyword_class: Class = .{ .type = .keyword };
 
 /// Words never classified: keywords, type specifiers and qualifiers.
 fn isReservedWord(w: []const u8) bool {
@@ -307,6 +332,7 @@ const Classifier = struct {
         const f = c.f;
         const t = f.tokens[i];
         const name = t.text(f.text);
+        if (csyntax.typeof_words.has(name)) return keyword_class;
         if (isReservedWord(name)) return null;
         if (c.decls.get(t.start)) |si| {
             const s = f.symbols[si];
@@ -345,6 +371,10 @@ const Classifier = struct {
             if (t.isPunct(f.text, '*')) q.readonly = false;
             if (t.kind != .identifier) continue;
             const w = t.text(f.text);
+            if (csyntax.isUnqualTypeof(w) and k + 1 < name and f.tokens[k + 1].isPunct(f.text, '(')) {
+                k = matchingToken(f, k + 1);
+                continue;
+            }
             if (std.mem.eql(u8, w, "static")) q.static = true;
             if (std.mem.eql(u8, w, "const")) q.readonly = true;
         }
@@ -403,6 +433,10 @@ const Classifier = struct {
                 const w = t.text(body);
                 if (params.contains(w)) {
                     try c.emit(base, t, .{ .type = .parameter });
+                    continue;
+                }
+                if (csyntax.typeof_words.has(w)) {
+                    try c.emit(base, t, keyword_class);
                     continue;
                 }
                 if (isReservedWord(w)) continue;
@@ -561,6 +595,32 @@ test "classify: readonly and static, function-like macros need a paren" {
             \\char *const cptr = 0;
             \\const int arr[2];
             \\void f(const int k) { static const int local = 1; int (*p)(int, int) = max; max(k); (void)local; }
+        ),
+    );
+}
+
+test "classify: the typeof family is a keyword; typeof_unqual drops const" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings(
+        "limit:variable+dDr typeof_unqual:keyword limit:variable+r counter:variable+dD " ++
+            "__typeof_unqual__:keyword copy:variable+dD __typeof__:keyword limit:variable+r same:variable+dD " ++
+            "T:macro+dD typeof:keyword " ++
+            "f:function+dD typeof_unqual:keyword limit:variable+r v:parameter+dD " ++
+            "typeof_unqual:keyword v:parameter local:variable+dD typeof:keyword ro:variable+dDr " ++
+            "local:variable ro:variable+r v:parameter",
+        try describe(a,
+            \\const int limit = 1;
+            \\typeof_unqual(limit) counter;
+            \\__typeof_unqual__(const int) copy;
+            \\__typeof__(limit) same;
+            \\#define T typeof(int)
+            \\int f(typeof_unqual(limit) v) {
+            \\    typeof_unqual(v) local = 0;
+            \\    typeof(const int) ro = 1;
+            \\    return local + ro + v;
+            \\}
         ),
     );
 }

@@ -130,7 +130,29 @@ fn fromDecl(arena: std.mem.Allocator, decl: []const u8, name: []const u8) !?[]co
 /// `fmt`, `int (*cmp)(const void *, const void *)` -> `cmp`), or null
 /// for an unnamed one (`int`, `size_t`, `struct S *`).
 pub fn paramName(arena: std.mem.Allocator, decl: []const u8) !?[]const u8 {
-    const toks = (try ctoken.tokenize(arena, decl)).tokens;
+    // The contents of a `typeof(...)`, `_Atomic(...)` or `__attribute__((...))`
+    // group are not the declarator: keep only the word.
+    const all = (try ctoken.tokenize(arena, decl)).tokens;
+    var kept: std.ArrayList(ctoken.Token) = .empty;
+    var type_group = false;
+    var g: usize = 0;
+    while (g < all.len) : (g += 1) {
+        try kept.append(arena, all[g]);
+        if (all[g].kind != .identifier or g + 1 >= all.len or !all[g + 1].isPunct(decl, '(')) continue;
+        const word = all[g].text(decl);
+        if (!csyntax.specifier_groups.has(word)) continue;
+        type_group = type_group or csyntax.groupIsType(word);
+        var depth: usize = 0;
+        g += 1;
+        while (g < all.len) : (g += 1) {
+            if (all[g].isPunct(decl, '(')) depth += 1;
+            if (all[g].isPunct(decl, ')')) {
+                depth -= 1;
+                if (depth == 0) break;
+            }
+        }
+    }
+    const toks = kept.items;
     // `(*name)`: a function pointer or a pointer to an array.
     for (toks, 0..) |t, k| {
         if (!t.isPunct(decl, '(')) continue;
@@ -155,12 +177,12 @@ pub fn paramName(arena: std.mem.Allocator, decl: []const u8) !?[]const u8 {
     }
     const l = last orelse return null;
     const w = toks[l].text(decl);
-    if (csyntax.keywords.has(w)) return null;
+    if (csyntax.keywords.has(w) or csyntax.isTccKeyword(w)) return null;
     // A name needs a type before it: a `*` or a word other than a
     // qualifier and other than `struct`/`union`/`enum` right before it.
     if (l == 0) return null;
     if (toks[l - 1].isPunct(decl, '*')) return w;
-    var types: usize = 0;
+    var types: usize = if (type_group) 1 else 0;
     for (toks[0..l]) |t| {
         if (t.kind != .identifier) continue;
         if (!qualifiers.has(t.text(decl))) types += 1;
@@ -277,13 +299,17 @@ test "paramName: named, unnamed, pointers, function pointers" {
     defer arena.deinit();
     const a = arena.allocator();
     const cases = [_]struct { []const u8, ?[]const u8 }{
-        .{ "int len", "len" },     .{ "const char *fmt", "fmt" },
-        .{ "char *const p", "p" }, .{ "unsigned n", "n" },
-        .{ "int buf[16]", "buf" }, .{ "int (*cmp)(const void *, const void *)", "cmp" },
-        .{ "int", null },          .{ "size_t", null },
-        .{ "const size_t", null }, .{ "struct S", null },
-        .{ "struct S *", null },   .{ "unsigned long", null },
-        .{ "...", null },          .{ "int (*)(void)", null },
+        .{ "int len", "len" },                 .{ "const char *fmt", "fmt" },
+        .{ "char *const p", "p" },             .{ "unsigned n", "n" },
+        .{ "int buf[16]", "buf" },             .{ "int (*cmp)(const void *, const void *)", "cmp" },
+        .{ "int", null },                      .{ "size_t", null },
+        .{ "const size_t", null },             .{ "struct S", null },
+        .{ "struct S *", null },               .{ "unsigned long", null },
+        .{ "...", null },                      .{ "int (*)(void)", null },
+        // `typeof` and `_Atomic` groups are type specifiers.
+        .{ "typeof_unqual(limit) b", "b" },    .{ "__typeof_unqual__(f(1, 2)) *c", "c" },
+        .{ "typeof(int (*)(void)) fp", "fp" }, .{ "_Atomic(int) n", "n" },
+        .{ "typeof_unqual(limit)", null },     .{ "__typeof__(x) *", null },
     };
     for (cases) |c| {
         errdefer std.debug.print("paramName `{s}`\n", .{c[0]});

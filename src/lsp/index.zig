@@ -574,14 +574,7 @@ pub fn normalize(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
 }
 
 pub fn isKeyword(w: []const u8) bool {
-    const words = [_][]const u8{
-        "auto",   "break",    "case",     "char",     "const", "continue", "default", "do",     "double",
-        "else",   "enum",     "extern",   "float",    "for",   "goto",     "if",      "inline", "int",
-        "long",   "register", "restrict", "return",   "short", "signed",   "sizeof",  "static", "struct",
-        "switch", "typedef",  "union",    "unsigned", "void",  "volatile", "while",   "_Bool",  "bool",
-    };
-    for (words) |k| if (std.mem.eql(u8, k, w)) return true;
-    return false;
+    return csyntax.isTccKeyword(w) or std.mem.eql(u8, w, "bool");
 }
 
 // ── tests ───────────────────────────────────────────────────────────────────

@@ -30,7 +30,6 @@ const ctoken = @import("ctoken.zig");
 const csyntax = @import("csyntax.zig");
 const index_mod = @import("index.zig");
 const documents = @import("documents.zig");
-const complete = @import("complete.zig");
 
 const View = index_mod.View;
 const Index = index_mod.Index;
@@ -268,16 +267,15 @@ fn classify(prev: []const u8) Operator {
 
 // ── rename ──────────────────────────────────────────────────────────────────
 
-/// Keywords of C (through C23) and the extensions tcc accepts: never
-/// renamed, never a valid new name.
+/// Keywords of C (through C23) and every keyword spelling tcc accepts:
+/// never renamed, never a valid new name.
 pub fn isReserved(w: []const u8) bool {
-    for (complete.c_keywords) |k| if (std.mem.eql(u8, k, w)) return true;
-    const extra = [_][]const u8{
-        "_Atomic", "_Complex", "_Imaginary",    "_Thread_local", "alignas",    "alignof",       "bool",          "constexpr",
-        "false",   "nullptr",  "static_assert", "thread_local",  "true",       "typeof",        "typeof_unqual", "__attribute__",
-        "__asm__", "asm",      "__typeof__",    "__inline__",    "__restrict", "__extension__",
+    if (csyntax.isTccKeyword(w)) return true;
+    const c23 = [_][]const u8{
+        "_Imaginary",   "alignas", "alignof", "bool", "constexpr", "false", "nullptr", "static_assert",
+        "thread_local", "true",
     };
-    for (extra) |k| if (std.mem.eql(u8, k, w)) return true;
+    for (c23) |k| if (std.mem.eql(u8, k, w)) return true;
     return false;
 }
 

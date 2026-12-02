@@ -1408,7 +1408,7 @@ test "semantic tokens requests: full, delta, range" {
     defer h.deinit();
     const init_resp = try openCalls(&h, "{}");
     try std.testing.expect(std.mem.indexOf(u8, init_resp,
-        \\"semanticTokensProvider":{"legend":{"tokenTypes":["type","struct","enum","enumMember","function","macro","variable","parameter","property"],"tokenModifiers":["declaration","definition","readonly","static","defaultLibrary"]},"range":true,"full":{"delta":true}}
+        \\"semanticTokensProvider":{"legend":{"tokenTypes":["type","struct","enum","enumMember","function","macro","variable","parameter","property","keyword"],"tokenModifiers":["declaration","definition","readonly","static","defaultLibrary"]},"range":true,"full":{"delta":true}}
     ) != null);
     const full = try h.send(
         \\{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"untitled:1"}}}

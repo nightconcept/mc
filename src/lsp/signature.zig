@@ -82,7 +82,7 @@ pub fn callee(file: *const csyntax.File, open: u32) ?u32 {
         if (t.kind == .directive) continue;
         if (t.kind != .identifier) return null;
         const w = t.text(file.text);
-        if (not_callees.has(w) or csyntax.keywords.has(w)) return null;
+        if (not_callees.has(w) or csyntax.keywords.has(w) or csyntax.isTccKeyword(w)) return null;
         return k;
     }
     return null;
@@ -245,6 +245,10 @@ test "callAt: nesting, strings, comments" {
     try expectCall("int x = f(a, // note |\n", null);
     try expectCall("#define M f(a, |", null);
     try expectCall("int x = s.cb(1, |", .{ "cb", 1 });
+    // A `typeof` group is not a call: step out to the call around it.
+    try expectCall("int x = f(a, (typeof_unqual(|", .{ "f", 1 });
+    try expectCall("int x = f(a, (__typeof_unqual__(b, |", .{ "f", 1 });
+    try expectCall("int x = f(sizeof(__typeof__(a)), |", .{ "f", 1 });
 }
 
 fn expectParams(decl: []const u8, name: []const u8, macro: bool, want: []const []const u8, variadic: bool) !void {
@@ -271,6 +275,13 @@ test "parse: parameters, function pointers, variadics, macros" {
     );
     try expectParams("void (*signal(int sig, void (*func)(int)))(int)", "signal", false, &.{ "int sig", "void (*func)(int)" }, false);
     try expectParams("int (*cb)(int x, char c)", "cb", false, &.{ "int x", "char c" }, false);
+    try expectParams(
+        "int pick(typeof_unqual(limit) a, __typeof_unqual__(f(1, 2)) b, _Atomic(int) *c)",
+        "pick",
+        false,
+        &.{ "typeof_unqual(limit) a", "__typeof_unqual__(f(1, 2)) b", "_Atomic(int) *c" },
+        false,
+    );
     try expectParams("#define MAX(a, b) ((a) > (b) ? (a) : (b))", "MAX", true, &.{ "a", "b" }, false);
     try expectParams("#  define LOG(fmt, ...) printf(fmt, __VA_ARGS__)", "LOG", true, &.{ "fmt", "..." }, true);
     try expectParams("#define NONE() 0", "NONE", true, &.{}, false);
