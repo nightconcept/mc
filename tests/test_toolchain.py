@@ -682,6 +682,58 @@ def lsp_test(tmp):
         diags = client.diagnostics_for(uri)["diagnostics"]
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 3, diags
 
+        # Two independent errors in two functions: the second compile blanks
+        # the first body and finds the other one. The undeclared identifier
+        # is underlined by itself, not the whole line.
+        two = (
+            "int f(void) {\n"
+            "    return missing_a + 1;\n"
+            "}\n"
+            "int g(void) {\n"
+            "    int x = 1;\n"
+            "    return x + missing_b;\n"
+            "}\n"
+        )
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": two}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        errors = [d for d in diags if d["severity"] == 1]
+        assert [d["range"]["start"]["line"] for d in errors] == [1, 5], diags
+        assert "'missing_a' undeclared" in errors[0]["message"], diags
+        assert errors[0]["range"] == {"start": {"line": 1, "character": 11}, "end": {"line": 1, "character": 20}}, errors[0]
+        assert errors[1]["range"] == {"start": {"line": 5, "character": 15}, "end": {"line": 5, "character": 24}}, errors[1]
+
+        # Inactive preprocessor regions: faded (Unnecessary) hints over the
+        # skipped lines, and no semantic tokens there. APP_VER comes from
+        # mc.toml and _WIN32/__linux__ from tcc's predefined macros.
+        cond = (
+            "int live(int v);\n"  # 0
+            "#ifdef NOT_DEFINED\n"  # 1
+            "int dead(int v) { return live(v); }\n"  # 2
+            "#define DEAD 1\n"  # 3
+            "#else\n"  # 4
+            "int alive(int v) { return live(v); }\n"  # 5
+            "#endif\n"  # 6
+            "#if APP_VER > 1\n"  # 7
+            "int too_new;\n"  # 8
+            "#endif\n"  # 9
+            "#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__)\n"  # 10
+            "int on_host;\n"  # 11
+            "#endif\n"  # 12
+        )
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 6}, "contentChanges": [{"text": cond}]})
+        params = client.diagnostics_for(uri)
+        hints = params["diagnostics"]
+        assert all(d["severity"] == 4 and d["tags"] == [1] and d["message"] == "inactive preprocessor region" for d in hints), hints
+        assert [(d["range"]["start"]["line"], d["range"]["end"]["line"]) for d in hints] == [(2, 3), (8, 8)], hints
+        assert hints[0]["range"]["start"]["character"] == 0 and hints[0]["range"]["end"]["character"] == 14, hints
+        tokens = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["result"]["data"]
+        token_lines, line = [], 0
+        for i in range(0, len(tokens), 5):
+            line += tokens[i]
+            token_lines.append(line)
+        assert 0 in token_lines and 5 in token_lines and 11 in token_lines, token_lines
+        assert not {2, 3, 8} & set(token_lines), token_lines
+
         missing = client.request("textDocument/codeLens", {})
         assert missing["error"]["code"] == -32601, missing
 
