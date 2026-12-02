@@ -184,7 +184,7 @@ fn route(arena: std.mem.Allocator, cache: []const u8, args: []const [:0]const u8
 /// segment joins with the native separator instead of becoming one literal
 /// component (which would silently mismatch a native-path built elsewhere,
 /// e.g. by a directory walker, on Windows).
-fn joinRelative(arena: std.mem.Allocator, base: []const u8, rel: []const u8) ![]const u8 {
+pub fn joinRelative(arena: std.mem.Allocator, base: []const u8, rel: []const u8) ![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
     try parts.append(arena, base);
     var it = std.mem.splitScalar(u8, rel, '/');
@@ -199,17 +199,17 @@ fn joinRelative(arena: std.mem.Allocator, base: []const u8, rel: []const u8) ![]
 /// before falling back to the top-level `[build]` table, so a multi-output
 /// project can share `defines`/`include_dirs`/`c_standard` across outputs
 /// while overriding `sources`/`main`/`target` per output.
-const BuildView = struct {
+pub const BuildView = struct {
     child: ?*const toml_pkg.Table,
     parent: ?*const toml_pkg.Table,
 
-    fn getString(self: BuildView, key: []const u8) ?[]const u8 {
+    pub fn getString(self: BuildView, key: []const u8) ?[]const u8 {
         if (self.child) |c| if (c.getString(key)) |v| return v;
         if (self.parent) |p| if (p.getString(key)) |v| return v;
         return null;
     }
 
-    fn getArray(self: BuildView, key: []const u8) ?[]const []const u8 {
+    pub fn getArray(self: BuildView, key: []const u8) ?[]const []const u8 {
         if (self.child) |c| if (c.getArray(key)) |v| return v;
         if (self.parent) |p| if (p.getArray(key)) |v| return v;
         return null;
@@ -298,12 +298,7 @@ fn buildOne(
     graph: packages_pkg.ResolvedGraph,
 ) !u8 {
     var sources: std.ArrayList([]const u8) = .empty;
-    if (view.getArray("sources")) |patterns| {
-        for (patterns) |pat| try resolveSourcePattern(arena, io, project_root, pat, &sources);
-    }
-    if (sources.items.len == 0) {
-        try defaultSources(arena, io, project_root, &sources);
-    }
+    try collectSources(arena, io, project_root, view, &sources);
     // Link source packages before application files. Package manifests are
     // checked by the resolver, so the application still owns the one main().
     try sources.insertSlice(arena, 0, graph.sources);
@@ -366,6 +361,54 @@ fn buildOne(
     var tcc_argv: std.ArrayList([:0]const u8) = .empty;
     try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-B{s}", .{cache}, 0));
 
+    try appendCompileFlags(arena, io, project_root, view, graph.include_dirs, &tcc_argv);
+
+    for (sources.items) |s| try tcc_argv.append(arena, try arena.dupeZ(u8, s));
+
+    try appendLibs(arena, view, &tcc_argv);
+
+    try tcc_argv.append(arena, "-o");
+    try tcc_argv.append(arena, try arena.dupeZ(u8, target_path));
+
+    var argv_buf = try arena.alloc([*c]u8, tcc_argv.items.len + 1);
+    argv_buf[0] = @constCast("mc");
+    for (tcc_argv.items, 1..) |arg, i| argv_buf[i] = @constCast(arg.ptr);
+    const rc = tcc_main(@intCast(argv_buf.len), argv_buf.ptr);
+    if (rc == 0) {
+        var stdout_buf: [512]u8 = undefined;
+        var stdout = Io.File.stdout().writer(io, &stdout_buf);
+        try stdout.interface.print("Built {s}\n", .{target_rel});
+        try stdout.interface.flush();
+    }
+    return @intCast(rc);
+}
+
+/// Resolve `sources` patterns from `view` (default: `src/**/*.c`).
+pub fn collectSources(
+    arena: std.mem.Allocator,
+    io: Io,
+    project_root: []const u8,
+    view: BuildView,
+    out: *std.ArrayList([]const u8),
+) !void {
+    if (view.getArray("sources")) |patterns| {
+        for (patterns) |pat| try resolveSourcePattern(arena, io, project_root, pat, out);
+    }
+    if (out.items.len == 0) {
+        try defaultSources(arena, io, project_root, out);
+    }
+}
+
+/// `-I`/`-D`/`-L` (plus rpath) flags from a build view and dependency
+/// include roots, shared by `mc build` and `mc test`.
+pub fn appendCompileFlags(
+    arena: std.mem.Allocator,
+    io: Io,
+    project_root: []const u8,
+    view: BuildView,
+    extra_include_dirs: []const []const u8,
+    tcc_argv: *std.ArrayList([:0]const u8),
+) !void {
     if (view.getArray("include_dirs")) |dirs| {
         for (dirs) |d| {
             const full = try joinRelative(arena, project_root, d);
@@ -373,7 +416,7 @@ fn buildOne(
             try tcc_argv.append(arena, try arena.dupeZ(u8, full));
         }
     }
-    for (graph.include_dirs) |dir| {
+    for (extra_include_dirs) |dir| {
         try tcc_argv.append(arena, "-I");
         try tcc_argv.append(arena, try arena.dupeZ(u8, dir));
     }
@@ -417,32 +460,18 @@ fn buildOne(
             try tcc_argv.append(arena, "-Wl,-rpath,@executable_path");
         }
     }
+}
 
-    for (sources.items) |s| try tcc_argv.append(arena, try arena.dupeZ(u8, s));
-
+/// `-l` flags; must follow the sources that reference them.
+pub fn appendLibs(arena: std.mem.Allocator, view: BuildView, tcc_argv: *std.ArrayList([:0]const u8)) !void {
     if (view.getArray("libs")) |libs| {
         for (libs) |l| try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-l{s}", .{l}, 0));
     }
-
-    try tcc_argv.append(arena, "-o");
-    try tcc_argv.append(arena, try arena.dupeZ(u8, target_path));
-
-    var argv_buf = try arena.alloc([*c]u8, tcc_argv.items.len + 1);
-    argv_buf[0] = @constCast("mc");
-    for (tcc_argv.items, 1..) |arg, i| argv_buf[i] = @constCast(arg.ptr);
-    const rc = tcc_main(@intCast(argv_buf.len), argv_buf.ptr);
-    if (rc == 0) {
-        var stdout_buf: [512]u8 = undefined;
-        var stdout = Io.File.stdout().writer(io, &stdout_buf);
-        try stdout.interface.print("Built {s}\n", .{target_rel});
-        try stdout.interface.flush();
-    }
-    return @intCast(rc);
 }
 
 /// Recursively collect `*.c` files under `<project_root>/src` (fallback when
 /// `mc.toml` sets no `build.sources`).
-fn defaultSources(arena: std.mem.Allocator, io: Io, project_root: []const u8, out: *std.ArrayList([]const u8)) !void {
+pub fn defaultSources(arena: std.mem.Allocator, io: Io, project_root: []const u8, out: *std.ArrayList([]const u8)) !void {
     const src_dir = try std.fs.path.join(arena, &.{ project_root, "src" });
     var dir = Io.Dir.cwd().openDir(io, src_dir, .{ .iterate = true }) catch return;
     defer dir.close(io);
@@ -460,7 +489,7 @@ fn defaultSources(arena: std.mem.Allocator, io: Io, project_root: []const u8, ou
 /// pattern's suffix (usually `.c`). This is not full glob syntax — it's
 /// enough to let a project pick one platform-variant file over another by
 /// listing it explicitly instead of a wildcard.
-fn resolveSourcePattern(
+pub fn resolveSourcePattern(
     arena: std.mem.Allocator,
     io: Io,
     project_root: []const u8,
@@ -489,7 +518,7 @@ fn resolveSourcePattern(
 /// Cheap top-level `int main(`/`int main (` line scan — good enough to catch
 /// the common "multiple mains in one source set" mistake without a real
 /// C parser.
-fn countMainDefs(io: Io, path: []const u8, arena: std.mem.Allocator) !usize {
+pub fn countMainDefs(io: Io, path: []const u8, arena: std.mem.Allocator) !usize {
     const content = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch return 0;
     var count: usize = 0;
     var it = std.mem.splitScalar(u8, content, '\n');
@@ -519,7 +548,7 @@ fn cachePathFor(
     return try std.fs.path.join(arena, &.{ base, "mc", target });
 }
 
-fn prepareRuntime(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map) ![]const u8 {
+pub fn prepareRuntime(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map) ![]const u8 {
     const cache = try cachePathFor(arena, env, builtin.os.tag, @tagName(builtin.cpu.arch));
 
     // The cache path is keyed by tcc version only, but the runtime also
@@ -543,7 +572,7 @@ fn prepareRuntime(arena: std.mem.Allocator, io: Io, env: *const std.process.Envi
     return cache;
 }
 
-fn findProjectRoot(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
+pub fn findProjectRoot(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
     const cur = try std.process.currentPathAlloc(io, allocator);
     var dir: []const u8 = cur;
     var attempts: u8 = 20;
@@ -642,7 +671,7 @@ fn commandUsage(io: Io, message: []const u8) !u8 {
     return 1;
 }
 
-fn packageError(io: Io, prefix: []const u8, err: anyerror) !u8 {
+pub fn packageError(io: Io, prefix: []const u8, err: anyerror) !u8 {
     const message = switch (err) {
         error.InvalidDependencyUrl => "invalid Git URL",
         error.MissingLockfile => "dependencies require mc.lock; run `mc add <git-url>` or `mc update`",
