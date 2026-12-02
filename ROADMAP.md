@@ -61,9 +61,13 @@ needs no external tools. The clangd bridge stays available behind
       signatureHelp. Warm references on tcc's own sources: ~20-30 ms.
 - [x] Phase 5b (part 1) — semantic tokens (full/delta/range), parameter
       inlay hints, folding and selection ranges (~20-25 ms warm on tccgen.c).
+- [x] Phase 5b (part 2) — inactive `#if` regions greyed out (probe through
+      tcc's own preprocessor), up to 5 errors per check (re-compiles with the
+      failing function blanked), token-narrowed error ranges.
 - [ ] Phase 5b (rest) — formatting and code actions (via `mc fmt`/`mc lint`
-      once those drop clang tools), inactive `#if` regions, type-aware member
-      lookup, multiple diagnostics with columns. See [docs/lsp.md](docs/lsp.md).
+      once those drop clang tools), type-aware member lookup, errors outside
+      function bodies / more than one per function. See
+      [docs/lsp.md](docs/lsp.md).
 
 ### VS Code extension
 - [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,

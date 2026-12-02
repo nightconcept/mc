@@ -74,13 +74,13 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added native `mc lsp` inactive `#if` regions (via a tcc preprocessor probe), multiple errors per check and token-narrowed error ranges.
 - Fixed tcc-built shared libraries failing to load on glibc >= 2.41 by emitting PT_GNU_STACK (tinycc fork `dev/0.1.0`, pinned by commit).
 - Added VS Code multi-root support: one `mc lsp` per `mc.toml` project, per-project tasks with project-relative problem paths, and a status bar item.
 - Added native `mc lsp` semantic tokens (full/delta/range), parameter inlay hints, folding and selection ranges.
 - Added project-mode `mc run` (build and JIT-run the `mc.toml` project, output selection, args, deps, vendored libs) and a per-test timeout for `mc test`.
 - Fixed `mc lsp` treating 8.3 short and long spellings of a path as different files (Windows CI duplicate references) by canonicalizing the project root and document paths.
 - Audited third-party licenses (docs/licensing.md) and made releases ship LICENSE-MIT/APACHE, THIRD_PARTY_NOTICES and the exact tinycc source for LGPL-2.1 compliance.
-- Added native `mc lsp` references, documentHighlight, rename (with clash checks) and signatureHelp.
 
 ## Engineering Standards
 
