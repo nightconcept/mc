@@ -3,13 +3,20 @@
 Editor support for [mc](https://github.com/nightconcept/mc), the single-executable
 C toolchain:
 
-- Starts `mc lsp` for C files in folders that contain `mc.toml`.
+- Starts one `mc lsp` per `mc.toml` project, across all folders of a
+  multi-root workspace, when a C file in that project first opens. With
+  nested projects the innermost `mc.toml` owns a file.
 - `mc: Build`, `mc: Run` (builds and runs the `mc.toml` project in memory
-  with `mc run`), `mc: Run Current File`, `mc: Test`, `mc: Init Project` and
-  `mc: Restart Language Server` commands.
-- `mc` tasks (`Tasks: Run Task` → `mc`) with a `$mc` problem matcher for
-  `file:line: error|warning: message` output; the test task also uses
-  `$mc-test`, which reports failed `EXPECT_*`/`ASSERT_*` checks and crashes.
+  with `mc run`), `mc: Run Current File`, `mc: Test`, `mc: Init Project`,
+  `mc: Restart Language Server` (all servers, or just the active file's) and
+  `mc: Show Commands`. Build/Run/Test act on the active editor's project.
+- A status bar item with the active project and the mc version; click it
+  for the mc commands.
+- `mc` tasks (`Tasks: Run Task` → `mc`), per project, with a `$mc` problem
+  matcher for `file:line: error|warning: message` output; the test task also
+  uses `$mc-test`, which reports failed `EXPECT_*`/`ASSERT_*` checks and
+  crashes. Relative paths resolve against the project, not the workspace
+  folder.
 - `mc.toml` validation and completion through a JSON schema, when the
   [Even Better TOML](https://marketplace.visualstudio.com/items?itemName=tamasfe.even-better-toml)
   extension is installed.
@@ -19,7 +26,7 @@ C toolchain:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `mc.path` | `mc` | `mc` executable; bare names are looked up on `PATH` (`mc.exe` on Windows) |
-| `mc.lsp.enabled` | `true` | Start `mc lsp` for C files |
+| `mc.lsp.enabled` | `true` | Start `mc lsp` (one per project) for C files |
 | `mc.lsp.args` | `[]` | Extra arguments after `mc lsp` |
 | `mc.trace.server` | `off` | Log LSP traffic to the `mc` output channel |
 

@@ -23,18 +23,30 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
 ### What it does
 
 - Activates when the workspace contains an `mc.toml` (and checks again when
-  a C file opens). Starts `mc lsp` for `c` documents, plus `*.h` files that
-  VS Code labels C++ (its default). If you would rather VS Code treat headers
-  as C everywhere, add `"files.associations": { "*.h": "c" }`.
+  a C file opens). Serves `c` documents, plus `*.h` files that VS Code
+  labels C++ (its default). If you would rather VS Code treat headers as C
+  everywhere, add `"files.associations": { "*.h": "c" }`.
+- One `mc lsp` per project (see [Projects and multi-root
+  workspaces](#projects-and-multi-root-workspaces)), started the first time a
+  C file or header of that project opens.
 - Commands (`Ctrl+Shift+P`, prefix `mc:`): **Build** (`mc build`), **Run**
   (project-mode `mc run`: builds the `mc.toml` project in memory and runs it
   in the task terminal, where it can read input; without an `mc.toml` it
   runs the active C file), **Run Current File** (`mc run <active file>`,
   ignoring `mc.toml`), **Test** (`mc test`), **Init Project** (`mc init`, or
-  `mc init --package <git-url>`) and **Restart Language Server**.
-- Tasks of type `mc` (**Tasks: Run Task** → `mc`), with the `$mc` problem
-  matcher for `file:line: error: msg` / `file:line: warning: msg` output.
-  The test task adds `$mc-test`, which turns `mc test`'s failed checks
+  `mc init --package <git-url>`), **Restart Language Server**, **Show
+  Commands** and **Show Output**. Build, Run and Test act on the active
+  editor's project; with no project for the active editor and several in the
+  workspace, they ask which one.
+- A status bar item with the active project's name and the mc version
+  (from `mc --version`), e.g. `calc · mc 0.1.0`; its tooltip shows the tcc
+  version and the executable. Click it for a quick pick of the mc commands.
+  It reads `mc not found` when `mc.path` does not resolve.
+- Tasks of type `mc` (**Tasks: Run Task** → `mc`): build, test, run and
+  run current file for every project, named after the project when there
+  are several (`build (calc)`). They use the `$mc` problem matcher for
+  `file:line: error: msg` / `file:line: warning: msg` output; the test task
+  adds `$mc-test`, which turns `mc test`'s failed checks
   (`file:line: EXPECT_EQ(...)`) and crash locations into problems.
   In `tasks.json`:
 
@@ -54,7 +66,8 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
   `run` without `file` runs the project (`mc run [output] -- args`; set
   `output` when `build.outputs` has several); with `file` it runs that one
   file. Either way `args` go to the program after `--`. `cwd` overrides the
-  folder mc runs in (default: the folder containing `mc.toml`).
+  folder mc runs in (default: the `mc.toml` folder at the task's workspace
+  folder root, else the shallowest project inside that folder).
 - `mc.toml` completion and validation through a JSON schema
   (`editors/vscode/schemas/mc.schema.json`), contributed via the
   `tomlValidation` point of the
@@ -66,14 +79,43 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `mc.path` | `mc` | `mc` executable. A bare name is looked up on `PATH` (`mc.exe` on Windows); a relative path resolves against the workspace folder; `~` expands to home. |
-| `mc.lsp.enabled` | `true` | Start `mc lsp`. Turn off to leave C features to another extension. |
+| `mc.path` | `mc` | `mc` executable. A bare name is looked up on `PATH` (`mc.exe` on Windows); a relative path resolves against the workspace folder containing the project; `~` expands to home. |
+| `mc.lsp.enabled` | `true` | Start `mc lsp` (one per project). Turn off to leave C features to another extension. |
 | `mc.lsp.args` | `[]` | Extra arguments after `mc lsp`. |
 | `mc.trace.server` | `off` | Log LSP traffic (`messages`/`verbose`) to the `mc` output channel. |
 
 If `mc` cannot be found, the extension shows an error with an **Open
 Settings** button; fix `mc.path` (or `PATH`) and run **mc: Restart Language
-Server**.
+Server**. Changing `mc.path` or any `mc.lsp.*` setting restarts every server.
+
+### Projects and multi-root workspaces
+
+A project is a folder containing `mc.toml`. The extension finds every
+project in every workspace folder (multi-root workspaces included) and
+runs a separate `mc lsp` for each, with the project folder as its working
+directory, since `mc lsp` reads the nearest `mc.toml` from there.
+
+- Discovery skips hidden directories (`.git`, `.mccache`, ...),
+  `node_modules`, `bin`, `build`, `dist`, `out`, `zig-out`, `zig-pkg`,
+  `target`, `MC_PACKAGE_CACHE_DIR`, and directory names switched on in
+  `files.exclude` / `search.exclude` as plain `**/name` globs. It searches 8
+  levels deep and stops at 50 projects.
+- Servers start lazily: a project's server starts when the first C file or
+  header inside it opens, and stops when its `mc.toml` is deleted (or its
+  workspace folder is removed). Creating an `mc.toml` picks up files that are
+  already open.
+- Nested projects: the innermost `mc.toml` owns a file. Its server gets the
+  file; the outer project's server never sees it, so there are no duplicate
+  diagnostics or completions.
+- **mc: Restart Language Server** restarts every server; when several run and
+  the active file belongs to one of them, it asks whether to restart all or
+  just that project's.
+- Problems from build and test tasks land on the right files even for a
+  project below the workspace folder root: those tasks run mc through a
+  small terminal wrapper that rewrites relative `file:line:` paths to
+  absolute ones before the `$mc` / `$mc-test` matchers read them. `run`
+  tasks keep a real terminal so the program can read input; project-mode
+  `mc run` prints absolute paths for compile errors already.
 
 ### Microsoft C/C++ and clangd extensions
 
