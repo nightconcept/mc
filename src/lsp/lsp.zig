@@ -111,6 +111,7 @@ test {
     _ = @import("signature.zig");
     _ = @import("semantic.zig");
     _ = @import("inlay.zig");
+    _ = @import("folding.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

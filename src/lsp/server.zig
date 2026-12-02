@@ -5,8 +5,9 @@
 //!
 //! Navigation (documentSymbol, workspace/symbol, definition, hover),
 //! completion (complete.zig), references, highlights and rename (refs.zig),
-//! signature help (signature.zig), semantic tokens (semantic.zig) and
-//! inlay hints (inlay.zig) run on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
+//! signature help (signature.zig), semantic tokens (semantic.zig), inlay
+//! hints (inlay.zig) and folding/selection ranges (folding.zig) run on the
+//! symbol index in index.zig. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -22,6 +23,7 @@ const refs = @import("refs.zig");
 const signature = @import("signature.zig");
 const semantic = @import("semantic.zig");
 const inlay = @import("inlay.zig");
+const folding = @import("folding.zig");
 
 const Value = std.json.Value;
 
@@ -40,6 +42,8 @@ pub const Server = struct {
     snippets: bool = false,
     /// The client accepts `documentChanges` in a WorkspaceEdit.
     document_changes: bool = false,
+    /// The client folds whole lines only (`foldingRange.lineFoldingOnly`).
+    line_folding_only: bool = false,
     /// The last semanticTokens/full result per URI, for full/delta.
     semantic_results: std.StringHashMapUnmanaged(SemanticResult) = .empty,
     next_result_id: u64 = 0,
@@ -142,6 +146,7 @@ pub const Server = struct {
             const item_caps = field(field(field(field(params, "capabilities"), "textDocument"), "completion"), "completionItem");
             self.snippets = boolField(item_caps, "snippetSupport") orelse false;
             self.document_changes = boolField(field(field(field(params, "capabilities"), "workspace"), "workspaceEdit"), "documentChanges") orelse false;
+            self.line_folding_only = boolField(field(field(field(params, "capabilities"), "textDocument"), "foldingRange"), "lineFoldingOnly") orelse false;
             return jsonrpc.writeResult(self.out, arena, id, initializeResult());
         }
         if (std.mem.eql(u8, method, "shutdown")) {
@@ -163,6 +168,8 @@ pub const Server = struct {
             .{ "textDocument/semanticTokens/full/delta", semanticTokensDelta },
             .{ "textDocument/semanticTokens/range", semanticTokensRange },
             .{ "textDocument/inlayHint", inlayHint },
+            .{ "textDocument/foldingRange", foldingRange },
+            .{ "textDocument/selectionRange", selectionRange },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -539,6 +546,45 @@ pub const Server = struct {
         return jsonrpc.writeResult(self.out, arena, id, out);
     }
 
+    fn foldingRange(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const view = try self.viewFor(arena, uri) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const f = view.file;
+        const folds = try folding.foldingRanges(arena, f, self.line_folding_only);
+        const out = try arena.alloc(FoldingRange, folds.len);
+        for (folds, out) |r, *o| {
+            o.* = .{ .startLine = r.start_line, .endLine = r.end_line, .kind = if (r.kind) |k| @tagName(k) else null };
+            if (!self.line_folding_only) {
+                if (r.start) |s| o.startCharacter = f.position(s).character;
+                if (r.end) |e| o.endCharacter = f.position(e).character;
+            }
+        }
+        return jsonrpc.writeResultWith(self.out, arena, id, out, .{ .emit_null_optional_fields = false });
+    }
+
+    fn selectionRange(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const view = try self.viewFor(arena, uri) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const positions = field(params, "positions");
+        if (positions != .array) return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing positions");
+        const out = try arena.alloc(SelectionRange, positions.array.items.len);
+        for (positions.array.items, out) |pos, *o| {
+            const p = positionOf(pos) orelse return jsonrpc.writeError(self.out, arena, id, .invalid_params, "bad position");
+            const chain = try folding.selectionChain(arena, view.file, view.file.offset(p));
+            // Outermost first, so each range can point at its parent.
+            var parent: ?*const SelectionRange = null;
+            var n = chain.len;
+            while (n > 1) {
+                n -= 1;
+                const node = try arena.create(SelectionRange);
+                node.* = .{ .range = rangeOf(view.file, chain[n][0], chain[n][1]), .parent = parent };
+                parent = node;
+            }
+            o.* = .{ .range = rangeOf(view.file, chain[0][0], chain[0][1]), .parent = parent };
+        }
+        return jsonrpc.writeResultWith(self.out, arena, id, out, .{ .emit_null_optional_fields = false });
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -618,6 +664,19 @@ const InlayHint = struct {
     /// InlayHintKind.Parameter.
     kind: u8 = 2,
     paddingRight: bool = true,
+};
+
+const FoldingRange = struct {
+    startLine: u32,
+    startCharacter: ?u32 = null,
+    endLine: u32,
+    endCharacter: ?u32 = null,
+    kind: ?[]const u8 = null,
+};
+
+const SelectionRange = struct {
+    range: Range,
+    parent: ?*const SelectionRange = null,
 };
 
 const SignatureInformation = struct {
@@ -736,6 +795,8 @@ const InitializeResult = struct {
             full: struct { delta: bool = true } = .{},
         } = .{},
         inlayHintProvider: bool = true,
+        foldingRangeProvider: bool = true,
+        selectionRangeProvider: bool = true,
         completionProvider: struct {
             /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
@@ -1067,4 +1128,25 @@ test "inlay hint request" {
     try std.testing.expectEqualStrings(
         \\{"jsonrpc":"2.0","id":6,"result":[{"position":{"line":2,"character":14},"label":"a:","kind":2,"paddingRight":true},{"position":{"line":2,"character":17},"label":"b:","kind":2,"paddingRight":true}]}
     , hints);
+}
+
+test "folding and selection range requests" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try openCalls(&h, "{\"textDocument\":{\"foldingRange\":{\"lineFoldingOnly\":true}}}");
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"foldingRangeProvider\":true,\"selectionRangeProvider\":true") != null);
+    try std.testing.expect(h.server.line_folding_only);
+    const folds = try h.send(
+        \\{"jsonrpc":"2.0","id":7,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"untitled:1"}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":7,"result":[{"startLine":1,"endLine":3}]}
+    , folds);
+    const sel = try h.send(
+        \\{"jsonrpc":"2.0","id":8,"method":"textDocument/selectionRange","params":{"textDocument":{"uri":"untitled:1"},"positions":[{"line":2,"character":14}]}}
+    );
+    try std.testing.expect(std.mem.startsWith(u8, sel,
+        \\{"jsonrpc":"2.0","id":8,"result":[{"range":{"start":{"line":2,"character":14},"end":{"line":2,"character":15}},"parent":{"range":{"start":{"line":2,"character":14},"end":{"line":2,"character":18}},"parent":{"range":{"start":{"line":2,"character":13},"end":{"line":2,"character":19}},"parent":
+    ));
 }
