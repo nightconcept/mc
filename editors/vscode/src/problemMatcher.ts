@@ -5,6 +5,8 @@
 //   src/main.c:3: warning: implicit declaration of function 'foo'
 //   C:\proj\src\main.c:7:5: error: ...      (column is optional)
 
+import * as path from "node:path";
+
 export const MC_PROBLEM_REGEXP = "^(.+?):(\\d+):(?:(\\d+):)? (error|warning): (.*)$";
 
 export interface McDiagnostic {
@@ -57,4 +59,57 @@ export function parseTestFailure(line: string): McTestFailure | undefined {
   const [, file, lineNo, message] = m;
   if (file === undefined || lineNo === undefined || message === undefined) return undefined;
   return { file, line: Number(lineNo), message };
+}
+
+
+// mc prints some paths relative to the directory it ran in (`mc test` always
+// does). VS Code's problem matchers can only resolve relative paths against
+// the workspace folder, which is wrong for a project in a subfolder, so the
+// build and test tasks rewrite those paths to absolute ones before the
+// matcher sees them.
+
+/**
+ * Make the file of a `$mc` / `$mc-test` line absolute against `cwd`. Lines
+ * that are not diagnostics, or already absolute, come back unchanged.
+ */
+export function absolutizeProblemLine(line: string, cwd: string, p: path.PlatformPath = path): string {
+  const eol = line.endsWith("\r") ? "\r" : "";
+  const text = eol ? line.slice(0, -1) : line;
+  const file = parseDiagnostic(text)?.file ?? parseTestFailure(text)?.file;
+  if (file === undefined || p.isAbsolute(file)) return line;
+  const start = text.indexOf(file);
+  return text.slice(0, start) + p.resolve(cwd, file) + text.slice(start + file.length) + eol;
+}
+
+/**
+ * Splits streamed output into lines, rewrites each with
+ * absolutizeProblemLine, and returns terminal-ready text (CRLF line ends).
+ */
+export class ProblemPathRewriter {
+  private partial = "";
+  private readonly cwd: string;
+  private readonly p: path.PlatformPath;
+
+  constructor(cwd: string, p: path.PlatformPath = path) {
+    this.cwd = cwd;
+    this.p = p;
+  }
+
+  /** Feed a chunk; returns the complete lines it finished. */
+  push(chunk: string): string {
+    const lines = (this.partial + chunk).split("\n");
+    this.partial = lines.pop() ?? "";
+    return lines.map((l) => this.rewrite(l) + "\r\n").join("");
+  }
+
+  /** Flush a trailing line without a newline. */
+  end(): string {
+    const rest = this.partial;
+    this.partial = "";
+    return rest === "" ? "" : this.rewrite(rest) + "\r\n";
+  }
+
+  private rewrite(line: string): string {
+    return absolutizeProblemLine(line.replace(/\r$/, ""), this.cwd, this.p);
+  }
 }

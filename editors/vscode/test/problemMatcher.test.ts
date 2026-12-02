@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, it } from "node:test";
-import { MC_PROBLEM_REGEXP, MC_TEST_PROBLEM_REGEXP, parseDiagnostic, parseTestFailure } from "../src/problemMatcher.ts";
+import * as path from "node:path";
+import {
+  absolutizeProblemLine,
+  MC_PROBLEM_REGEXP,
+  MC_TEST_PROBLEM_REGEXP,
+  ProblemPathRewriter,
+  parseDiagnostic,
+  parseTestFailure,
+} from "../src/problemMatcher.ts";
 
 interface Manifest {
   contributes: {
@@ -77,5 +85,41 @@ describe("$mc-test problem matcher", () => {
     assert.equal(parseTestFailure("      actual:   4"), undefined);
     assert.equal(parseTestFailure("  src/calc.test.c:12: adds"), undefined);
     assert.equal(parseTestFailure("src/main.c:3: error: ';' expected"), undefined);
+  });
+});
+
+describe("problem paths resolve against the project root", () => {
+  const P = path.posix;
+  const W = path.win32;
+
+  it("makes relative diagnostic and test-failure paths absolute", () => {
+    assert.equal(
+      absolutizeProblemLine("src/main.c:1: error: 'x' undeclared", "/ws/examples/a", P),
+      "/ws/examples/a/src/main.c:1: error: 'x' undeclared",
+    );
+    assert.equal(
+      absolutizeProblemLine("    src/a.test.c:2: EXPECT_EQ(1, 2)", "/ws/a", P),
+      "    /ws/a/src/a.test.c:2: EXPECT_EQ(1, 2)",
+    );
+    assert.equal(
+      absolutizeProblemLine("src\\main.c:3:7: warning: unused\r", "C:\\ws\\app", W),
+      "C:\\ws\\app\\src\\main.c:3:7: warning: unused\r",
+    );
+  });
+
+  it("leaves absolute paths and other lines alone", () => {
+    const abs = "C:/ws/app/src/main.c:1: error: 'x' undeclared";
+    assert.equal(absolutizeProblemLine(abs, "D:\\other", W), abs);
+    assert.equal(absolutizeProblemLine("/ws/a/src/main.c:1: error: x", "/other", P), "/ws/a/src/main.c:1: error: x");
+    assert.equal(absolutizeProblemLine("  src/calc.test.c:12: adds", "/ws", P), "  src/calc.test.c:12: adds");
+    assert.equal(absolutizeProblemLine("Failures:", "/ws", P), "Failures:");
+  });
+
+  it("streams chunks into CRLF lines and flushes the tail", () => {
+    const r = new ProblemPathRewriter("/p", P);
+    assert.equal(r.push("src/a.c:1: err"), "");
+    assert.equal(r.push("or: boom\r\nok\n  src/t.test.c:4: ASSERT_TRUE(x)"), "/p/src/a.c:1: error: boom\r\nok\r\n");
+    assert.equal(r.end(), "  /p/src/t.test.c:4: ASSERT_TRUE(x)\r\n");
+    assert.equal(r.end(), "");
   });
 });
