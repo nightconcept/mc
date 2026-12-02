@@ -1022,8 +1022,30 @@ pub fn packageError(io: Io, prefix: []const u8, err: anyerror) !u8 {
     var buffer: [512]u8 = undefined;
     var stderr = Io.File.stderr().writer(io, &buffer);
     try stderr.interface.print("{s}: {s}\n", .{ prefix, message });
+    if (err == error.GitFailed) if (packages_pkg.lastGitFailure()) |failure| {
+        try writeGitFailure(&stderr.interface, failure);
+    };
     try stderr.interface.flush();
     return 1;
+}
+
+/// The failed Git command and its own error output, indented under mc's
+/// message, plus a hint when it ran into Windows path-length limits.
+fn writeGitFailure(w: *Io.Writer, failure: packages_pkg.GitFailure) !void {
+    try w.print("  $ {s}\n", .{failure.command});
+    var lines = std.mem.splitScalar(u8, failure.stderr, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trimEnd(u8, line, "\r");
+        if (trimmed.len > 0) try w.print("  {s}\n", .{trimmed});
+    }
+    // "Filename too long", "'$GIT_DIR' too big", and (past ~240 characters,
+    // where Git for Windows cannot enter the directory) "cannot chdir".
+    const path_limit = for ([_][]const u8{ "too long", "too big", "cannot chdir" }) |needle| {
+        if (std.mem.indexOf(u8, failure.stderr, needle) != null) break true;
+    } else false;
+    if (path_limit) {
+        try w.writeAll("  hint: the package cache path is too long for Git; set MC_PACKAGE_CACHE_DIR to a shorter directory\n");
+    }
 }
 
 test "routes commands" {
@@ -1218,4 +1240,20 @@ test "patternSuffix keeps the text after the last star" {
     try std.testing.expectEqualStrings("", patternSuffix("tests/*"));
     try std.testing.expectEqualStrings(".c", patternSuffix("src/*/main.c"));
     try std.testing.expectEqualStrings("", patternSuffix("src/main.c"));
+}
+
+test "writeGitFailure shows the command, Git's output, and a long-path hint" {
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeGitFailure(&out.writer, .{
+        .command = "git -C x checkout -q --detach abc",
+        .stderr = "error: unable to create file a/b.h: Filename too long\r\nfatal: cannot checkout",
+    });
+    try std.testing.expectEqualStrings(
+        \\  $ git -C x checkout -q --detach abc
+        \\  error: unable to create file a/b.h: Filename too long
+        \\  fatal: cannot checkout
+        \\  hint: the package cache path is too long for Git; set MC_PACKAGE_CACHE_DIR to a shorter directory
+        \\
+    , out.written());
 }

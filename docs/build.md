@@ -89,6 +89,9 @@ hosts. Checkouts live in a disposable shared platform cache under
 `mc/packages/` (or `MC_PACKAGE_CACHE_DIR` for an explicit override), never
 in a project-local vendor directory.
 
+When Git fails, `mc add`/`mc update`/a build print the Git command and
+Git's own error output under mc's message.
+
 ### Passthrough mode (`mc build <args>`)
 
 `build` (like `tcc`) passes its arguments straight through to the tcc

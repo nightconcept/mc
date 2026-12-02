@@ -231,7 +231,13 @@ fn resolveRevision(io: std.Io, allocator: std.mem.Allocator, url: []const u8) ![
         if (first == null) first = line[0..tab];
         if (std.mem.endsWith(u8, line[tab + 1 ..], "^{}")) return allocator.dupe(u8, line[0..tab]);
     }
-    return allocator.dupe(u8, first orelse return error.GitFailed);
+    return allocator.dupe(u8, first orelse {
+        last_git_failure = .{
+            .command = try std.mem.join(allocator, " ", try gitArgv(allocator, &.{ "ls-remote", base, ref })),
+            .stderr = try std.fmt.allocPrint(allocator, "no ref named '{s}' in {s}", .{ ref, base }),
+        };
+        return error.GitFailed;
+    });
 }
 
 fn ensureCheckout(io: std.Io, allocator: std.mem.Allocator, cache_root: []const u8, url: []const u8, revision: []const u8) ![]const u8 {
@@ -271,26 +277,61 @@ fn archiveHash(io: std.Io, allocator: std.mem.Allocator, checkout: []const u8, r
     return std.fmt.allocPrint(allocator, "sha256:{s}", .{std.fmt.bytesToHex(digest, .lower)});
 }
 
-fn gitOutput(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
+/// The last Git command that failed on this thread and what it printed, for
+/// error messages (`GitFailed` alone cannot say why).
+pub const GitFailure = struct {
+    command: []const u8,
+    stderr: []const u8,
+};
+threadlocal var last_git_failure: ?GitFailure = null;
+
+/// Why the most recent `GitFailed` on this thread happened, if known.
+pub fn lastGitFailure() ?GitFailure {
+    return last_git_failure;
+}
+
+/// The argv mc runs for `git <args>`.
+fn gitArgv(allocator: std.mem.Allocator, args: []const []const u8) ![]const []const u8 {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(allocator, "git");
     try argv.appendSlice(allocator, args);
-    var child = std.process.spawn(io, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }) catch return error.GitFailed;
-    var out_buf: [4096]u8 = undefined;
-    var err_buf: [4096]u8 = undefined;
-    var out = child.stdout.?.reader(io, &out_buf);
-    var err = child.stderr.?.reader(io, &err_buf);
-    const bytes = out.interface.allocRemaining(allocator, .limited(64 * 1024 * 1024)) catch return error.GitFailed;
-    defer allocator.free(err.interface.allocRemaining(allocator, .limited(1024 * 1024)) catch &.{});
-    const term = child.wait(io) catch return error.GitFailed;
-    return switch (term) {
-        .exited => |code| if (code == 0) bytes else error.GitFailed,
-        else => error.GitFailed,
+    return argv.items;
+}
+
+fn gitOutput(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) ![]u8 {
+    last_git_failure = null;
+    const argv = try gitArgv(allocator, args);
+    const command = try std.mem.join(allocator, " ", argv);
+    // stdin stays the terminal's so Git can still prompt for credentials.
+    var child = std.process.spawn(io, .{ .argv = argv, .stdout = .pipe, .stderr = .pipe }) catch |err| {
+        last_git_failure = .{ .command = command, .stderr = try std.fmt.allocPrint(allocator, "could not start git: {s}", .{@errorName(err)}) };
+        return error.GitFailed;
     };
+    defer child.kill(io);
+    // Read both pipes at once: a full stderr pipe must not stall Git while
+    // stdout is still being read.
+    var streams: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var multi: std.Io.File.MultiReader = undefined;
+    multi.init(allocator, io, streams.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    defer multi.deinit();
+    while (multi.fill(4096, .none)) |_| {} else |err| switch (err) {
+        error.EndOfStream => {},
+        else => return error.GitFailed,
+    }
+    const term = child.wait(io) catch return error.GitFailed;
+    const bytes = try allocator.dupe(u8, multi.reader(0).buffered());
+    const ok = switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (ok) return bytes;
+    const stderr = std.mem.trim(u8, multi.reader(1).buffered(), " \t\r\n");
+    last_git_failure = .{ .command = command, .stderr = try allocator.dupe(u8, stderr) };
+    return error.GitFailed;
 }
 
 fn gitStatus(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !void {
-    const bytes = gitOutput(io, allocator, args) catch return error.GitFailed;
+    const bytes = try gitOutput(io, allocator, args);
     allocator.free(bytes);
 }
 
