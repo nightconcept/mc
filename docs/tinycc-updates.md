@@ -36,7 +36,7 @@ and, for each kind of change, check the matching part of mc.
 
 | Upstream change | What to check in mc |
 | --- | --- |
-| New/removed keywords or syntax (`tcctok.h`, `tccpp.c`, `tccgen.c`) | Language server: tokenizer keyword set (`src/lsp/ctoken.zig`), declaration recognizer (`csyntax.zig`), semantic tokens, completion keywords, signature/inlay parsing; native formatter lexer (`src/fmt/lex.zig`) and spacing rules; tests for each |
+| New/removed keywords or syntax (`tcctok.h`, `tccpp.c`, `tccgen.c`) | Language server: tokenizer keyword set (`src/cparse/ctoken.zig`), declaration recognizer (`src/cparse/csyntax.zig`), semantic tokens, completion keywords, signature/inlay parsing; native formatter lexer (`src/fmt/lex.zig`) and spacing rules; tests for each |
 | New, reworded or re-classified diagnostics | Language server diagnostics parsing (`src/lsp/diagnostics.zig`): severity, line, token-range narrowing, multi-error passes; code actions that match message text (`codeaction.zig`); `mc test`/`mc run` output parsing; docs that quote messages |
 | `libtcc.h` API, output types, error callback format | `src/lsp/diagnostics.zig`, `inactive.zig` (preprocess probe), `src/cli` (`mc run`, `mc test`, project build) |
 | Behaviour that differs between `-run` (memory) and object/exe output | `mc run`, `mc test`, `mc run --watch` (in-memory) vs `mc build`; the language server compiles as an object, so it must not show run-only errors; add an mc hint if a tcc message mentions `-run` |

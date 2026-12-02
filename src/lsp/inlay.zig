@@ -16,8 +16,8 @@
 //! (`f(/*len=*/ 3)`), and for function-like macros.
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
-const csyntax = @import("csyntax.zig");
+const ctoken = @import("cparse").ctoken;
+const csyntax = @import("cparse").csyntax;
 const signature = @import("signature.zig");
 const semantic = @import("semantic.zig");
 

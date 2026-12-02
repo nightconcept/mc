@@ -4,8 +4,8 @@
 //! lookup in index.zig. Nothing is compiled.
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
-const csyntax = @import("csyntax.zig");
+const ctoken = @import("cparse").ctoken;
+const csyntax = @import("cparse").csyntax;
 
 /// The innermost call around a cursor.
 pub const Call = struct {

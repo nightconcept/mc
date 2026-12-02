@@ -22,8 +22,8 @@
 //! far and capped at `max_items` (`isIncomplete` is set when cut).
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
-const csyntax = @import("csyntax.zig");
+const ctoken = @import("cparse").ctoken;
+const csyntax = @import("cparse").csyntax;
 const index_mod = @import("index.zig");
 const documents = @import("documents.zig");
 

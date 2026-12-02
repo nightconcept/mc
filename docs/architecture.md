@@ -25,6 +25,9 @@
 - `src/lsp/` — `mc lsp`: native language server (`lsp.zig` entry,
   `server.zig`, `jsonrpc.zig`, `diagnostics.zig` via in-process libtcc, ...)
   — see `docs/lsp.md`
+- `src/cparse/` — tolerant C analysis shared by `mc lsp` and `mc lint`:
+  `ctoken.zig` (a tokenizer that never fails) and `csyntax.zig` (the
+  declaration recognizer and local-scope scan)
 - `src/toml/toml.zig` — `mc.toml` config parsing, shared by fmt/lint
 - `src/stdio/stdio.zig` — the streaming stdout/stderr writers (and stdin
   reader) every command's terminal output goes through
@@ -86,8 +89,9 @@ comments in `scripts/build.py` if you're touching that path.
 ## Package boundaries
 
 Each `src/<name>/` package is a separate Zig module wired together via
-`--dep`/`-M` flags in `build.zig` and in `tests/test_toolchain.py`'s
-`zig_unit_tests()`. When adding a new package, wire it in both places.
+`--dep`/`-M` flags in `build.zig`, `scripts/build.py` and in
+`tests/test_toolchain.py`'s `zig_unit_tests()`. When adding a new package,
+wire it in all three places.
 
 ## URL packages
 

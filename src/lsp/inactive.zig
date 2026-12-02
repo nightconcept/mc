@@ -17,7 +17,7 @@
 //! libtcc.
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
+const ctoken = @import("cparse").ctoken;
 
 /// A run of inactive lines, 0-based and inclusive.
 pub const Region = struct { start_line: u32, end_line: u32 };

@@ -16,7 +16,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const csyntax = @import("csyntax.zig");
+const csyntax = @import("cparse").csyntax;
 const documents = @import("documents.zig");
 const uri_mod = @import("uri.zig");
 const project = @import("project.zig");

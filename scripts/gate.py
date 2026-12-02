@@ -12,7 +12,8 @@ TESTS = REPO_ROOT / "tests"
 ZIG_SOURCES = [
     "src/cli/mc.zig",
     "src/fmt/format.zig",
-    "src/lint/lint.zig",
+    "src/lint",
+    "src/cparse",
     "src/lsp",
     "src/stdio",
     "build.zig",

@@ -24,8 +24,10 @@ def zig_unit_tests():
         "--dep", "fmt", "--dep", "lint", "--dep", "lsp", "--dep", "runtime", "--dep", "toml", "--dep", "packages",
         "--dep", "stdio", f"-Mroot={CLI_SRC}",
         "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
-        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", f"-Mlint={ROOT / 'src' / 'lint' / 'lint.zig'}",
-        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", f"-Mlsp={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", "--dep", "cparse", f"-Mlint={ROOT / 'src' / 'lint' / 'lint.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", "--dep", "cparse", "--dep", "lint",
+        f"-Mlsp={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        f"-Mcparse={ROOT / 'src' / 'cparse' / 'cparse.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
         f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
@@ -44,16 +46,20 @@ def zig_unit_tests():
     ])
     run([
         ZIG, "test",
-        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", "--dep", "cparse", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
         "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        f"-Mcparse={ROOT / 'src' / 'cparse' / 'cparse.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
         f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
     ])
     run([
         ZIG, "test",
-        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", "--dep", "cparse", "--dep", "lint",
+        f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
         "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        f"-Mcparse={ROOT / 'src' / 'cparse' / 'cparse.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", "--dep", "cparse", f"-Mlint={ROOT / 'src' / 'lint' / 'lint.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
         f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
@@ -67,6 +73,7 @@ def zig_unit_tests():
         f"-Mtoml_ext={toml_pkg}",
     ])
     run([ZIG, "test", f"-Mroot={ROOT / 'src' / 'stdio' / 'stdio.zig'}"])
+    run([ZIG, "test", f"-Mroot={ROOT / 'src' / 'cparse' / 'cparse.zig'}"])
 
 
 def ensure_tools_available():
@@ -1268,7 +1275,7 @@ def tcc_keywords_test():
     tcctok = (package_dir("tinycc") / "src" / "tcctok.h").read_text()
     section = tcctok.split("/* keywords */", 1)[1].split("/* the following are not keywords", 1)[0]
     tcc = set(re.findall(r'DEF\(\w+, "(\w+)"\)', section)) | {"_Noreturn"}
-    csyntax = (ROOT / "src" / "lsp" / "csyntax.zig").read_text()
+    csyntax = (ROOT / "src" / "cparse" / "csyntax.zig").read_text()
     block = csyntax.split("pub const tcc_keywords = [_][]const u8{", 1)[1].split("};", 1)[0]
     lsp = set(re.findall(r'"(\w+)"', block))
     assert lsp == tcc, f"keywords only in tcc: {sorted(tcc - lsp)}; only in the LSP: {sorted(lsp - tcc)}"

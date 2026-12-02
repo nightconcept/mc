@@ -86,9 +86,9 @@ All code lives in `src/lsp/`:
   the named token.
 - `inactive.zig`: the preprocessor probe for inactive `#if` regions and
   turning its result into line ranges.
-- `ctoken.zig`: C tokenizer for the indexer, and offset ⇄ LSP position
+- `src/cparse/ctoken.zig` (shared with `mc lint`): C tokenizer for the indexer, and offset ⇄ LSP position
   conversion.
-- `csyntax.zig`: declaration recognizer (symbols, includes, doc comments,
+- `src/cparse/csyntax.zig` (shared with `mc lint`): declaration recognizer (symbols, includes, doc comments,
   the local-scope scan).
 - `index.zig`: the cached per-file index, project file discovery, include
   resolution and listing, and the definition lookup.

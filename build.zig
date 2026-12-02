@@ -35,6 +35,12 @@ pub fn build(b: *std.Build) void {
     fmt_mod.addImport("toml", toml_mod);
     fmt_mod.addImport("stdio", stdio_mod);
 
+    const cparse_mod = b.createModule(.{
+        .root_source_file = b.path("src/cparse/cparse.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const lint_mod = b.createModule(.{
         .root_source_file = b.path("src/lint/lint.zig"),
         .target = target,
@@ -43,6 +49,7 @@ pub fn build(b: *std.Build) void {
     lint_mod.addImport("fmt", fmt_mod);
     lint_mod.addImport("toml", toml_mod);
     lint_mod.addImport("stdio", stdio_mod);
+    lint_mod.addImport("cparse", cparse_mod);
 
     const packages_mod = b.createModule(.{
         .root_source_file = b.path("src/packages/packages.zig"),
@@ -60,6 +67,8 @@ pub fn build(b: *std.Build) void {
     lsp_mod.addImport("toml", toml_mod);
     lsp_mod.addImport("packages", packages_mod);
     lsp_mod.addImport("stdio", stdio_mod);
+    lsp_mod.addImport("cparse", cparse_mod);
+    lsp_mod.addImport("lint", lint_mod);
 
     // ── zig build check ──────────────────────────────────────────────────────
     // Type-check all packages without emitting binaries.

@@ -8,7 +8,7 @@
 //! `lineEdits`.
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
+const ctoken = @import("cparse").ctoken;
 const fmt_pkg = @import("fmt");
 
 /// How long one formatter run may take before it is killed.

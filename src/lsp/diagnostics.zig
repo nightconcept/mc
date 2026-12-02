@@ -15,7 +15,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const ctoken = @import("ctoken.zig");
+const ctoken = @import("cparse").ctoken;
 const inactive = @import("inactive.zig");
 
 // ── libtcc (compiled into mc via tcc.c's ONE_SOURCE unity build) ────────────

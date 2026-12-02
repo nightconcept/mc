@@ -12,8 +12,8 @@
 //! declaration and the whole document.
 
 const std = @import("std");
-const ctoken = @import("ctoken.zig");
-const csyntax = @import("csyntax.zig");
+const ctoken = @import("cparse").ctoken;
+const csyntax = @import("cparse").csyntax;
 
 const File = csyntax.File;
 
