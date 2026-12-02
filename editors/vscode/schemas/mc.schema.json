@@ -1,0 +1,172 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/nightconcept/mc/main/editors/vscode/schemas/mc.schema.json",
+  "title": "mc.toml",
+  "description": "Project manifest for the mc C toolchain. Only keys that mc reads are listed; see docs/build.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "stringArray": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "relativePathArray": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Paths relative to the directory containing mc.toml."
+    },
+    "sources": {
+      "$ref": "#/definitions/relativePathArray",
+      "description": "Source paths or patterns. A pattern containing `*` walks the directory before the first `*` recursively and keeps files with the pattern's suffix (e.g. \"src/**/*.c\"); it is not full glob syntax. Default: every *.c under src/."
+    },
+    "main": {
+      "type": "string",
+      "description": "Path to the file that defines main(). Only needed when the resolved sources contain more than one main()."
+    },
+    "target": {
+      "type": "string",
+      "description": "Output binary path. Default: bin/<name> (.exe appended on Windows)."
+    },
+    "include_dirs": {
+      "$ref": "#/definitions/relativePathArray",
+      "description": "Include directories, passed as -I."
+    },
+    "defines": {
+      "$ref": "#/definitions/stringArray",
+      "description": "Preprocessor defines, passed as -D (e.g. \"DEBUG\" or \"LEVEL=2\")."
+    },
+    "lib_dirs": {
+      "$ref": "#/definitions/relativePathArray",
+      "description": "Library directories, passed as -L. Default: lib/ if that directory exists."
+    },
+    "libs": {
+      "$ref": "#/definitions/stringArray",
+      "description": "Libraries to link, passed as -l after the sources. On Windows -l<name> resolves <name>.dll/lib<name>.dll (or a .def) in a lib_dirs entry."
+    },
+    "buildOutput": {
+      "type": "object",
+      "description": "[build.<name>]: one output listed in build.outputs. Keys not set here are inherited from [build]; the binary defaults to bin/<name>.",
+      "additionalProperties": false,
+      "properties": {
+        "sources": { "$ref": "#/definitions/sources" },
+        "main": { "$ref": "#/definitions/main" },
+        "target": { "$ref": "#/definitions/target" },
+        "include_dirs": { "$ref": "#/definitions/include_dirs" },
+        "defines": { "$ref": "#/definitions/defines" },
+        "lib_dirs": { "$ref": "#/definitions/lib_dirs" },
+        "libs": { "$ref": "#/definitions/libs" }
+      }
+    }
+  },
+  "properties": {
+    "dependencies": {
+      "type": "array",
+      "description": "Root-level list of package dependencies as full Git URLs (https://, ssh://, file:// or git@), optionally with a #tag or #commit fragment. Managed with `mc add` / `mc update` and pinned in mc.lock.",
+      "items": {
+        "type": "string",
+        "pattern": "^(https://|ssh://|file://|git@)[^\\s\\\\\"]+$"
+      }
+    },
+    "project": {
+      "type": "object",
+      "description": "Project metadata.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Project name. Names the default build output (bin/<name>)."
+        },
+        "version": {
+          "type": "string",
+          "description": "Project version (written by `mc init`)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["application", "package"],
+          "default": "application",
+          "description": "`application` (default) builds an executable and owns main(); `package` is a reusable library compiled by a consuming application and must not define main()."
+        },
+        "repository": {
+          "type": "string",
+          "description": "Git URL of a package's repository (written by `mc init --package`)."
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "description": "Project-mode `mc build` settings. Sub-tables [build.<name>] define the outputs listed in build.outputs.",
+      "properties": {
+        "sources": { "$ref": "#/definitions/sources" },
+        "main": { "$ref": "#/definitions/main" },
+        "target": { "$ref": "#/definitions/target" },
+        "include_dirs": { "$ref": "#/definitions/include_dirs" },
+        "defines": { "$ref": "#/definitions/defines" },
+        "lib_dirs": { "$ref": "#/definitions/lib_dirs" },
+        "libs": { "$ref": "#/definitions/libs" },
+        "outputs": {
+          "$ref": "#/definitions/stringArray",
+          "description": "Build several binaries from one manifest: each name gets its own [build.<name>] table, which inherits the keys above."
+        },
+        "c_standard": {
+          "type": "string",
+          "default": "c99",
+          "description": "C standard used by `mc lsp` for its compile database (e.g. \"c99\", \"c11\"). Default: c99."
+        }
+      },
+      "additionalProperties": { "$ref": "#/definitions/buildOutput" }
+    },
+    "package": {
+      "type": "object",
+      "description": "Sources and exported headers of a `kind = \"package\"` project.",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "$ref": "#/definitions/relativePathArray",
+          "default": ["src/**/*.c"],
+          "description": "Package sources compiled into the consuming application. Default: [\"src/**/*.c\"]."
+        },
+        "include_dirs": {
+          "$ref": "#/definitions/relativePathArray",
+          "default": ["include"],
+          "description": "Exported header roots added to the consumer's include path. Default: [\"include\"]."
+        }
+      }
+    },
+    "lsp": {
+      "type": "object",
+      "description": "`mc lsp` settings.",
+      "additionalProperties": false,
+      "properties": {
+        "clangd_args": {
+          "$ref": "#/definitions/stringArray",
+          "description": "Extra arguments passed to clangd by the clangd-bridge implementation of `mc lsp`."
+        }
+      }
+    },
+    "fmt": {
+      "type": "object",
+      "description": "clang-format style options for `mc fmt` (e.g. ColumnLimit = 120). BasedOnStyle defaults to LLVM. Values must be strings or integers; write booleans as strings (\"true\").",
+      "additionalProperties": { "type": ["string", "integer"] }
+    },
+    "lint": {
+      "type": "object",
+      "description": "`mc lint` (clang-tidy) settings.",
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "type": "string",
+          "description": "clang-tidy check list, replacing the default \"-*, bugprone-*, clang-analyzer-*, readability-*, -bugprone-easily-swappable-parameters, -readability-identifier-length\"."
+        },
+        "header_filter": {
+          "type": "string",
+          "default": ".*",
+          "description": "clang-tidy header filter regex. Default: \".*\"."
+        },
+        "warnings_as_errors": {
+          "type": "string",
+          "enum": ["true", "false"],
+          "description": "Treat clang-tidy warnings as errors. Must be the string \"true\" (a TOML boolean is ignored)."
+        }
+      }
+    }
+  }
+}
