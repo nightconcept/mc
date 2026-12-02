@@ -46,8 +46,10 @@ needs no external tools. The clangd bridge stays available behind
       `workspace/symbol`, `definition` (prefers definitions over prototypes,
       locals, members, `#include` targets) and `hover` (declaration + doc
       comment). Name-based, not type-aware; see [docs/lsp.md](docs/lsp.md).
-- [ ] Phase 4 — completion: identifiers in scope, struct/union members,
-      header names in `#include`.
+- [x] Phase 4 — completion: ranked identifiers in scope (locals, file,
+      included headers, project, keywords), struct/union members after
+      `.`/`->` via declared-type resolution, `#include` header names,
+      directive names; never compiles. See [docs/lsp.md](docs/lsp.md).
 - [ ] Phase 5 — formatting and code actions routed through `mc fmt` /
       `mc lint` once those no longer need clang tools (see Later).
 

@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added native `mc lsp` completion: ranked identifiers in scope, members after `.`/`->` via declared-type resolution, `#include` header names and directives.
 - [x] Fixed macOS shared-library loading (dyld rejects unsigned dylibs) by building tcc with `CONFIG_CODESIGN`; CI is green on Linux, macOS, Windows and the VS Code job.
 - [x] Added native `mc lsp` navigation: a Zig C indexer serving documentSymbol, workspace/symbol, definition and hover, with lazy per-file caching.
 - [x] Added the VS Code extension in `editors/vscode/` (starts `mc lsp`, build/run/test tasks with a tcc problem matcher, `mc.toml` JSON schema) with a CI job that packages the `.vsix`.
