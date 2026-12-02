@@ -3,9 +3,10 @@
 //! time, and buffers changed by a burst of messages are compiled once the
 //! burst has been read (see `run`).
 //!
-//! Navigation (documentSymbol, workspace/symbol, definition, hover) and
-//! completion (complete.zig) run on the symbol index in index.zig. New features add a capability in
-//! `InitializeResult` and a case in `dispatchRequest`.
+//! Navigation (documentSymbol, workspace/symbol, definition, hover),
+//! completion (complete.zig), and references, highlights and rename
+//! (refs.zig) run on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
+//! case in `dispatchRequest`.
 
 const std = @import("std");
 const jsonrpc = @import("jsonrpc.zig");
@@ -15,6 +16,7 @@ const uri_mod = @import("uri.zig");
 const index_mod = @import("index.zig");
 const csyntax = @import("csyntax.zig");
 const complete = @import("complete.zig");
+const refs = @import("refs.zig");
 
 const Value = std.json.Value;
 
@@ -31,6 +33,8 @@ pub const Server = struct {
     state: State = .uninitialized,
     /// The client renders snippet completions (from `initialize`).
     snippets: bool = false,
+    /// The client accepts `documentChanges` in a WorkspaceEdit.
+    document_changes: bool = false,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
 
@@ -122,7 +126,8 @@ pub const Server = struct {
             }
             self.state = .running;
             const item_caps = field(field(field(field(params, "capabilities"), "textDocument"), "completion"), "completionItem");
-            self.snippets = field(item_caps, "snippetSupport") == .bool and field(item_caps, "snippetSupport").bool;
+            self.snippets = boolField(item_caps, "snippetSupport") orelse false;
+            self.document_changes = boolField(field(field(field(params, "capabilities"), "workspace"), "workspaceEdit"), "documentChanges") orelse false;
             return jsonrpc.writeResult(self.out, arena, id, initializeResult());
         }
         if (std.mem.eql(u8, method, "shutdown")) {
@@ -135,6 +140,10 @@ pub const Server = struct {
             .{ "textDocument/definition", definition },
             .{ "textDocument/hover", hover },
             .{ "textDocument/completion", completion },
+            .{ "textDocument/references", references },
+            .{ "textDocument/documentHighlight", documentHighlight },
+            .{ "textDocument/prepareRename", prepareRename },
+            .{ "textDocument/rename", rename },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -290,6 +299,94 @@ pub const Server = struct {
         return jsonrpc.writeResultWith(self.out, arena, id, list, .{ .emit_null_optional_fields = false });
     }
 
+    fn references(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const e = try refs.resolve(arena, &self.index, &self.docs, at.view, at.offset) orelse
+            return jsonrpc.writeResult(self.out, arena, id, null);
+        const with_decl = boolField(field(params, "context"), "includeDeclaration") orelse true;
+        var out: std.ArrayList(Location) = .empty;
+        for (try refs.references(arena, &self.index, &self.docs, at.view, e, false)) |r| {
+            if (r.declaration and !with_decl) continue;
+            try out.append(arena, .{ .uri = r.view.uri, .range = rangeOf(r.view.file, r.start, r.end) });
+        }
+        return jsonrpc.writeResult(self.out, arena, id, out.items);
+    }
+
+    fn documentHighlight(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const e = try refs.resolve(arena, &self.index, &self.docs, at.view, at.offset) orelse
+            return jsonrpc.writeResult(self.out, arena, id, null);
+        const found = try refs.references(arena, &self.index, &self.docs, at.view, e, true);
+        const out = try arena.alloc(DocumentHighlight, found.len);
+        for (found, out) |r, *o| o.* = .{ .range = rangeOf(r.view.file, r.start, r.end) };
+        return jsonrpc.writeResult(self.out, arena, id, out);
+    }
+
+    const RenameTarget = union(enum) { ok: refs.Entity, refused: []const u8, none };
+
+    /// The entity a rename at `at` would change, or why it can't be renamed.
+    fn renameTarget(self: *Server, arena: std.mem.Allocator, at: At) !RenameTarget {
+        const f = at.view.file;
+        const ident = f.identifierAt(at.offset) orelse return .none;
+        const name = ident.text(f.text);
+        if (refs.isReserved(name)) return .{ .refused = try std.fmt.allocPrint(arena, "cannot rename the keyword '{s}'", .{name}) };
+        const e = try refs.resolve(arena, &self.index, &self.docs, at.view, at.offset) orelse
+            return .{ .refused = try std.fmt.allocPrint(arena, "cannot rename '{s}': no declaration found", .{name}) };
+        if (try refs.checkRenamable(arena, &self.index, e)) |msg| return .{ .refused = msg };
+        return .{ .ok = e };
+    }
+
+    fn prepareRename(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const e = switch (try self.renameTarget(arena, at)) {
+            .ok => |e| e,
+            .refused => |msg| return jsonrpc.writeError(self.out, arena, id, .request_failed, msg),
+            .none => return jsonrpc.writeResult(self.out, arena, id, null),
+        };
+        return jsonrpc.writeResult(self.out, arena, id, .{
+            .range = rangeOf(at.view.file, e.ident.start, e.ident.end),
+            .placeholder = e.name,
+        });
+    }
+
+    fn rename(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const new = stringField(params, "newName") orelse
+            return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing newName");
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const e = switch (try self.renameTarget(arena, at)) {
+            .ok => |e| e,
+            .refused => |msg| return jsonrpc.writeError(self.out, arena, id, .request_failed, msg),
+            .none => return jsonrpc.writeError(self.out, arena, id, .request_failed, "no symbol to rename at the cursor"),
+        };
+        if (try refs.checkNewName(arena, new)) |msg| return jsonrpc.writeError(self.out, arena, id, .request_failed, msg);
+        const found = try refs.references(arena, &self.index, &self.docs, at.view, e, false);
+        if (try refs.checkCollision(arena, &self.index, &self.docs, at.view, e, found, new)) |msg| {
+            return jsonrpc.writeError(self.out, arena, id, .request_failed, msg);
+        }
+        // Edits grouped per document, in the order found, each offset once.
+        var by_uri: std.StringArrayHashMapUnmanaged(std.ArrayList(TextEdit)) = .empty;
+        var seen: std.AutoHashMapUnmanaged(struct { usize, u32 }, void) = .empty;
+        for (found) |r| {
+            const gop = try by_uri.getOrPut(arena, r.view.uri);
+            if (!gop.found_existing) gop.value_ptr.* = .empty;
+            if ((try seen.getOrPut(arena, .{ gop.index, r.start })).found_existing) continue;
+            try gop.value_ptr.append(arena, .{ .range = rangeOf(r.view.file, r.start, r.end), .newText = new });
+        }
+        if (self.document_changes) {
+            const out = try arena.alloc(TextDocumentEdit, by_uri.count());
+            for (by_uri.keys(), by_uri.values(), out) |uri, edits, *o| {
+                // Open buffers carry their version so the client can
+                // refuse the edit if the buffer moved on.
+                const version: ?i64 = if (self.docs.get(uri)) |doc| doc.version else null;
+                o.* = .{ .textDocument = .{ .uri = uri, .version = version }, .edits = edits.items };
+            }
+            return jsonrpc.writeResult(self.out, arena, id, .{ .documentChanges = out });
+        }
+        var changes: std.json.ArrayHashMap([]const TextEdit) = .{};
+        for (by_uri.keys(), by_uri.values()) |uri, edits| try changes.map.put(arena, uri, edits.items);
+        return jsonrpc.writeResult(self.out, arena, id, .{ .changes = changes });
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -349,6 +446,15 @@ const PublishParams = struct {
 const max_workspace_symbols = 500;
 
 const Location = struct { uri: []const u8, range: Range };
+
+const DocumentHighlight = struct { range: Range };
+
+const TextEdit = struct { range: Range, newText: []const u8 };
+
+const TextDocumentEdit = struct {
+    textDocument: struct { uri: []const u8, version: ?i64 },
+    edits: []const TextEdit,
+};
 
 const SymbolInformation = struct {
     name: []const u8,
@@ -443,6 +549,9 @@ const InitializeResult = struct {
         workspaceSymbolProvider: bool = true,
         definitionProvider: bool = true,
         hoverProvider: bool = true,
+        referencesProvider: bool = true,
+        documentHighlightProvider: bool = true,
+        renameProvider: struct { prepareProvider: bool = true } = .{},
         completionProvider: struct {
             /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
@@ -460,6 +569,13 @@ fn field(v: Value, key: []const u8) Value {
 fn stringField(v: Value, key: []const u8) ?[]const u8 {
     return switch (field(v, key)) {
         .string => |s| s,
+        else => null,
+    };
+}
+
+fn boolField(v: Value, key: []const u8) ?bool {
+    return switch (field(v, key)) {
+        .bool => |b| b,
         else => null,
     };
 }
@@ -517,7 +633,7 @@ test "lifecycle: initialize, shutdown, exit" {
 
     try std.testing.expectEqualStrings("", try h.send("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
 
-    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/references\",\"params\":{}}");
+    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/semanticTokens/full\",\"params\":{}}");
     try std.testing.expect(std.mem.indexOf(u8, unknown, "\"id\":\"x\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "-32601") != null);
 

@@ -107,6 +107,7 @@ test {
     _ = @import("csyntax.zig");
     _ = @import("index.zig");
     _ = @import("complete.zig");
+    _ = @import("refs.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

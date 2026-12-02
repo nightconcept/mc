@@ -16,6 +16,8 @@ pub const ErrorCode = enum(i32) {
     invalid_params = -32602,
     internal_error = -32603,
     server_not_initialized = -32002,
+    /// LSP: a valid request that failed (e.g. a refused rename).
+    request_failed = -32803,
 };
 
 pub const ReadError = error{
