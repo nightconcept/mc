@@ -4,7 +4,7 @@
 **Created:** 2026-08-01  
 **Research:** `docs/research/001-mc-packages.md`  
 **Issue/Ref:** User design discussion, 2026-08-01  
-**Status:** ready; supersedes the uncommitted prototype
+**Status:** complete (all phases shipped; moved from `docs/plans/active/`)
 
 ## Goal
 
