@@ -22,6 +22,8 @@ write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
 - [x] Housekeeping: reconciled `docs/TASKS.md` (bootstrap check already
       shipped), consolidated plans into `docs/exec-plans/` and archived the
       finished URL-packages plan.
+- [ ] `mc build` honours `build.c_standard` (today only `mc lsp` reads it;
+      builds always use tcc's default).
 
 ### Native language server (replaces the clangd bridge)
 `mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
@@ -59,15 +61,17 @@ needs no external tools. The clangd bridge stays available behind
 ## 0.2.0 — packages for real: stdlib and registry
 
 ### Standard library (`std`)
-- [ ] Design doc: scope (strings, dynamic arrays, hash maps, arenas,
-      fs/path, process, json), naming, C version floor, platform support.
+- [x] Design doc: [research 002](docs/research/002-mc-stdlib.md) — proposal
+      awaiting decisions (symbol prefix, embedding std in mc, json in or out).
 - [ ] Lives in its own repo as an ordinary mc package fetched like any
       URL dependency; `mc add std` is sugar for its canonical URL.
 
 ### Registry
-- [ ] Design doc: a Git-hosted index (name → repository URL + versions),
-      how names resolve, how `mc.lock` still pins URL + commit, yanking,
-      trust and name squatting.
+- [x] Design doc: [research 003](docs/research/003-mc-registry.md) — proposal
+      awaiting decisions (semver ranges in URL fragments, flat vs scoped
+      names, index review).
+- [ ] One version per package URL: today `url#v1.1.0` and `url#v1.2.0` are
+      locked as separate packages and collide at link time.
 - [ ] `mc add <name>`, `mc search <query>`, `mc publish` (opens a PR
       against the index).
 

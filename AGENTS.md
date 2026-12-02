@@ -68,6 +68,7 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Wrote proposal docs for the std library (research 002) and package registry (research 003), each with a recommendation and open decisions.
 - Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.
 - Confirmed the tcc 3-stage bootstrap stress target already ships in `tests/test_stress.py` and passes on Windows.
 - Fixed released binaries crashing with SIGILL on CPUs older than the CI runner: added `scripts/build.py --cpu` (default `native`), pointed `just ci` at the new `just build-portable` (`--cpu baseline`), and made `just package` refuse a native-CPU build.
@@ -77,8 +78,6 @@ entries to keep this file ≤100 lines; the detailed record lives in
 - Added URL-sourced C packages: package/application manifests, full Git URL dependencies, shared immutable checkout caching, committed `mc.lock`, `mc add`/`mc update`/`mc build --locked`, source/header graph integration, and local-Git end-to-end coverage.
 - Updated `mc init` to scaffold `src/main.c` (Hello World) and a clean `mc.toml`, changed default LSP `c_standard` to `c99`, and added `mc init` test coverage in `test_toolchain.py`.
 - Verified `mc fmt`, `mc lint`, and `mc lsp` end-to-end in `test_toolchain.py`; fixed `mc lsp` memory lifetime bug and `mc lint` diagnostic snippet rendering.
-- Enabled sound effects and music for `mc-mods/doomgeneric-sdl` with SDL2_mixer 2.8.1, added the `_WIN32` `<strings.h>` compatibility fix, updated the pinned stress fixture, and smoke-tested dummy video/audio.
-- Added `build.lib_dirs`/`build.libs` to project-mode `mc build` (`-L`/`-l`, `lib_dirs` defaulting to `lib/` if present); vendored `mc-mods/doomgeneric-sdl` as the first consumer.
 
 ## Engineering Standards
 
