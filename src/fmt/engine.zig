@@ -382,7 +382,7 @@ const Engine = struct {
                     // Comments before a case label belong to the statements
                     // before it (commentLineLevels moves those written at the
                     // label's column).
-                    for (e.pending.items) |p| e.lines.items[p].level = stmt_level;
+                    for (e.pending.items) |p| e.lines.items[p].level = case_level + 1;
                     e.pending.clearRetainingCapacity();
                     try e.caseLabel(case_level);
                     stmt_level = case_level + 1;
@@ -1509,7 +1509,8 @@ const Engine = struct {
             if (C.role == .braced_lbrace) {
                 if (pk == .punct and eql(p, "(")) return 0;
                 if (pk == .punct and eql(p, "{")) return if (s.cpp11_braced_list_style) 0 else 1;
-                if (P.role == .cast_rparen or pk == .ident) return if (s.space_before_cpp11_braced_list) 1 else 0;
+                // `(T){...}`: a compound literal.
+                if (P.role == .cast_rparen or pk == .ident or (pk == .punct and eql(p, ")"))) return if (s.space_before_cpp11_braced_list) 1 else 0;
                 return 1;
             }
             return 1;
@@ -1554,8 +1555,19 @@ const Engine = struct {
             };
         }
         if (C.role == .ternary_colon and P.role == .ternary_q) return 0;
-        // Empty asm operand lists: `asm("" ::: "memory")`.
-        if (ck == .punct and pk == .punct and eql(c, ":") and eql(p, ":")) return 0;
+        // `asm goto(...)`.
+        if (ck == .punct and eql(c, "(") and pk == .ident and eql(p, "goto") and k >= 2 and e.kind(k - 2) == .ident and
+            std.mem.indexOf(u8, e.text(k - 2), "asm") != null) return 0;
+        // Empty asm operand lists: `asm("" ::: "memory")` keeps adjacent
+        // colons together (clang-format lexes `::` as one token, with no
+        // space after it), `: : :` apart.
+        if (ck == .punct and pk == .punct and eql(c, ":") and eql(p, ":")) return if (e.origSpace(k) == 0) 0 else 1;
+        if (pk == .punct and eql(p, ":") and k >= 2 and e.isP(k - 2, ":") and e.origSpace(k - 1) == 0) {
+            var n: u32 = 1;
+            var j = k - 1;
+            while (j > 0 and e.isP(j - 1, ":") and e.origSpace(j) == 0) : (j -= 1) n += 1;
+            if (n % 2 == 0) return 0;
+        }
         if (C.role == .assign) return if (s.space_before_assignment_operators) 1 else 0;
         if (C.role == .binary or C.role == .ternary_q or C.role == .ternary_colon) return 1;
         if (P.role == .binary or P.role == .assign or P.role == .ternary_q or P.role == .ternary_colon) return 1;
