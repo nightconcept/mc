@@ -41,9 +41,11 @@ needs no external tools. The clangd bridge stays available behind
       [docs/lsp.md](docs/lsp.md).
 - [ ] `mc lsp --clangd` bridge hangs on Windows (clangd never receives
       `initialize`); fix or retire it once the native server has parity.
-- [~] Phase 3 — navigation: a Zig C indexer (preprocessor-aware enough for
-      top-level declarations) for `documentSymbol`, `workspace/symbol`,
-      `definition` and `hover` (show the declaration).
+- [x] Phase 3 — navigation: a Zig C indexer (tokenizer + top-level
+      declaration recognizer, all `#if` branches) serving `documentSymbol`,
+      `workspace/symbol`, `definition` (prefers definitions over prototypes,
+      locals, members, `#include` targets) and `hover` (declaration + doc
+      comment). Name-based, not type-aware; see [docs/lsp.md](docs/lsp.md).
 - [ ] Phase 4 — completion: identifiers in scope, struct/union members,
       header names in `#include`.
 - [ ] Phase 5 — formatting and code actions routed through `mc fmt` /
