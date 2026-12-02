@@ -763,6 +763,9 @@ fn projectRun(
 /// terminal, so mc can't see that message; when one of `sources` defines a
 /// thread-local variable, it adds a note pointing at `build_cmd`.
 fn threadLocalHint(arena: std.mem.Allocator, io: Io, cmd: []const u8, sources: []const []const u8, build_cmd: []const u8) !void {
+    // On macOS tcc refuses thread-local variables at compile time (no Mach-O
+    // TLV support yet), and `mc build` fails the same way: no note to give.
+    if (builtin.os.tag == .macos) return;
     for (sources) |path| {
         const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch continue;
         if (!try definesThreadLocal(arena, text)) continue;

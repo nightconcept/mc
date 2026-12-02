@@ -154,6 +154,11 @@ bridge (`mc lsp --clangd`) has been removed.
 
 ## Later
 
+- [ ] Thread-local variables on macOS: tcc emits ELF local-exec TLS on arm64
+      and has no Mach-O TLV descriptors (`__thread_vars`, `tlv_bootstrap`),
+      so the fork currently makes them a compile error there. Implement TLV
+      in the fork's arm64 code generator and Mach-O writer.
+
 - [ ] Native `mc fmt` phases 2-4 — see
       [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 (native
       engine reading `.clang-format`, `[fmt]` overriding it per key) is done.

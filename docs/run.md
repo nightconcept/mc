@@ -183,6 +183,11 @@ thread-local variables; ...` under it. The language server compiles to an
 object file and shows nothing for these variables (see
 [Language server](lsp.md)).
 
+**macOS:** tcc has no support for Mach-O thread-local variables yet, so on
+macOS any thread-local variable is a compile error (`thread-local variables
+are not supported on macOS yet`) for `mc run`, `mc build`, `mc test` and in
+the editor. Proper support is on the roadmap.
+
 ## Notes
 
 - Requires the embedded TinyCC runtime cache, extracted lazily on first

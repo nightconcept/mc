@@ -333,8 +333,11 @@ def redirect_test(tmp):
     )
     rc, text = mc_to_file("run", "tls.c")
     assert rc == 1, text
-    in_order(text, [earlier, "thread-local storage not supported with -run",
-                    "mc run: note: thread-local variables can't run in memory"], "mc run tls.c 2> file")
+    if sys.platform == "darwin":  # tcc refuses thread-locals on macOS at compile time
+        in_order(text, [earlier, "thread-local variables are not supported on macOS yet"], "mc run tls.c 2> file")
+    else:
+        in_order(text, [earlier, "thread-local storage not supported with -run",
+                        "mc run: note: thread-local variables can't run in memory"], "mc run tls.c 2> file")
 
     # mc run: a compile error with a warning before it.
     (cwd / "bad.c").write_text("int main(void) { return helper() }\n")
@@ -1418,6 +1421,10 @@ def lsp_tcc_upstream_test(tmp):
         "    return d;\n"  # 16
         "}\n"  # 17
     )
+    if sys.platform == "darwin":
+        # tcc refuses thread-local variables on macOS (no Mach-O TLV support
+        # yet); keep the line numbers, drop the storage class.
+        text = text.replace("_Thread_local int tls_counter", "int tls_counter").replace("__thread int tls_zero", "int tls_zero")
     main_c.write_text(text)
     lines = text.split("\n")
     uri = main_c.resolve().as_uri()
@@ -1493,6 +1500,12 @@ def lsp_tcc_upstream_test(tmp):
         "int main(void) { printf(\"%d\\n\", bump()); return 0; }\n"
         "TEST(bumps) { EXPECT_EQ(bump(), 1); }\n"
     )
+    if sys.platform == "darwin":
+        res = subprocess.run([str(mc_bin), "build"], cwd=proj, capture_output=True, text=True)
+        assert res.returncode != 0 and "thread-local variables are not supported on macOS yet" in res.stdout + res.stderr, res
+        res = subprocess.run([str(mc_bin), "run"], cwd=proj, capture_output=True, text=True)
+        assert res.returncode != 0 and "not supported on macOS yet" in res.stdout + res.stderr and "note" not in res.stderr, res
+        return
     subprocess.run([str(mc_bin), "build"], cwd=proj, check=True, capture_output=True)
     res = subprocess.run([str(proj / "bin" / f"upstream{EXE}")], capture_output=True, text=True)
     assert res.returncode == 0 and res.stdout.strip() == "1", res
