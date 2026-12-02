@@ -50,7 +50,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/prepareRename` | `{range, placeholder}` for the identifier, `null` when the cursor is not on one, or a `RequestFailed` (-32803) error saying why it can't be renamed (keyword, declared outside the project, no declaration). |
 | `textDocument/rename` | `WorkspaceEdit` replacing every occurrence. `documentChanges` (with each open buffer's `version`, `null` for files on disk) when the client advertises `workspace.workspaceEdit.documentChanges`, else `changes`. Refused with `RequestFailed` for an invalid or keyword new name, or a name that would clash (see below). |
 | `textDocument/signatureHelp` | One `SignatureInformation` for the call around the cursor: the function's declaration (or `NAME(a, b)` for a function-like macro), its parameters as label offsets, the doc comment, and `activeParameter`. Trigger characters `(` and `,`; retrigger `)`. `null` outside a call. |
-| `textDocument/semanticTokens/full`, `/full/delta`, `/range` | Every identifier classified (see below). Token types `type` (typedefs), `struct` (also unions), `enum`, `enumMember`, `function`, `macro`, `variable`, `parameter`, `property` (members); modifiers `declaration`, `definition`, `readonly`, `static`, `defaultLibrary`. Keywords, literals and comments are left to the editor's grammar. Nothing in inactive preprocessor regions. `full/delta` answers with one edit against the previous result, or full tokens when the client's `previousResultId` is not the last one sent. |
+| `textDocument/semanticTokens/full`, `/full/delta`, `/range` | Every identifier classified (see below). Token types `type` (typedefs), `struct` (also unions), `enum`, `enumMember`, `function`, `macro`, `variable`, `parameter`, `property` (members), `keyword` (only the `typeof` family, see below); modifiers `declaration`, `definition`, `readonly`, `static`, `defaultLibrary`. Other keywords, literals and comments are left to the editor's grammar. Nothing in inactive preprocessor regions. `full/delta` answers with one edit against the previous result, or full tokens when the client's `previousResultId` is not the last one sent. |
 | `textDocument/inlayHint` | Parameter names before call arguments (`InlayHintKind.Parameter`, label `name:`, `paddingRight`) in the requested range, outside inactive regions (see below). |
 | `workspace/semanticTokens/refresh`, `workspace/inlayHint/refresh` | Sent by the server (when the client advertises `refreshSupport`) after a check changes a document's inactive regions, or when tokens or hints were served without them between an edit and its check (see below). |
 | `textDocument/foldingRange` | `{...}` blocks, multi-line `/* */` comments and runs of `//` lines, `#if`/`#ifdef` regions (each `#elif`/`#else` branch on its own) and runs of `#include` lines. With the client's `lineFoldingOnly`, a block ends on the line before its `}`. |
@@ -145,8 +145,22 @@ otherwise the first `'X'` (`'foo' undeclared`,
 `'X' expected` without a `got` names a token that is missing, so it isn't
 searched for. Comments and string literals on the line don't count as
 occurrences; in a preprocessor line identifiers match as whole words.
-Otherwise (no quoted token, not on the line, or more than once) the range
-covers the trimmed text of the whole line.
+Some messages quote C types, not tokens (`cannot convert 'char [4]' to
+'double'`, `pointer type mismatch in comparison('int *' and 'double *')`,
+`type mismatch in conditional expression (have ...)`,
+`type 'int' does not match any association`); their quotes are never
+searched for, so a one-word type such as `'int'` can't land on a
+declaration's `int`. Two messages name no token but are about an
+assignment, so the range comes from the line's tokens when the line holds
+exactly one assignment (`=`, `+=`, `<<=`, ...) or increment (`++`, `--`):
+
+| Message | Range |
+| --- | --- |
+| `assignment of read-only location` (warning) | the object written: `*a` in `*a = *b;`, `b` in `struct S b = a;`, `c` in `c++;` or `c += 2;`, `p->v[1]` in `p->v[1] = 0;` |
+| `cannot convert 'T' to 'U'` (error) | the value: `buf` in `double d = buf;`, else (no assignment) the operand of the line's `return` |
+
+Otherwise (no quoted token, not on the line, more than once, or no single
+assignment) the range covers the trimmed text of the whole line.
 
 **More than one error.** tcc stops at its first error: the error routine
 `longjmp`s out of the parser, and this tinycc version has no option to
@@ -239,6 +253,20 @@ no other), 3 errors 85 ms, 6 injected errors 100 ms (capped at 5 errors,
 5 passes). Before this, the same buffers took 23 to 30 ms with one error
 reported.
 
+**Warnings turned into errors** (`#pragma comment(option, "-Werror")` in
+the file; the server passes no `-Werror` itself) are reported as errors,
+and each one stops tcc like any error, so the next pass blanks that body
+and continues: `assignment of read-only location` in two functions gives
+two errors.
+
+**What never shows up.** The server compiles to an object file
+(`TCC_OUTPUT_OBJ`) and links nothing, so linker messages
+(`linker symbol 'end' already defined`) never appear, and neither does
+`thread-local storage not supported with -run`, which tcc raises only
+when it loads a program into memory: `_Thread_local int x = 5;` and
+`__thread` variables get no diagnostic, as `mc build` compiles them (see
+[Run](run.md#thread-local-variables) for `mc run`).
+
 **Problems inside headers** are attributed to the `#include` line in the open
 document that pulled the header in (taken from tcc's
 `In file included from` chain). The message is prefixed with
@@ -264,6 +292,11 @@ declarations that matter for navigation.
     and enum constants;
   - typedefs, including function-pointer typedefs. `typedef struct {...} Name;`
     names the anonymous struct `Name`;
+  - declarations whose type is a `typeof(...)`, `typeof_unqual(...)`
+    (`__typeof__`, `__typeof_unqual__`, ...) or `_Atomic(...)` group, which
+    is skipped like an attribute: `typeof_unqual(limit) counter;` declares
+    `counter`, and inlay hints and signature help read
+    `typeof_unqual(limit) a` as a parameter named `a`;
   - `#define` macros, both object-like and function-like;
   - `#include` lines.
 
@@ -315,7 +348,10 @@ The list is rediscovered at most every 2 seconds, and again after a
 2. Inside a function body, the server looks for a local declaration before
    the cursor, then a parameter. A local declaration is an identifier that
    has type-like words before it and is followed by `=`, `;`, `,` or `[`,
-   or the name in a `(*name)` declarator (`int (*fp)(int a)`).
+   or the name in a `(*name)` declarator (`int (*fp)(int a)`). A
+   `typeof(...)`, `typeof_unqual(...)` (any spelling) or `_Atomic(...)`
+   group counts as a type word, and `__attribute__((...))`/`_Alignas(...)`
+   groups are skipped, so `typeof_unqual(limit) n = 0;` declares `n`.
    Block scopes are ignored, so the nearest earlier declaration with that
    name wins.
 3. Next come the current file and the headers it includes, transitively,
@@ -348,9 +384,14 @@ cursor:
 
 - **Identifiers**: the locals and parameters of the enclosing function
   (same scan as definition), then the current file, the headers it
-  includes, the rest of the project, and the C keywords (C99 plus the C11
-  `_Alignas`, `_Alignof`, `_Generic`, `_Noreturn`, `_Static_assert` that
-  tcc accepts). Macros, typedefs and enum constants are included; struct
+  includes, the rest of the project, and tcc's keywords: every spelling in
+  the pinned tcc's `tcctok.h` (C99, the C11 `_Alignas`, `_Atomic`,
+  `_Generic`, `_Static_assert`, `_Thread_local`, ..., C23 `typeof` and
+  `typeof_unqual`, and GNU spellings such as `__typeof_unqual__`,
+  `__restrict` and `__thread`), plus `_Noreturn`. `restrict` is still a
+  keyword (tcc parses and ignores it); `_Optional` is not, since upstream
+  reverted it. `tests/test_toolchain.py` checks the list against
+  `tcctok.h`. Macros, typedefs and enum constants are included; struct
   members and tags are not. Results are deduplicated by name: the nearest
   tier wins, and within a tier a definition beats a declaration. Inside
   `#if`, `#ifdef`, `#ifndef`, `#elif` and `#undef` lines only macros are
@@ -484,6 +525,13 @@ identifiers inside preprocessor lines, is classified:
    function-like macro only counts when a `(` follows, so
    `#define max(a, b) ...` next to a function `max` colors `max(1, 2)` as
    the macro and `&max` as the function.
+
+The `typeof` family (`typeof`, `__typeof`, `__typeof__`, `typeof_unqual`,
+`__typeof_unqual__`) is classified `keyword`: editors' C grammars predate
+C23's `typeof_unqual` and often miss the GNU spellings, so the server
+colors all five, in code and in `#define` bodies. A local or parameter
+declared `typeof_unqual(...) x` is never `readonly`, whatever the
+qualifiers inside the parentheses (`typeof(const int) x` is).
 
 In a `#define` line the macro name is a `macro` declaration, its
 parameters are `parameter`s (also where the body uses them) and the rest of
@@ -641,7 +689,8 @@ implementation.
   wouldn't: a function first called (implicitly declared) inside the
   blanked body warns again at its next call.
 - **Columns are approximate.** tcc reports none; a range is narrowed only
-  when the message quotes a token that occurs once on the line. The error
+  when the message quotes a token that occurs once on the line, or for the
+  two assignment messages above when the line has one assignment. The error
   is often reported on the token *after* the mistake: a missing `;` is
   reported at the next token, often on the next line.
 - Inactive regions: when the probe stops at an error (a missing header),
