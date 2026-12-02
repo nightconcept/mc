@@ -2,6 +2,7 @@
 //! from the libtcc linked into mc. See docs/lsp.md.
 
 const std = @import("std");
+const lint_pkg = @import("lint");
 const stdio = @import("stdio");
 const builtin = @import("builtin");
 const project = @import("project.zig");
@@ -89,6 +90,9 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
             if (clang_format) |p| server.formatter = .{ .clang_format = p };
         },
     }
+    // Native lint findings ride along with the diagnostics, except with
+    // MC_LINT_ENGINE=clang-tidy (whose findings the server can't produce).
+    server.lint = lint_pkg.engineFromEnv(env) == .native;
     return server.run(&stdin.interface);
 }
 

@@ -1291,6 +1291,20 @@ def lsp_test(tmp):
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 1, diags
         assert "bad.h" in diags[0]["message"], diags
 
+        # mc lint's native checks publish alongside, as source "mc lint" with
+        # the check name as code; NOLINT and `[lint]` apply as in `mc lint`.
+        linted = ("#define MUL(a, b) ((a) * b)\nint main(void) {\n    int a = 1;\n    if (a = 2) return MUL(a, a);\n"
+                  "    if (a = 3) return 1; // NOLINT\n    return 0;\n}\n")
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": linted}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        lint_diags = sorted((d["code"], d["range"]["start"]["line"], d["range"]["start"]["character"], d["severity"])
+                            for d in diags if d["source"] == "mc lint")
+        assert lint_diags == [
+            ("bugprone-macro-parentheses", 0, 25, 2),
+            ("clang-diagnostic-parentheses", 3, 10, 2),
+        ], diags
+        assert all(d["source"] in ("mc", "mc lint") for d in diags), diags
+
         # TEST() bodies compile with MC_TEST, as under `mc test`, so their errors show.
         in_test = '#include <mc/test.h>\nTEST(t) {\n    EXPECT_EQ(1, 1)\n}\n'
         client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": in_test}]})

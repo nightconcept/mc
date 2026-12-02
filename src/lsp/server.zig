@@ -30,6 +30,7 @@ const inactive = @import("inactive.zig");
 const formatting = @import("formatting.zig");
 const codeaction = @import("codeaction.zig");
 const fmt_pkg = @import("fmt");
+const lint_pkg = @import("lint");
 
 const Value = std.json.Value;
 
@@ -65,6 +66,9 @@ pub const Server = struct {
     /// The formatter behind textDocument/formatting, found at startup (see
     /// lsp.zig); null leaves the formatting capabilities unadvertised.
     formatter: ?formatting.Tool = null,
+    /// Publish `mc lint`'s native findings (source "mc lint") with the
+    /// compiler's diagnostics. Off with `MC_LINT_ENGINE=clang-tidy`.
+    lint: bool = true,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, compile_options: diagnostics.CompileOptions, index_cfg: index_mod.Config) Server {
         return .{
@@ -770,7 +774,8 @@ pub const Server = struct {
                 continue;
             };
             const found = result.diagnostics;
-            const out = try arena.alloc(LspDiagnostic, found.len + result.inactive.len);
+            const linted = if (self.lint) try self.lintFindings(arena, doc, result.inactive) else &.{};
+            const out = try arena.alloc(LspDiagnostic, found.len + result.inactive.len + linted.len);
             for (found, out[0..found.len]) |d, *o| {
                 const span = try diagnostics.narrow(arena, doc.text, d.line, d.message) orelse diagnostics.lineSpan(doc.text, d.line);
                 o.* = .{
@@ -784,7 +789,7 @@ pub const Server = struct {
             }
             // Inactive regions as faded hints (DiagnosticTag.Unnecessary),
             // which editors render greyed out.
-            for (result.inactive, out[found.len..]) |r, *o| o.* = .{
+            for (result.inactive, out[found.len .. found.len + result.inactive.len]) |r, *o| o.* = .{
                 .range = .{
                     .start = .{ .line = r.start_line, .character = 0 },
                     .end = .{ .line = r.end_line, .character = diagnostics.lineLength(doc.text, r.end_line) },
@@ -793,9 +798,38 @@ pub const Server = struct {
                 .message = "inactive preprocessor region",
                 .tags = &.{1},
             };
+            @memcpy(out[found.len + result.inactive.len ..], linted);
             try self.publish(arena, doc.uri, doc.version, out);
             try self.storeInactive(arena, doc.uri, doc.version, @intCast(std.mem.count(u8, doc.text, "\n") + 1), result);
         }
+    }
+
+    /// The native `mc lint` findings for `doc`, configured as `mc lint`
+    /// configures them for its path (`.clang-tidy`, `[lint]`). Only the
+    /// token-level checks run: the compiler's warnings are already
+    /// published under source "mc".
+    fn lintFindings(self: *Server, arena: std.mem.Allocator, doc: *const documents.Document, regions: []const inactive.Region) ![]LspDiagnostic {
+        const ranges = try arena.alloc(lint_pkg.LineRange, regions.len);
+        for (regions, ranges) |r, *o| o.* = .{ .first = r.start_line, .last = r.end_line };
+        const r = lint_pkg.lintBuffer(self.index.io, arena, self.index.cfg.project_root, doc.path, doc.text, ranges) catch |err| {
+            std.debug.print("mc lsp: cannot lint {s}: {s}\n", .{ doc.uri, @errorName(err) });
+            return &.{};
+        };
+        const lines: ctoken.LineMap = .{ .starts = @constCast(r.line_starts) };
+        var out: std.ArrayList(LspDiagnostic) = .empty;
+        for (r.findings) |f| {
+            // The compiler's own findings are the "mc" diagnostics above.
+            if (std.mem.eql(u8, f.check, "clang-diagnostic-error")) continue;
+            const end = lint_pkg.findingEnd(doc.text, f.offset);
+            try out.append(arena, .{
+                .range = .{ .start = lspPosition(lines.position(doc.text, f.offset)), .end = lspPosition(lines.position(doc.text, end)) },
+                .severity = if (f.severity == .@"error") 1 else 2,
+                .source = "mc lint",
+                .code = f.check,
+                .message = f.message,
+            });
+        }
+        return out.items;
     }
 
     /// Remember the inactive regions of `uri` at `version` (`line_count`
@@ -859,6 +893,8 @@ const LspDiagnostic = struct {
     range: Range,
     severity: u8,
     source: []const u8 = "mc",
+    /// The check name, for "mc lint" findings; left out when empty.
+    code: []const u8 = "",
     message: []const u8,
     /// DiagnosticTag values (1 = Unnecessary); left out when empty.
     tags: []const u8 = &.{},
@@ -869,6 +905,10 @@ const LspDiagnostic = struct {
         try jw.write(self.range);
         try jw.objectField("severity");
         try jw.write(self.severity);
+        if (self.code.len > 0) {
+            try jw.objectField("code");
+            try jw.write(self.code);
+        }
         try jw.objectField("source");
         try jw.write(self.source);
         try jw.objectField("message");
@@ -1013,6 +1053,10 @@ const DocumentSymbol = struct {
     selectionRange: Range,
     children: []const DocumentSymbol,
 };
+
+fn lspPosition(p: ctoken.Position) Position {
+    return .{ .line = p.line, .character = p.character };
+}
 
 fn rangeOf(file: *const csyntax.File, start: u32, end: u32) Range {
     const s = file.position(start);

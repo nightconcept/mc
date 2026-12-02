@@ -39,7 +39,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/didOpen` | Stores the buffer and publishes diagnostics. |
 | `textDocument/didChange` | Full-text sync only (the last change's `text` wins). |
 | `textDocument/didClose` | Drops the buffer and publishes an empty list so the problems clear. |
-| `textDocument/publishDiagnostics` | Sent by the server after open/change, with the document `version`: tcc's errors and warnings (up to 5 errors, see below), narrowed to the token a message names when it can be found, plus one faded hint per inactive preprocessor region (severity 4, `tags: [1]` = `Unnecessary`, message `inactive preprocessor region`). |
+| `textDocument/publishDiagnostics` | Sent by the server after open/change, with the document `version`: tcc's errors and warnings (up to 5 errors, see below), narrowed to the token a message names when it can be found, plus one faded hint per inactive preprocessor region (severity 4, `tags: [1]` = `Unnecessary`, message `inactive preprocessor region`), plus `mc lint`'s native findings (source `mc lint`, `code` = the check name, see [Lint findings](#lint-findings)). |
 | `textDocument/documentSymbol` | Hierarchical `DocumentSymbol[]`: functions, globals, typedefs, macros, struct/union/enum tags with their members and enum constants as children. `detail` is the one-line declaration. |
 | `workspace/symbol` | `SymbolInformation[]` over the project's files (see below), matched case-insensitively by exact name, prefix, substring, then subsequence; at most 500 results. A function or global with a definition is listed once, at the definition. |
 | `textDocument/definition` | `Location[]` for the identifier under the cursor (see the lookup order below), or the header itself on an `#include` line. `null` when nothing matches. |
@@ -272,6 +272,29 @@ document that pulled the header in (taken from tcc's
 `In file included from` chain). The message is prefixed with
 `In included file <header>:<line>:`. Messages with no usable location, such
 as a bad `-D`, land on line 0.
+
+### Lint findings
+
+Each check also runs `mc lint`'s native checks on the buffer
+(`lint_pkg.lintBuffer`, see [Lint](lint.md)) and publishes their findings
+with tcc's diagnostics: source `mc lint`, `code` the check name
+(`bugprone-macro-parentheses`), severity 2 (warning), or 1 when
+`WarningsAsErrors` matches it, the range the token the finding points at.
+The configuration is `mc lint`'s for the buffer's path (`.clang-tidy`,
+`[lint]`), read on every check, so edits to either apply on the next
+keystroke. `NOLINT` comments apply. Lines the inactive-region probe found
+skipped get no findings, and uses there don't count, as in `mc lint`.
+`clang-diagnostic-*` findings that come from tcc are not repeated: they
+are the `mc` diagnostics (the editor compile runs without `-Wall`); the
+native `clang-diagnostic-parentheses`, `-empty-body` and `-unused-*`
+checks do publish as `mc lint`.
+
+Cost: the checks run on the tokens the indexer already makes, with no
+second compile. On `tccgen.c` (9.1k lines) they add about 30 ms to a
+check, measured as `mc lint` against `mc lint --syntax-only` on the same
+file; a typical file adds a few milliseconds. With
+`MC_LINT_ENGINE=clang-tidy` the server publishes no lint findings.
+No fix-its are offered yet (see [Code actions](#code-actions)).
 
 ### Navigation via the C indexer
 
@@ -669,15 +692,10 @@ compiled: the fixes come from the buffer and the index.
 The edit is a `WorkspaceEdit` with `documentChanges` (and the buffer's
 version) when the client supports them, else `changes`, as for rename.
 
-clang-tidy fix-its (`mc lint`) are not offered. Getting them would mean
-running clang-tidy with `--export-fixes` on a temporary copy of the buffer
-for each request. One run with `mc lint`'s checks takes about 0.4 s for a
-small file that includes `<stdio.h>` and grows with the file and its
-headers; clang would need flags that match tcc's (include dirs, defines, the
-mc runtime's headers, which clang doesn't always accept) to avoid false
-errors; and the fixes come back as YAML byte offsets into the copy. Too
-slow and fragile to run on a request, so this waits for `mc lint`'s own
-implementation.
+Fix-its for `mc lint` findings are not offered yet. The native checks
+make them cheap (no clang run); phase 2 of the native-lint plan adds the
+token-safe ones (`readability-braces-around-statements`,
+`clang-diagnostic-parentheses`, `bugprone-macro-parentheses`).
 
 ## Limitations
 
@@ -754,10 +772,7 @@ implementation.
 
 Features a full C language server offers that `mc lsp` still lacks:
 
-- **Formatting without clang-format** and **lint fix-its as code actions**,
-  once `mc fmt` / `mc lint` no longer need clang tools (see ROADMAP Later).
-  Formatting already works through clang-format, and the quick fixes above
-  need no tools.
+- **Lint fix-its as code actions** (see [Code actions](#code-actions)).
 - **Call hierarchy** (incoming calls from the references scan).
 - **Type-aware navigation**: resolve `p->x` by `p`'s type for definition,
   hover and references, as completion already does.
