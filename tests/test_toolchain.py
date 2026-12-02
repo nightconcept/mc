@@ -65,18 +65,20 @@ def zig_unit_tests():
 
 
 def ensure_tools_available():
-    if shutil.which("clang-format"):
-        return
-    # Check .tools/ populated by fetch_tools.py (CI cache or local fetch)
+    # Prefer the pinned tools in .tools/ (fetch_tools.py, cached in CI) over
+    # whatever clang-format the machine has: CI runner images ship older
+    # versions that reject newer style keys.
     exe_ext = ".exe" if IS_WINDOWS else ""
     local_tools = ROOT / ".tools"
     clang_format = local_tools / f"clang-format{exe_ext}"
+    if not clang_format.exists():
+        if shutil.which("clang-format"):
+            return
+        print("clang-format not found on PATH or .tools/. Fetching LLVM tools...")
+        run([sys.executable, str(ROOT / "scripts" / "fetch_tools.py")])
     if clang_format.exists():
         # Prepend .tools/ to PATH so mc subprocess finds the tools
         os.environ["PATH"] = str(local_tools) + os.pathsep + os.environ.get("PATH", "")
-        return
-    print("clang-format not found on PATH or .tools/. Fetching LLVM tools...")
-    run([sys.executable, str(ROOT / "scripts" / "fetch_tools.py")])
 
 
 def smoke_test():
