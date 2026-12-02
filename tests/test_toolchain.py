@@ -32,8 +32,14 @@ def zig_unit_tests():
         f"-Mruntime={BUILD_DIR / 'runtime_embed.zig'}",
         "-lc",
     ])
-    # Tests only run for the root module, so the lint and lsp packages get
-    # their own runs.
+    # Tests only run for the root module, so the fmt, lint and lsp packages
+    # get their own runs.
+    run([
+        ZIG, "test",
+        "--dep", "toml", f"-Mroot={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
+        f"-Mtoml_ext={toml_pkg}",
+    ])
     run([
         ZIG, "test",
         "--dep", "toml", "--dep", "fmt", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
@@ -795,27 +801,73 @@ def attribute_test(tmp):
 
 
 def fmt_test(tmp):
-    """Test `mc fmt` formatting and `mc.toml` [fmt] configuration."""
+    """`mc fmt` with the native formatter: formatting, --check, --stdout, and the
+    style precedence ([fmt] in mc.toml laid over the nearest .clang-format)."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     fmt_dir = tmp / "fmt_test"
     fmt_dir.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k != "MC_FMT_ENGINE"}
 
-    unformatted_c = fmt_dir / "unformatted.c"
-    unformatted_c.write_text("int main(void){int x=1;return x;}\n")
+    def mc_fmt(*args, extra_env=None):
+        return subprocess.run([str(mc_bin), "fmt", *args], cwd=fmt_dir, capture_output=True,
+                              env={**env, **(extra_env or {})})
 
-    # Format in-place
-    subprocess.run([str(mc_bin), "fmt", str(unformatted_c)], cwd=fmt_dir, check=True)
-    assert "int x = 1;" in unformatted_c.read_text(), "mc fmt failed to format file"
+    def write(path, text):
+        path.write_bytes(text.encode())
 
-    # --check on formatted file should succeed
-    res = subprocess.run([str(mc_bin), "fmt", "--check", str(unformatted_c)], cwd=fmt_dir, capture_output=True)
+    def read(path):
+        return path.read_bytes().decode()
+
+    src = fmt_dir / "unformatted.c"
+    write(src, "int main(void){int x=1;return x;}\n")
+
+    # --check reports the file and changes nothing.
+    res = mc_fmt("--check", str(src))
+    assert res.returncode == 1 and b"would be reformatted" in res.stderr, res
+    assert read(src) == "int main(void){int x=1;return x;}\n"
+
+    # --stdout prints and writes nothing; no flag writes. mc's default style.
+    want = "int main(void) {\n    int x = 1;\n    return x;\n}\n"
+    res = mc_fmt("--stdout", str(src))
+    assert res.returncode == 0 and res.stdout.replace(b"\r\n", b"\n").decode() == want, res
+    assert mc_fmt(str(src)).returncode == 0
+    assert read(src) == want, read(src)
+    res = mc_fmt("--check", str(src))
     assert res.returncode == 0, f"mc fmt --check failed on formatted file: {res.stderr.decode('utf-8', errors='replace')}"
 
-    # Test mc.toml [fmt] section style overrides
-    (fmt_dir / "mc.toml").write_text('[project]\nname = "fmt_test"\n\n[fmt]\nIndentWidth = 2\n')
-    unformatted_c.write_text("int main(void) {\nint x = 1;\nreturn x;\n}\n")
-    subprocess.run([str(mc_bin), "fmt", str(unformatted_c)], cwd=fmt_dir, check=True)
-    assert "  int x = 1;" in unformatted_c.read_text(), "mc fmt with mc.toml [fmt] IndentWidth=2 failed"
+    # A .clang-format is read like clang-format reads it; an unsupported
+    # option gets a note, not an error.
+    write(fmt_dir / ".clang-format", "---\nBasedOnStyle: Google\nInsertBraces: true\n...\n")
+    write(src, "int main(void) {\nint *p = 0; return *p; // done\n}\n")
+    res = mc_fmt(str(src))
+    assert res.returncode == 0, res
+    assert read(src) == "int main(void) {\n  int* p = 0;\n  return *p;  // done\n}\n", read(src)
+    assert b"InsertBraces" in res.stderr, res.stderr
+
+    # [fmt] in mc.toml wins, key by key, over the .clang-format. The
+    # clang-format spelling of a key works as well as mc's snake_case.
+    write(fmt_dir / "mc.toml", '[project]\nname = "fmt_test"\n\n[fmt]\nIndentWidth = 3\n')
+    assert mc_fmt(str(src)).returncode == 0
+    assert read(src) == "int main(void) {\n   int* p = 0;\n   return *p;  // done\n}\n", read(src)
+    write(fmt_dir / "mc.toml", '[project]\nname = "fmt_test"\n\n[fmt]\nindent_width = 2\n'
+                              'pointer_alignment = "right"\nspaces_before_trailing_comments = 1\n')
+    assert mc_fmt(str(src)).returncode == 0
+    assert read(src) == "int main(void) {\n  int *p = 0;\n  return *p; // done\n}\n", read(src)
+
+    # Without a .clang-format, [fmt] is laid over mc's default; nested
+    # options are sub-tables.
+    (fmt_dir / ".clang-format").unlink()
+    write(fmt_dir / "mc.toml", '[project]\nname = "fmt_test"\n\n[fmt]\nbreak_before_braces = "custom"\n\n'
+                              '[fmt.brace_wrapping]\nafter_function = true\n')
+    assert mc_fmt(str(src)).returncode == 0
+    assert read(src) == "int main(void)\n{\n    int *p = 0;\n    return *p; // done\n}\n", read(src)
+
+    # The escape hatch runs clang-format with the same resolved style.
+    if shutil.which("clang-format"):
+        write(src, "int main(void){int *p=0;return *p;}\n")
+        res = mc_fmt("--stdout", str(src), extra_env={"MC_FMT_ENGINE": "clang-format"})
+        out = res.stdout.replace(b"\r\n", b"\n").decode()
+        assert res.returncode == 0 and out == "int main(void)\n{\n    int *p = 0;\n    return *p;\n}\n", res
 
 
 def lint_test(tmp):
@@ -1372,7 +1424,7 @@ def apply_lsp_edits(text, edits):
 
 
 def lsp_format_test(tmp):
-    """Native `mc lsp` formatting (clang-format on the open buffer) and quick-fix code actions."""
+    """Native `mc lsp` formatting (mc's formatter on the open buffer) and quick-fix code actions."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     proj = tmp / "lsp_fmt_test"
     (proj / "include").mkdir(parents=True)
@@ -1386,9 +1438,6 @@ def lsp_format_test(tmp):
     on_disk = "int main(void) { return 0; }\n"
     main_c.write_text(on_disk)
     uri = main_c.resolve().as_uri()
-    # The server looks for clang-format as `mc fmt` does (PATH, then .tools/
-    # next to mc); smoke_test's ensure_tools_available puts it on PATH.
-    has_formatter = shutil.which("clang-format") is not None
 
     client = LspClient([str(mc_bin), "lsp"], cwd=proj)
     try:
@@ -1399,47 +1448,41 @@ def lsp_format_test(tmp):
         messy = "#include <stdio.h>\nint main(void){\nint x=1;\n      if(x){\nreturn x;}\n  return 0;\n}\n"
         client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": messy}})
         client.diagnostics_for(uri)
-        if has_formatter:
-            assert caps.get("documentFormattingProvider") is True and caps.get("documentRangeFormattingProvider") is True, caps
-            # The buffer is formatted, not the file on disk, with mc fmt's
-            # default style (4 spaces, attached braces).
-            edits = client.request("textDocument/formatting", {
-                "textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": True},
-            })["result"]
-            assert edits and all(e["range"]["start"]["character"] == 0 for e in edits), edits
-            assert edits[0]["range"]["start"]["line"] == 1, edits  # the #include line is untouched
-            formatted = apply_lsp_edits(messy, edits)
-            assert formatted == (
-                "#include <stdio.h>\nint main(void) {\n    int x = 1;\n    if (x) {\n        return x;\n    }\n    return 0;\n}\n"
-            ), formatted
-            assert main_c.read_text() == on_disk
+        assert caps.get("documentFormattingProvider") is True and caps.get("documentRangeFormattingProvider") is True, caps
+        # The buffer is formatted, not the file on disk, with mc fmt's
+        # default style (4 spaces, attached braces).
+        edits = client.request("textDocument/formatting", {
+            "textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": True},
+        })["result"]
+        assert edits and all(e["range"]["start"]["character"] == 0 for e in edits), edits
+        assert edits[0]["range"]["start"]["line"] == 1, edits  # the #include line is untouched
+        formatted = apply_lsp_edits(messy, edits)
+        assert formatted == (
+            "#include <stdio.h>\nint main(void) {\n    int x = 1;\n    if (x) {\n        return x;\n    }\n    return 0;\n}\n"
+        ), formatted
+        assert main_c.read_text() == on_disk
 
-            # Formatted text needs no more edits.
-            client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": formatted}]})
-            again = client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}})
-            assert again["result"] == [], again
+        # Formatted text needs no more edits.
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": formatted}]})
+        again = client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}})
+        assert again["result"] == [], again
 
-            # Range formatting: only the `if` statement (lines 3-4) changes.
-            client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": messy}]})
-            ranged = client.request("textDocument/rangeFormatting", {
-                "textDocument": {"uri": uri},
-                "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 10}},
-                "options": {"tabSize": 4, "insertSpaces": True},
-            })["result"]
-            lines = apply_lsp_edits(messy, ranged).splitlines()
-            assert lines[1:3] == ["int main(void){", "int x=1;"] and "if (x) {" in lines[3] and lines[-2] == "  return 0;", lines
+        # Range formatting: only the `if` statement (lines 3-4) changes.
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": messy}]})
+        ranged = client.request("textDocument/rangeFormatting", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 10}},
+            "options": {"tabSize": 4, "insertSpaces": True},
+        })["result"]
+        lines = apply_lsp_edits(messy, ranged).splitlines()
+        assert lines[1:3] == ["int main(void){", "int x=1;"] and "if (x) {" in lines[3] and lines[-2] == "  return 0;", lines
 
-            # [fmt] in mc.toml applies, read per request.
-            (proj / "mc.toml").write_text(
-                '[project]\nname = "lspfmt"\n\n[build]\ninclude_dirs = ["include"]\n\n[fmt]\nIndentWidth = 2\n'
-            )
-            two = apply_lsp_edits(messy, client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})["result"])
-            assert "\n  int x = 1;\n" in two, two
-        else:
-            print("clang-format not found: skipping the mc lsp formatting checks")
-            assert "documentFormattingProvider" not in caps, caps
-            failed = client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})
-            assert failed["error"]["code"] == -32803 and "clang-format" in failed["error"]["message"], failed
+        # [fmt] in mc.toml applies, read per request.
+        (proj / "mc.toml").write_text(
+            '[project]\nname = "lspfmt"\n\n[build]\ninclude_dirs = ["include"]\n\n[fmt]\nIndentWidth = 2\n'
+        )
+        two = apply_lsp_edits(messy, client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})["result"])
+        assert "\n  int x = 1;\n" in two, two
 
         # Quick fix: helper() and LIMIT are declared in include/util.h, which
         # main.c doesn't include yet.
