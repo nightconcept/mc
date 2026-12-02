@@ -9,6 +9,8 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added the VS Code extension in `editors/vscode/` (starts `mc lsp`, build/run/test tasks with a tcc problem matcher, `mc.toml` JSON schema) with a CI job that packages the `.vsix`.
+- [x] Added `mc test` with an embedded `<mc/test.h>` library (TEST/EXPECT/ASSERT, one JIT runner per test file, name filter) and scaffolded `tests/main_test.c` in `mc init`.
 - [x] Replaced the clangd bridge as the default `mc lsp` with a native Zig language server (JSON-RPC lifecycle, document sync, in-process libtcc diagnostics); the bridge remains as `mc lsp --clangd`.
 - [x] Wrote proposal docs for the std library (research 002) and package registry (research 003), each with a recommendation and open decisions.
 - [x] Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.

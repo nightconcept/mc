@@ -39,7 +39,9 @@ needs no external tools. The clangd bridge stays available behind
       as `textDocument/publishDiagnostics` on open/change (coalesced).
       Limits: tcc stops at the first error and reports no columns; see
       [docs/lsp.md](docs/lsp.md).
-- [ ] Phase 3 — navigation: a Zig C indexer (preprocessor-aware enough for
+- [ ] `mc lsp --clangd` bridge hangs on Windows (clangd never receives
+      `initialize`); fix or retire it once the native server has parity.
+- [~] Phase 3 — navigation: a Zig C indexer (preprocessor-aware enough for
       top-level declarations) for `documentSymbol`, `workspace/symbol`,
       `definition` and `hover` (show the declaration).
 - [ ] Phase 4 — completion: identifiers in scope, struct/union members,
@@ -48,17 +50,20 @@ needs no external tools. The clangd bridge stays available behind
       `mc lint` once those no longer need clang tools (see Later).
 
 ### VS Code extension
-- [ ] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
-      `mc.toml` syntax and validation, commands/tasks for build, run, test.
-- [ ] Packaged `.vsix` built in CI; Marketplace publishing is a later,
-      manual decision.
+- [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
+      `mc.toml` schema validation, commands/tasks for build, run, test.
+- [x] Packaged `.vsix` built in CI (Linux job, `mc-vscode` artifact);
+      Marketplace publishing is a later, manual decision.
+- [ ] Multi-root workspaces (one server per `mc.toml`), project-mode run.
 
 ### Testing: `mc test` and a test library
-- [ ] Embedded header-only test library (`#include <mc/test.h>`):
+- [x] Embedded header-only test library (`#include <mc/test.h>`):
       `TEST(name)`, `EXPECT_*`/`ASSERT_*` with file:line reporting.
-- [ ] `mc test`: discovers `tests/**/*.c` (convention over config), builds
+- [x] `mc test`: discovers `tests/**/*.c` (convention over config), builds
       each against the project's non-`main` sources, JIT-runs them, prints
-      a summary and exits non-zero on failure. Filters by name.
+      a summary and exits non-zero on failure. Filters by name. See
+      [docs/test.md](docs/test.md).
+- [ ] Verify `mc test` on Linux and macOS (only exercised on Windows so far).
 
 ## 0.2.0 — packages for real: stdlib and registry
 

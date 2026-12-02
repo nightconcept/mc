@@ -74,11 +74,12 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added the VS Code extension in `editors/vscode/` (starts `mc lsp`, build/run/test tasks with a tcc problem matcher, `mc.toml` JSON schema) with a CI job that packages the `.vsix`.
+- Added `mc test` with an embedded `<mc/test.h>` library (TEST/EXPECT/ASSERT, one JIT runner per test file, name filter) and scaffolded `tests/main_test.c` in `mc init`.
 - Replaced the clangd bridge as the default `mc lsp` with a native Zig language server (JSON-RPC lifecycle, document sync, in-process libtcc diagnostics); the bridge remains as `mc lsp --clangd`.
 - Wrote proposal docs for the std library (research 002) and package registry (research 003), each with a recommendation and open decisions.
 - Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.
 - Confirmed the tcc 3-stage bootstrap stress target already ships in `tests/test_stress.py` and passes on Windows.
-- Fixed released binaries crashing with SIGILL on CPUs older than the CI runner: added `scripts/build.py --cpu` (default `native`), pointed `just ci` at the new `just build-portable` (`--cpu baseline`), and made `just package` refuse a native-CPU build.
 
 ## Engineering Standards
 
