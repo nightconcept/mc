@@ -196,6 +196,11 @@ static int bc_platform_args_wide(char **argv)
     return argv && __wargv && (void *)__wargv == (void *)argv;
 }
 
+// The startup objects pass the arguments to __bound_main_arg (a constructor).
+static void bc_platform_program_args(void)
+{
+}
+
 static void bc_platform_release_libc(void)
 {
 }

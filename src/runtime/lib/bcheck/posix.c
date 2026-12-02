@@ -392,6 +392,26 @@ static int bc_platform_args_wide(char **argv)
     return 0;
 }
 
+#ifdef __APPLE__
+// libSystem's copies of the arguments dyld passed to main
+// (<crt_externs.h>); declared here so no SDK header is needed.
+char ***_NSGetArgv(void);
+int *_NSGetArgc(void);
+char ***_NSGetEnviron(void);
+#endif
+
+// macOS initializers are not given (argc, argv, envp), so __bound_main_arg
+// is no constructor there (50 sec. 2.6); register the executable's
+// arguments from libSystem instead (51 sec. 5.5). Not for an in-memory
+// program (mode 1): the process arguments are then mc's own.
+static void bc_platform_program_args(void)
+{
+#ifdef __APPLE__
+    if (bc_mode != 1)
+        __bound_main_arg(*_NSGetArgc(), *_NSGetArgv(), *_NSGetEnviron());
+#endif
+}
+
 // Before the leak listing: let glibc free its own allocations so they are
 // not listed. Not inside mc's process (in-memory run), which goes on
 // using its C library.

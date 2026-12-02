@@ -817,10 +817,20 @@ static void bc_boot(void)
 
 void __bound_init(size_t *globals, int mode)
 {
+    static int args_done;
+
     if (bc_phase == BC_NONE)
         bc_mode = mode;
     bc_boot();
-    if (bc_phase != BC_READY || !globals || !bc_lock_take())
+    if (bc_phase != BC_READY)
+        return;
+    // Where no constructor receives the arguments (macOS), the platform
+    // finds them itself, once.
+    if (!args_done) {
+        args_done = 1;
+        bc_platform_program_args();
+    }
+    if (!globals || !bc_lock_take())
         return;
     // (address, size) word pairs up to a zero address (50 sec. 3.1).
     for (; globals[0]; globals += 2)
