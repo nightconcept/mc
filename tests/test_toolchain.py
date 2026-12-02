@@ -122,6 +122,7 @@ def smoke_test():
         lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
         init_test(tmp)
+        test_command_test(tmp)
         package_kind_test(tmp)
         package_init_test(tmp)
         package_dependency_test(tmp)
@@ -164,6 +165,11 @@ def init_test(tmp):
     res = subprocess.run([str(bin_path)], capture_output=True, text=True)
     assert res.returncode == 0
     assert "Hello World" in res.stdout, f"built binary output unexpected: {res.stdout}"
+
+    assert (init_dir / "tests" / "main_test.c").exists(), "mc init did not create tests/main_test.c"
+    res = subprocess.run([str(mc_bin), "test"], cwd=init_dir, capture_output=True, text=True)
+    assert res.returncode == 0, f"mc test failed on initialized project: {res.stdout}{res.stderr}"
+    assert "1 passed, 0 failed" in res.stdout, res.stdout
 
     res = subprocess.run([str(mc_bin), "init"], cwd=init_dir, capture_output=True, text=True)
     assert res.returncode == 1, "mc init succeeded when mc.toml already exists"
@@ -231,6 +237,85 @@ def package_dependency_test(tmp):
     res = subprocess.run([str(mc_bin), "build", "--locked"], cwd=app, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert (app / "bin" / f"json-app{EXE}").exists()
+
+    # `mc test` links dependency sources and include roots like `mc build`.
+    (app / "tests").mkdir()
+    (app / "tests" / "json_test.c").write_text(
+        '#include <mc/test.h>\n#include <mc-json/json.h>\nTEST(answer) { EXPECT_EQ(json_answer(), 42); }\n'
+    )
+    res = subprocess.run([str(mc_bin), "test"], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "1 passed, 0 failed" in res.stdout, res.stdout
+
+
+def test_command_test(tmp):
+    """`mc test`: discovery, <mc/test.h> assertions, failures, filter, ASSERT
+    abort, per-file isolation, [test] sources, and compile errors."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "test_cmd"
+    (proj / "src").mkdir(parents=True)
+    (proj / "tests" / "nested").mkdir(parents=True)
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n')
+    (proj / "src" / "calc.h").write_text("int add(int a, int b);\nconst char *greet(void);\n")
+    (proj / "src" / "calc.c").write_text(
+        '#include "calc.h"\nint add(int a, int b) { return a + b; }\nconst char *greet(void) { return "hi"; }\n'
+    )
+    (proj / "src" / "main.c").write_text('#include "calc.h"\nint main(void) { return add(0, 0); }\n')
+    # Both files define the same static helper and TEST name: one runner per
+    # file keeps them apart.
+    (proj / "tests" / "calc_test.c").write_text(
+        '#include <mc/test.h>\n#include "../src/calc.h"\n'
+        'static int two(void) { return 2; }\n'
+        'TEST(adds) { EXPECT_EQ(add(1, two()), 3); EXPECT_LT(add(1, 1), 3); }\n'
+        'TEST(greets) { EXPECT_STREQ(greet(), "hi"); EXPECT_NEAR(0.1 + 0.2, 0.3, 1e-9); }\n'
+    )
+    (proj / "tests" / "nested" / "more_test.c").write_text(
+        '#include <mc/test.h>\n'
+        'static int two(void) { return 2; }\n'
+        'TEST(adds) { EXPECT_TRUE(two() == 2); EXPECT_FALSE(two() == 3); }\n'
+    )
+
+    def mc_test(*a):
+        return subprocess.run([str(mc_bin), "test", *a], cwd=proj, capture_output=True, text=True)
+
+    res = mc_test()
+    assert res.returncode == 0, f"passing suite failed: {res.stdout}{res.stderr}"
+    assert "tests/calc_test.c\n  ok   adds\n  ok   greets\n" in res.stdout, res.stdout
+    assert "tests/nested/more_test.c\n  ok   adds\n" in res.stdout, res.stdout
+    assert res.stdout.rstrip().endswith("3 passed, 0 failed"), res.stdout
+
+    (proj / "tests" / "fail_test.c").write_text(
+        '#include <mc/test.h>\n#include "../src/calc.h"\n'
+        'TEST(wrong_sum) { EXPECT_EQ(add(2, 2), 5); }\n'
+        'TEST(stops) {\n'
+        '    ASSERT_STREQ(greet(), "bye");\n'
+        '    EXPECT_TRUE(0);\n'
+        '}\n'
+        'TEST(after_assert) { EXPECT_GE(add(1, 1), 2); }\n'
+    )
+    res = mc_test()
+    assert res.returncode != 0, "failing suite exited 0"
+    assert "tests/fail_test.c:3: expected add(2, 2) == 5, got 4 vs 5" in res.stdout, res.stdout
+    assert 'tests/fail_test.c:5: expected greet() == "bye", got "hi" vs "bye"' in res.stdout, res.stdout
+    assert "tests/fail_test.c:6:" not in res.stdout, "ASSERT did not abort the test"
+    assert "  FAIL wrong_sum" in res.stdout and "  FAIL stops" in res.stdout, res.stdout
+    assert "  ok   after_assert" in res.stdout, "ASSERT aborted more than its own test"
+    assert res.stdout.rstrip().endswith("4 passed, 2 failed"), res.stdout
+
+    res = mc_test("greet")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "  ok   greets" in res.stdout and "adds" not in res.stdout, res.stdout
+    assert res.stdout.rstrip().endswith("1 passed, 0 failed, 5 filtered out"), res.stdout
+
+    (proj / "tests" / "fail_test.c").write_text('#include <mc/test.h>\nTEST(broken) { EXPECT_EQ(1, 1) }\n')
+    res = mc_test()
+    assert res.returncode != 0, "compile error exited 0"
+    assert "tests/fail_test.c:2:" in res.stderr and "did not run to completion" in res.stderr, res.stderr
+
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n\n[test]\nsources = ["tests/nested/*.c"]\n')
+    res = mc_test()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "calc_test" not in res.stdout and res.stdout.rstrip().endswith("1 passed, 0 failed"), res.stdout
 
 
 def fmt_test(tmp):
