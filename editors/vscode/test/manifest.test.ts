@@ -31,6 +31,7 @@ describe("mc.toml schema", () => {
       "lsp",
       "package",
       "project",
+      "test",
     ]);
   });
 });

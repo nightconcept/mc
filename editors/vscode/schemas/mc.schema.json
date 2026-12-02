@@ -131,6 +131,22 @@
         }
       }
     },
+    "test": {
+      "type": "object",
+      "description": "`mc test` settings. Keys other than sources fall back to [build] when unset.",
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "$ref": "#/definitions/relativePathArray",
+          "default": ["tests/**/*.c"],
+          "description": "Test files written with <mc/test.h>; each file runs as its own runner. Default: [\"tests/**/*.c\"]."
+        },
+        "include_dirs": { "$ref": "#/definitions/include_dirs" },
+        "defines": { "$ref": "#/definitions/defines" },
+        "lib_dirs": { "$ref": "#/definitions/lib_dirs" },
+        "libs": { "$ref": "#/definitions/libs" }
+      }
+    },
     "lsp": {
       "type": "object",
       "description": "`mc lsp` settings.",
