@@ -13,6 +13,7 @@ mc run                       # project mode: build the mc.toml project in memory
 mc run -- [args]             # ... passing args to the program
 mc run <output> [-- args]    # ... one of build.outputs (needed when there are several)
 mc run --locked [-- args]    # ... requiring the checked-in mc.lock, like mc build --locked
+mc run --watch [...]         # either mode: rebuild and rerun on every change
 mc file.c [args]             # single file: implicit run
 mc run file.c [--] [args]    # single file: explicit form
 ```
@@ -70,6 +71,54 @@ Linux, `.dylib` on macOS) is found without copying it anywhere:
   rpath, the system paths, or an `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH` set
   before starting `mc`).
 
+## Watch mode
+
+`mc run --watch` rebuilds and reruns on every change, like `bun --watch` or
+`node --watch`. It works in both modes; `--watch` goes before `--` (and, in
+single-file mode, before the file, since everything after the file is the
+program's):
+
+```sh
+mc run --watch                     # the mc.toml project
+mc run --watch server -- --port 8080
+mc run --watch file.c -- args      # one file
+```
+
+```text
+$ mc run --watch
+listening on :8080
+[mc] restarting (src/routes.c changed)
+listening on :8080
+[mc] restarting (src/routes.c changed)
+src/routes.c:12: error: ';' expected (got '}')
+[mc] exited with code 1; waiting for changes...
+```
+
+- **What is watched.** Project mode: every `.c`/`.h` file under the
+  project root (skipping hidden directories, `node_modules`, and the root
+  `bin/`, like source discovery), `mc.toml` and `mc.lock`, and any
+  `include_dirs` (of `[build]` or a `[build.<output>]`) outside the root.
+  Single-file mode: the file and every header it reaches through
+  `#include "..."` (resolved next to the including file; `<...>` system
+  headers are not watched). The set is recomputed after each restart, so a
+  new `#include` or a changed `include_dirs` is picked up.
+- **Restarts.** The watcher polls every 300 ms and waits for writes to
+  settle (150 ms of quiet) before acting. A program that is still running,
+  such as a server, is killed and started again; one that already exited
+  just runs again. The `[mc] ...` lines go to stderr; the screen is cleared
+  before each restart only when stdout is a terminal.
+- **Exits and compile errors** do not end the watch: it prints
+  `[mc] exited with code N; waiting for changes...` and waits.
+- **Stopping.** Ctrl+C kills the program and exits with code 130 (as does
+  SIGTERM/SIGHUP on Linux/macOS). On Windows the program runs in a job
+  object that is killed with `mc`, so it cannot outlive the watch, even if
+  `mc` itself is killed.
+- **How.** `mc run` runs the program inside the `mc` process (tcc's
+  `-run`), so a watch cannot restart it in place: `mc run --watch` runs
+  `mc run <same arguments>` as a child process with the terminal's stdin,
+  stdout, and stderr, and restarts that. Without `--watch` nothing changes:
+  the program still runs inside `mc` itself.
+
 ## Single-file mode
 
 - Bare invocation (`mc file.c`) and `mc run file.c` route to the same path
@@ -89,4 +138,5 @@ Linux, `.dylib` on macOS) is found without copying it anywhere:
 - `mc tcc [args]` bypasses this routing entirely and forwards straight to
   the raw tcc driver (still with `-B<cache>` prepended) — use it for flags
   `run`/`build` don't cover.
-- `mc run` does not rebuild on change; there is no `--watch` yet.
+- On Linux/macOS, if `mc run --watch` itself is killed with SIGKILL, the
+  program it was running is not killed with it (Windows uses a job object).

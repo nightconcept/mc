@@ -9,7 +9,9 @@
 - `src/cli/test_cmd.zig` — `mc test` (reuses `mc build`'s source/flag
   resolution from `mc.zig`)
 - `src/cli/watch.zig` — the portable polling file watcher behind
-  `mc test --watch`
+  `mc test --watch` and `mc run --watch`
+- `src/cli/run_watch.zig` — `mc run --watch`: supervises an `mc run` child
+  process, restarting it on change
 - `src/runtime/include/` — mc's own C headers (`<mc/test.h>`), staged into
   the embedded runtime's `include/` by `scripts/build.py`
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)

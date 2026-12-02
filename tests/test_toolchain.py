@@ -1206,6 +1206,128 @@ def project_run_test(tmp):
     res = mc("run", cwd=outside)
     assert res.returncode == 1 and "no mc.toml found" in res.stderr, res.stderr
 
+    run_watch_test(tmp)
+    run_watch_file_test(tmp)
+
+
+# A program that never exits on its own (like a server): prints a line
+# every 100 ms. LABEL comes from a header so a header edit can change it.
+LOOP_C = (
+    '#include <stdio.h>\n#include "label.h"\n'
+    '#ifdef _WIN32\n#include <windows.h>\n#define nap() Sleep(100)\n'
+    '#else\n#include <unistd.h>\n#define nap() usleep(100000)\n#endif\n'
+    'int main(int argc, char **argv) {\n'
+    '    for (int i = 0;; i++) {\n'
+    '        printf("%s %s %d\\n", LABEL, argc > 1 ? argv[1] : "-", i);\n'
+    '        fflush(stdout);\n'
+    '        nap();\n'
+    '    }\n'
+    '}\n'
+)
+
+
+class WatchedRun:
+    """`mc run --watch ...` in the background, its stdout+stderr collected.
+    Polls instead of sleeping fixed amounts, with generous timeouts for CI."""
+
+    def __init__(self, args, cwd):
+        mc_bin = BUILD_DIR / f"mc{EXE}"
+        # Windows: own process group, so CTRL_BREAK reaches only this tree.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0
+        self.proc = subprocess.Popen(
+            [str(mc_bin), "run", "--watch", *args], cwd=cwd, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=flags,
+        )
+        self.lines = []
+        self.reader = threading.Thread(target=lambda: self.lines.extend(self.proc.stdout), daemon=True)
+        self.reader.start()
+
+    def text(self):
+        return "".join(self.lines)
+
+    def wait_for(self, needle, since=0, timeout=60):
+        """Wait until `needle` appears at or after offset `since`."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if needle in self.text()[since:]:
+                return
+            time.sleep(0.05)
+        raise AssertionError(f"timed out waiting for {needle!r}; output:\n{self.text()}")
+
+    def interrupt(self):
+        """Ctrl+C (CTRL_BREAK on Windows): the watch kills the program and
+        exits 130; once the program is gone too, stdout reaches EOF."""
+        import signal
+        self.proc.send_signal(signal.CTRL_BREAK_EVENT if IS_WINDOWS else signal.SIGINT)
+        rc = self.proc.wait(30)
+        self.reader.join(30)
+        assert not self.reader.is_alive(), "the watched program outlived mc run --watch"
+        assert rc == 130, f"exit code {rc}\n{self.text()}"
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(30)
+
+
+def run_watch_test(tmp):
+    """`mc run --watch` restarts a still-running program when a source or
+    header changes, reports a program that exits or fails to compile, and
+    keeps watching."""
+    proj = tmp / "watch_proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "mc.toml").write_text('[project]\nname = "server"\n')
+    (proj / "src" / "label.h").write_text('#define LABEL "v1"\n')
+    (proj / "src" / "main.c").write_text(LOOP_C)
+    run = WatchedRun(["--", "arg"], proj)
+    try:
+        run.wait_for("v1 arg 2")
+        (proj / "src" / "label.h").write_text('#define LABEL "v2"\n')
+        run.wait_for("v2 arg 1")
+        assert "[mc] restarting (src/label.h changed)\n" in run.text(), run.text()
+        # Not a terminal: no clear-screen escape.
+        assert "\x1b[" not in run.text(), run.text()
+
+        (proj / "src" / "main.c").write_text("int main(void) { return 3; }\n")
+        run.wait_for("[mc] exited with code 3; waiting for changes")
+        assert "[mc] restarting (src/main.c changed)\n" in run.text(), run.text()
+        (proj / "src" / "main.c").write_text("int main(void) { return 3 }\n")
+        run.wait_for("[mc] exited with code 1; waiting for changes")
+        assert "main.c:1:" in run.text(), run.text()
+
+        # A new source file and the manifest are watched too.
+        mark = len(run.text())
+        (proj / "src" / "main.c").write_text(LOOP_C)
+        run.wait_for("v2 arg 0", since=mark)
+        (proj / "mc.toml").write_text('[project]\nname = "server"\n\n[build]\ndefines = ["EXTRA=1"]\n')
+        mark = len(run.text())
+        run.wait_for("[mc] restarting (mc.toml changed)", since=mark)
+        run.wait_for("v2 arg 0", since=mark)
+        run.interrupt()
+    finally:
+        run.close()
+
+
+def run_watch_file_test(tmp):
+    """Single-file `mc run --watch file.c -- args` restarts when the file or a
+    header it includes changes."""
+    work = tmp / "watch_file"
+    (work / "inc").mkdir(parents=True)
+    (work / "inc" / "label.h").write_text('#define LABEL "one"\n')
+    (work / "loop.c").write_text(LOOP_C.replace('"label.h"', '"inc/label.h"'))
+    run = WatchedRun(["loop.c", "--", "x"], work)
+    try:
+        run.wait_for("one x 1")
+        (work / "inc" / "label.h").write_text('#define LABEL "two"\n')
+        run.wait_for("two x 1")
+        assert "label.h changed)\n" in run.text(), run.text()
+        (work / "loop.c").write_text(LOOP_C.replace('"label.h"', '"inc/label.h"').replace("argv[1]", '"y"'))
+        run.wait_for("two y 1")
+        assert "[mc] restarting (loop.c changed)\n" in run.text(), run.text()
+        run.interrupt()
+    finally:
+        run.close()
+
 
 def project_mode_lib_test(tmp):
     """`mc build` (project mode) linking a vendored shared library via

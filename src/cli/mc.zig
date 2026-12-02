@@ -9,6 +9,7 @@ const runtime_pkg = @import("runtime");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
 const test_cmd = @import("test_cmd.zig");
+const run_watch = @import("run_watch.zig");
 const watch = @import("watch.zig");
 
 extern fn tcc_main(argc: c_int, argv: [*c][*c]u8) c_int;
@@ -24,6 +25,7 @@ const usage =
     \\  mc file.c [args]              Compile and run (JIT via tcc)
     \\  mc run file.c -- [args]       Compile and run
     \\  mc run [output] [-- args]     Build the mc.toml project in memory and run it
+    \\  mc run --watch [...]          Rerun on every change (project or file.c)
     \\  mc build [--locked]           Build the mc.toml project (reads [build])
     \\  mc add <git-url>              Add a URL package and generate mc.lock
     \\  mc update [git-url...]        Refresh URL package revisions in mc.lock
@@ -156,6 +158,9 @@ fn run(init: std.process.Init) !u8 {
     }
 
     if (eql(sub, "run")) {
+        if (try run_watch.stripWatchFlag(arena, args[2..], init.io)) |rest| {
+            return run_watch.run(arena, init.io, rest);
+        }
         const mode = parseRunArgs(args[2..], init.io) catch return commandUsage(init.io, run_usage);
         switch (mode) {
             .file => {},
@@ -180,9 +185,10 @@ fn exitCode(rc: c_int) u8 {
     return @truncate(@as(c_uint, @bitCast(rc)));
 }
 
-const run_usage =
+pub const run_usage =
     \\Usage: mc run [--locked] [output] [-- args...]   run the mc.toml project
     \\       mc run file.c [args...]                    run one file
+    \\       mc run --watch ...                         either; rerun on every change
     \\
 ;
 
@@ -211,8 +217,7 @@ pub const ProjectRunOptions = struct {
 pub fn parseRunArgs(args: []const [:0]const u8, io: ?Io) error{Usage}!RunMode {
     for (args) |a| {
         if (eql(a, "--")) break;
-        if (std.mem.endsWith(u8, a, ".c")) return .file;
-        if (io) |i| if (a.len > 0 and a[0] != '-' and isFile(i, a)) return .file;
+        if (isRunSourceArg(a, io)) return .file;
     }
     var opts: ProjectRunOptions = .{};
     for (args, 0..) |a, i| {
@@ -228,6 +233,14 @@ pub fn parseRunArgs(args: []const [:0]const u8, io: ?Io) error{Usage}!RunMode {
         }
     }
     return .{ .project = opts };
+}
+
+/// Whether an `mc run` argument names the source file of single-file mode:
+/// it ends in `.c` or names an existing file. `io` null skips the check.
+pub fn isRunSourceArg(a: []const u8, io: ?Io) bool {
+    if (std.mem.endsWith(u8, a, ".c")) return true;
+    if (io) |i| if (a.len > 0 and a[0] != '-' and isFile(i, a)) return true;
+    return false;
 }
 
 fn isFile(io: Io, path: []const u8) bool {
@@ -1054,6 +1067,7 @@ test "routes commands" {
     _ = lint_pkg;
     _ = lsp_pkg;
     _ = test_cmd;
+    _ = run_watch;
     _ = watch;
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
