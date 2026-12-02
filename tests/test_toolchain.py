@@ -635,6 +635,12 @@ def lsp_test(tmp):
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 1, diags
         assert "bad.h" in diags[0]["message"], diags
 
+        # TEST() bodies compile with MC_TEST, as under `mc test`, so their errors show.
+        in_test = '#include <mc/test.h>\nTEST(t) {\n    EXPECT_EQ(1, 1)\n}\n'
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": in_test}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 3, diags
+
         missing = client.request("textDocument/references", {})
         assert missing["error"]["code"] == -32601, missing
 

@@ -68,6 +68,7 @@ pub fn check(arena: std.mem.Allocator, opts: CompileOptions, path: ?[]const u8, 
     }
     for (opts.include_dirs) |dir| _ = tcc_add_include_path(state, try arena.dupeZ(u8, dir));
     for (opts.defines) |def| tcc_define_symbol(state, try arena.dupeZ(u8, def), null);
+    tcc_define_symbol(state, "MC_TEST", null); // compile TEST() bodies as `mc test` does, so they get diagnostics
     if (tcc_set_output_type(state, TCC_OUTPUT_OBJ) != 0) return error.TccInitFailed;
 
     // `#line` makes tcc report the document's own name instead of "<string>".
