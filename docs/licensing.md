@@ -38,7 +38,8 @@ and the LGPL-2.1 §2(a) change notices on modified files (see
 `tccelf.c` is unmodified again. Re-audited on 2026-12-02 for that merge:
 upstream added no runtime file. Of the runtime pieces in (b), it changed
 `lib/bcheck.c` (LGPL-2.1 header unchanged), `lib/bt-exe.c` (no header of its
-own; it compiles `src/tccrun.c`, which keeps its LGPL-2.1 header) and
+own; it compiles `src/tccrun.c`, which keeps its LGPL-2.1 header; mc no
+longer ships it, its `bt-exe.o` is first-party now) and
 `include/stdatomic.h` (Apache-2.0 WITH LLVM-exception header unchanged);
 `lib/va_list.c` also changed but mc does not ship it. `libtcc1.c`,
 `atomic.S`, `lib-arm64.c`, `tccdefs.h` and `win32/include/**` are unchanged,
@@ -124,12 +125,12 @@ the TinyCC repository root, first-party paths to this repository.
 | `src/runtime/lib/coverage.c` (`__store_test_coverage`) | MIT OR Apache-2.0 (first-party) | only with `-ftest-coverage` |
 | `src/runtime/lib/stackalloc-bound.S` (`__bound_alloca`) | MIT OR Apache-2.0 (first-party) | only with `-b` |
 | `src/runtime/lib/bt-log.c` (`bt-log.o`), `win32/bt-dll.c` (`bt-dll.o`) | MIT OR Apache-2.0 (first-party) | with `-bt`/`-b`: `bt-log.o` in executables, `bt-dll.o` in Windows DLLs |
+| `src/runtime/lib/bt-exe.c` with `bt/*` (`bt-exe.o`, the backtrace engine; replaces TinyCC's `lib/bt-exe.c`, which compiled `src/tccrun.c`) | MIT OR Apache-2.0 (first-party) | executables linked with `-bt` (or `-b`); not used by `mc run`/`mc test`, whose in-memory backtraces come from the tcc inside `mc` |
 | `src/runtime/lib/runmain.c` (`runmain.o`) | MIT OR Apache-2.0 (first-party) | only `mc run`/`mc test`/`-run`: runs in memory, nothing is distributed |
 | `lib/libtcc1.c` | GPL-2.0-or-later **with linking exception** (libgcc style) | long long / float conversion helpers (x86_64) |
 | `lib/atomic.S` (from GCC libatomic) | GPL-3.0-or-later **WITH GCC-exception-3.1** | atomic loads, stores and compare-exchange (`<stdatomic.h>` and the `__atomic_*` builtins) |
 | `lib/lib-arm64.c` | FSF all-permissive | arm64 (macOS/Linux) helpers |
 | `lib/bcheck.c` (`bcheck.o`) | LGPL-2.1 (explicit header) | only with `-b` (bounds checking) |
-| `lib/bt-exe.c` (`bt-exe.o`, includes `src/tccrun.c`) | LGPL-2.1 (explicit header in `tccrun.c`) | only executables linked with `-bt` (or `-b`); not used by `mc run`/`mc test`, whose in-memory backtraces come from the tcc inside `mc` |
 | `include/tccdefs.h` | no header, so LGPL-2.1 | included into every translation unit: macros, typedefs and declarations only (see below) |
 | `include/stdatomic.h` (derived from clang) | Apache-2.0 WITH LLVM-exception | macros and declarations |
 | `include/varargs.h`, `win32/include/**` (mingw-w64 headers) | public domain ("no copyright assigned") | Windows headers |
@@ -237,9 +238,10 @@ is only about the runtime pieces from table (b) that end up in your binary:
 
 - mc's own runtime (startup code, `__chkstk`, `alloca`, `__va_arg`, the bit
   builtins, atomic helpers, `__dso_handle`, the coverage writer, `bt-log.o`,
-  `bt-dll.o`) is MIT OR Apache-2.0, like the rest of mc. That covers
-  everything a program built without `-b`/`-bt` gets from the runtime
-  objects, apart from the exception-licensed files in the next point.
+  `bt-dll.o`, the `bt-exe.o` backtrace engine) is MIT OR Apache-2.0, like
+  the rest of mc. That covers everything a program built without `-b`
+  (with or without `-bt`) gets from the runtime objects, apart from the
+  exception-licensed files in the next point.
 - `libtcc1.c` (linking exception), `atomic.S` (GCC Runtime Library
   Exception) and `lib-arm64.c` (permissive) impose no conditions on the
   programs they are linked into.
@@ -250,17 +252,18 @@ is only about the runtime pieces from table (b) that end up in your binary:
   contributes. `stdatomic.h`'s LLVM exception waives attribution for
   compiled output. The standard headers (`stdarg.h`, `stddef.h`,
   `float.h`, ...) are mc's own.
-- **Review: `-b` and `-bt` executables.** Bounds checking (`-b`) links
-  TinyCC's `bcheck.o`, and an executable linked with `-bt` (or `-b`) gets
-  `bt-exe.o`, which compiles TinyCC's `tccrun.c` backtrace engine into the
-  program. Both are LGPL-2.1 without a linking exception, so a binary
-  distributed with them statically linked carries LGPL-2.1 §6 duties (ship
+- **Review: `-b` executables.** Bounds checking (`-b`) links TinyCC's
+  `bcheck.o`, which is LGPL-2.1 without a linking exception, so a binary
+  distributed with it statically linked carries LGPL-2.1 §6 duties (ship
   the LGPL notice and let recipients relink, for example by providing the
   program's object files). These are debugging builds; release builds
-  without `-b`/`-bt` do not contain them. A DLL built with `-bt`/`-b` gets
-  only mc's `bt-dll.o` and uses the engine in the executable that loads it.
-  `mc run` and `mc test` use `-bt` in memory only, with the engine inside
-  `mc`, so nothing is distributed.
+  without `-b` do not contain it. `-bt` alone links no TinyCC code: the
+  backtrace engine `bt-exe.o` is mc's own clean-room replacement, written
+  from a specification by an implementer who did not see TinyCC's sources.
+  A DLL built with `-bt`/`-b` gets only mc's `bt-dll.o` and uses the engine
+  (and checker) in the executable that loads it. `mc run` and `mc test` use
+  `-bt` in memory only, with the engine inside `mc`, so nothing is
+  distributed.
 - **Review: Windows `tcc_libm.h`.** Programs that call the math functions it
   implements inline get compiled musl-derived code, whose MIT license asks
   for its notice in copies of "substantial portions". Code that is not from
@@ -272,10 +275,10 @@ is only about the runtime pieces from table (b) that end up in your binary:
 
 ## Open items
 
-- **Review:** the LGPL runtime objects that remain, linked only with
-  `-b`/`-bt` (above): document it, replace `bt-exe.o` (a clean-room interface
-  description exists for it) and `bcheck.o`, or get an exception from the
-  TinyCC authors.
+- **Review:** the LGPL runtime object that remains, `bcheck.o`, linked only
+  with `-b` (above): replace it (a clean-room specification exists; `bt-exe.o`
+  was replaced from the same set) or get an exception from the TinyCC
+  authors.
 - **Review:** the §6(a)+(d) source-offer approach for the `mc` binary (above).
 - **Review:** files the TinyCC fork adds (`ztcc.zig`, `scripts/*.py`,
   `bench/**`) have no license header. The fork's README puts the repository

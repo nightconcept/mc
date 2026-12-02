@@ -19,7 +19,11 @@
   programs compiled with `mc tcc` that exercise mc's own runtime objects and
   headers (Windows startup/GUI/DLL entry, `__chkstk`, `alloca`/VLAs,
   `va_arg`, bit builtins, atomics, `float.h`/`tgmath.h`, `-run` exit
-  handling, `-ftest-coverage` output, `tcc_backtrace`). `python
+  handling, `-ftest-coverage` output, `tcc_backtrace`, and the backtrace
+  engine `bt-exe.o` of `-bt` executables: crash reports with stabs and
+  DWARF line info, call-line attribution, `-bt<N>` limits, skip prefixes,
+  threads, shared objects/DLLs, Windows exception codes, stack overflow,
+  corrupt frame chains and random line tables). `python
   tests/test_runtime.py` runs them alone after a build;
   `MC_KEEP_RUNTIME_TMP=1` keeps the work directory of a failed run.
 - **Both (`just test`)** — legacy first, then toolchain. Order matters:
