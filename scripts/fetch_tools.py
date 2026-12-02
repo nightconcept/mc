@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LLVM binary fetcher script for mc (ModC).
 
-Downloads clang-format, clang-tidy, and clangd binaries from LLVM
+Downloads the clang-format and clang-tidy binaries from LLVM
 GitHub releases into .tools/ (gitignored, used by CI cache and local work).
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = ROOT / ".tools"
-TOOLS = ["clang-format", "clang-tidy", "clangd"]
+TOOLS = ["clang-format", "clang-tidy"]
 
 
 def _get_github_headers():
