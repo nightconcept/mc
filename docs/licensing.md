@@ -18,7 +18,10 @@ packages, the runtime headers in `src/runtime/include/` (`<mc/test.h>`,
 Audited against TinyCC commit `da44b601fa08646b3dd06a0b7aff03dcbb958de2`
 (nightconcept/tinycc `mc` branch, `build.zig.zon` hash
 `N-V-__8AAO09RgB1lnVFXGTlWdy_VkdQiv0BL2Tw733FsEqg`, VERSION `0.9.28rc`),
-zig-toml `8685923e`, and Zig 0.16.0. Paths in the TinyCC rows are relative to
+zig-toml `8685923e`, and Zig 0.16.0. The current pin, commit
+`12e6851ffe0629436af1b40dbb7eac956c209d68` (fork branch `dev/0.1.0`), adds one
+change on top: `src/tccelf.c` emits a `PT_GNU_STACK` header, marked in the
+file as an mc fork change (LGPL-2.1 §2(a)); no licensing impact. Paths in the TinyCC rows are relative to
 the TinyCC repository root. A file is listed as "no header" when it has no
 license notice of its own. Those files fall under the project-wide license
 in `src/COPYING` (LGPL-2.1). The TinyCC file headers say "version 2 of the
