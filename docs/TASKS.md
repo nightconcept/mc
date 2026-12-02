@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Redesigned `mc test`: `*.test.c` anywhere plus inline `TEST` blocks in sources, type-generic checks, ASSERT from helpers, labelled failure output, per-test crash isolation, `--watch`, `-j` and a JUnit reporter.
 - [x] Added native `mc lsp` completion: ranked identifiers in scope, members after `.`/`->` via declared-type resolution, `#include` header names and directives.
 - [x] Fixed macOS shared-library loading (dyld rejects unsigned dylibs) by building tcc with `CONFIG_CODESIGN`; CI is green on Linux, macOS, Windows and the VS Code job.
 - [x] Added native `mc lsp` navigation: a Zig C indexer serving documentSymbol, workspace/symbol, definition and hover, with lazy per-file caching.

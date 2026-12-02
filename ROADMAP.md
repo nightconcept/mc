@@ -68,11 +68,12 @@ needs no external tools. The clangd bridge stays available behind
       a summary and exits non-zero on failure. Filters by name. See
       [docs/test.md](docs/test.md).
 - [x] `mc test` verified on Linux, macOS and Windows CI.
-- [~] Test ergonomics v2: `*.test.c` files anywhere (excluded from builds),
-      inline `TEST` blocks in source files (Zig/Rust style, stripped from
-      `mc build`), type-generic `EXPECT_*`/`ASSERT_*` via `_Generic`,
-      `ASSERT` from helpers, labelled actual/expected output with a failures
-      summary and timing, per-test crash isolation, `--watch`, parallel `-j`.
+- [x] Test ergonomics v2: `*.test.c` files anywhere (never built by
+      `mc build`), inline `TEST` blocks in source files (compiled away outside
+      `mc test`), type-generic `EXPECT_*`/`ASSERT_*`, `ASSERT` from helpers,
+      labelled actual/expected output with a failures summary and timing,
+      per-test crash isolation, `--watch`, parallel `-j`, JUnit reporter.
+- [ ] Per-test timeout (a hanging test blocks its runner).
 
 ### Shipping 0.1.0
 - [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
