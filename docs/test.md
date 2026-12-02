@@ -154,8 +154,8 @@ so its inline tests run too. Dependency sources and include roots come from
 `[build]` per key. `<mc/test_main.c>` from the runtime provides `main()`.
 
 One runner per file keeps `static` helpers and `TEST` names file-local and
-lets runners run in parallel. A runner that dies inside a test is relaunched
-after that test. Discovery skips hidden directories (`.git`, `.mccache`,
+lets runners run in parallel. A runner that dies inside a test, or is
+killed for running past the timeout, is relaunched after that test. Discovery skips hidden directories (`.git`, `.mccache`,
 `tests/.cache`), `node_modules`, and the root `bin/`.
 
 `--watch` polls the modification times of the project's `.c`/`.h` files and
