@@ -92,7 +92,8 @@ pub const Style = struct {
     indent_goto_labels: bool = true,
     indent_pp_directives: PPIndent = .none,
     pp_indent_width: i32 = -1,
-    indent_extern_block: bool = false,
+    /// null: AfterExternBlock (indent when BraceWrapping.AfterExternBlock is set).
+    indent_extern_block: ?bool = null,
     allow_short_functions: ShortFunctions = .all,
     allow_short_if: ShortIf = .never,
     allow_short_loops: bool = false,
@@ -563,7 +564,7 @@ fn applyOne(s: *Style, key: []const u8, v: Node, report: *Report) ApplyError!voi
         s.pp_indent_width = parseInt(i32, v) orelse return report.addBad(k, v);
     } else if (K.is(k, "IndentExternBlock")) {
         const e = scalarOf(v) orelse return report.addBad(k, v);
-        if (K.is(e, "Indent")) s.indent_extern_block = true else if (K.is(e, "NoIndent")) s.indent_extern_block = false else if (K.is(e, "AfterExternBlock")) s.indent_extern_block = false else return report.addBad(k, v);
+        if (K.is(e, "Indent")) s.indent_extern_block = true else if (K.is(e, "NoIndent")) s.indent_extern_block = false else if (K.is(e, "AfterExternBlock")) s.indent_extern_block = null else return report.addBad(k, v);
     } else if (K.is(k, "AllowShortFunctionsOnASingleLine")) {
         if (parseBool(v)) |b| {
             s.allow_short_functions = if (b) .all else .none;

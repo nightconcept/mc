@@ -406,16 +406,37 @@ const Engine = struct {
             }
             if (e.isP(e.i, ";") or e.isP(e.i, "{") or e.isP(e.i, "}") or e.kind(e.i) == .hash) break;
         }
-        if (e.isP(e.i, "{") and !e.style.brace_wrapping.after_case_label) {
+        if (e.isP(e.i, "{")) {
+            // A case block: its braces at the label's level (wrapped with
+            // AfterCaseLabel), its body one deeper.
             const open = e.i;
             e.toks[open].role = .block_lbrace;
-            e.i += 1;
-            const line = try e.finishLine(start, level, .switch_body);
-            try e.blockAfterOpen(.case_block, line, line, level, .body, open);
+            var header: u32 = undefined;
+            var line: u32 = undefined;
+            if (e.style.brace_wrapping.after_case_label) {
+                header = try e.addLine(start, open, level, .switch_body);
+                e.i = open + 1;
+                line = try e.finishLine(open, level, .switch_body);
+            } else {
+                e.i += 1;
+                line = try e.finishLine(start, level, .switch_body);
+                header = line;
+            }
+            try e.blockAfterOpen(.case_block, header, line, level, .body, open);
             if (e.isP(e.i, "}")) {
                 const close = e.i;
                 e.i += 1;
-                try e.closeBlockLine(close, level, .switch_body);
+                // `case X: { ... } break;` keeps the break on the `}` line
+                // (on its own line at the same level with
+                // AfterControlStatement: Always).
+                if (e.isW(e.i, "break")) {
+                    const wrap = e.style.brace_wrapping.after_control_statement == .always;
+                    if (wrap) _ = try e.finishLine(close, level, .switch_body);
+                    const brk = e.i;
+                    e.i += 1;
+                    if (e.isP(e.i, ";")) e.i += 1;
+                    _ = try e.finishLine(if (wrap) brk else close, level, .switch_body);
+                } else try e.closeBlockLine(close, level, .switch_body);
             }
             return;
         }
@@ -427,7 +448,8 @@ const Engine = struct {
     /// (returns its first token), or null at eof.
     fn blockAfterOpen(e: *Engine, bk: BlockKind, header_line: u32, open_line: u32, level: u32, ctx: Ctx, open_tok: u32) Error!void {
         _ = open_tok;
-        const inner: u32 = if (bk == .extern_c and !e.style.indent_extern_block) level else level + 1;
+        const indent_extern = e.style.indent_extern_block orelse e.style.brace_wrapping.after_extern_block;
+        const inner: u32 = if (bk == .extern_c and !indent_extern) level else level + 1;
         const bidx = e.blocks.items.len;
         try e.blocks.append(e.arena, .{ .kind = bk, .open_line = open_line, .header_line = header_line });
         try e.blockBody(inner, ctx);
@@ -484,6 +506,8 @@ const Engine = struct {
                 if (e.isP(c, ":") and !isKeyword(w)) {
                     e.toks[c].role = .label_colon;
                     e.i = c + 1;
+                    // `out:;` stays together.
+                    if (e.isP(e.i, ";")) e.i += 1;
                     const lvl: u32 = if (e.in_macro and ctx == .top) level else if (e.style.indent_goto_labels) level -| 1 else 0;
                     _ = try e.finishLine(t, lvl, ctx);
                     return;
@@ -821,7 +845,8 @@ const Engine = struct {
             }
             var after = j;
             while (e.isComment(after) and e.toks[after].t.nl_before == 0) after += 1;
-            if ((w.len >= 5 or fn_like) and isAllUpper(w) and !isKeyword(w) and e.toks[after].t.nl_before > 0 and
+            const newline = e.toks[after].t.nl_before > 0 or (e.in_macro and e.toks[after].t.esc_nl_before);
+            if ((w.len >= 5 or fn_like) and isAllUpper(w) and !isKeyword(w) and newline and
                 e.canStartLine(e.nextCode(after)) and after > first_code)
             {
                 e.i = j;
@@ -1106,6 +1131,9 @@ const Engine = struct {
                 depth -|= 1;
             } else if (std.mem.eql(u8, p, "*")) {
                 t.role = e.starRole(first, k, prev, ctx, stack[0..depth]);
+            } else if (std.mem.eql(u8, p, "&&") and !(prev != null and e.isOperandEnd(prev.?))) {
+                // `&&label`: the address of a label (GNU).
+                t.role = .unary;
             } else if (std.mem.eql(u8, p, "&") or std.mem.eql(u8, p, "-") or std.mem.eql(u8, p, "+")) {
                 t.role = if (prev != null and e.isOperandEnd(prev.?)) .binary else .unary;
             } else if (std.mem.eql(u8, p, "!") or std.mem.eql(u8, p, "~")) {
@@ -1141,6 +1169,14 @@ const Engine = struct {
                     return if (e.toks[k].t.ws_before) .none else .macro_lparen;
                 }
                 if (isCallLikeKeyword(w)) return .call_lparen;
+                // `LUA_API int(lua_close)(lua_State *L);`: a declarator name in
+                // parentheses (no space, as clang-format prints it).
+                if ((ctx == .top or ctx == .record) and stack.len == 0 and (isTypeWord(w) or !isKeyword(w)) and
+                    e.kind(e.nextCode(k + 1)) == .ident and e.isP(e.nextCode(e.nextCode(k + 1) + 1), ")") and
+                    e.isP(e.nextCode(e.nextCode(e.nextCode(k + 1) + 1) + 1), "(") and e.looksLikeDeclaration(first, k))
+                {
+                    return .decl_lparen;
+                }
                 // `T (*name)(args)`: a function pointer declarator after a type.
                 if (!isKeyword(w) and e.isP(e.nextCode(k + 1), "*")) {
                     if (e.matchingClose(k, end)) |c| if (e.nextIn(c, end)) |n| if (e.isP(n, "(")) return .fnptr_lparen;
@@ -1154,6 +1190,7 @@ const Engine = struct {
                 if (e.toks[pv].role == .cast_rparen) return e.castOrGroup(k, end);
                 // `(*fp)(int)`: a function pointer declarator's parameters.
                 const open = e.matchingOpen(first, pv);
+                if (open != null and e.toks[open.?].role == .decl_lparen) return .decl_lparen;
                 if (open != null and e.isP(open.? + 1, "*") and (ctx == .top or ctx == .record or e.looksLikeDeclaration(first, open.?))) {
                     return .decl_lparen;
                 }
@@ -1198,15 +1235,27 @@ const Engine = struct {
         if (close == k + 1) return .none;
         var has_type = false;
         var idents: u32 = 0;
+        var fn_ptr = false;
         var j = k + 1;
         while (j < close) : (j += 1) {
             if (e.isComment(j)) continue;
             if (e.kind(j) == .ident) {
                 const w = e.text(j);
                 if (isTypeWord(w)) has_type = true else if (isKeyword(w)) return .none else idents += 1;
+            } else if (e.isP(j, "(") and !fn_ptr and e.isP(e.nextCode(j + 1), "*")) {
+                // `(*)(params)`: a function pointer type.
+                var m = e.nextCode(j + 1);
+                while (e.isP(m, "*")) m = e.nextCode(m + 1);
+                if (!e.isP(m, ")")) return .none;
+                const params = e.nextCode(m + 1);
+                if (!e.isP(params, "(")) return .none;
+                const pc = e.matchingClose(params, close) orelse return .none;
+                if (e.nextCode(pc + 1) != close) return .none;
+                fn_ptr = true;
+                j = pc;
             } else if (!e.isP(j, "*")) return .none;
         }
-        const ends_star = e.isP(e.prevCode(k, close).?, "*");
+        const ends_star = fn_ptr or e.isP(e.prevCode(k, close).?, "*");
         const next = e.nextIn(close, end) orelse return .none;
         const nk = e.kind(next);
         const operand = nk == .ident or nk == .number or nk == .string or nk == .char;
@@ -1272,6 +1321,7 @@ const Engine = struct {
             .ident => {
                 const w = e.text(pv);
                 if (isTypeWord(w)) return .pointer;
+                if (e.isW(pv, "goto")) return .pointer; // clang-format: `goto *p`
                 if (isKeyword(w)) return .unary;
                 if (top == .cast_lparen) return .pointer;
                 const pp = e.prevCode(first, pv);
@@ -1369,8 +1419,9 @@ const Engine = struct {
         if (P.t.in_pp and k >= 2 and e.kind(k - 2) == .hash and pk == .ident) return 1;
         // Token pasting and stringizing glue: `a##b`, `#x`.
         if (C.t.in_pp and pk == .punct and ck == .punct and (eql(p, "#") or eql(p, "##")) and (eql(c, "#") or eql(c, "##"))) return e.origSpace(k);
+        if (C.t.in_pp and pk == .punct and eql(p, ",") and (eql(c, "#") or eql(c, "##"))) return 1;
         if (C.t.in_pp and (std.mem.eql(u8, c, "##") or std.mem.eql(u8, p, "##") or std.mem.eql(u8, p, "#"))) return 0;
-        if (C.t.in_pp and std.mem.eql(u8, c, "#")) return e.origSpace(k);
+        if (C.t.in_pp and std.mem.eql(u8, c, "#")) return if (pk == .punct and (eql(p, "(") or eql(p, "["))) 0 else 1;
         if (C.role == .macro_lparen) return 0;
         if (P.role == .macro_rparen) return 1;
         // `#define NAME (x)`: an object-like macro whose body starts with `(`.
@@ -1475,6 +1526,8 @@ const Engine = struct {
             };
         }
         if (C.role == .ternary_colon and P.role == .ternary_q) return 0;
+        // Empty asm operand lists: `asm("" ::: "memory")`.
+        if (ck == .punct and pk == .punct and eql(c, ":") and eql(p, ":")) return 0;
         if (C.role == .assign) return if (s.space_before_assignment_operators) 1 else 0;
         if (C.role == .binary or C.role == .ternary_q or C.role == .ternary_colon) return 1;
         if (P.role == .binary or P.role == .assign or P.role == .ternary_q or P.role == .ternary_colon) return 1;
@@ -1591,7 +1644,7 @@ const Engine = struct {
                             if (body < l.end) e.toks[body].role = .macro_rparen;
                             body += 1;
                         }
-                    } else body += 1;
+                    } else if (e.kind(body) == .ident) body += 1;
                     for (body..l.end) |bk| {
                         if (e.isP(@intCast(bk), "{")) e.toks[bk].role = .braced_lbrace;
                         if (e.isP(@intCast(bk), "}")) e.toks[bk].role = .braced_rbrace;
@@ -1623,16 +1676,16 @@ const Engine = struct {
             const wrapped = b.header_line != open;
             switch (b.kind) {
                 .function => {
-                    if (wrapped) {
-                        if (empty and !s.brace_wrapping.split_empty_function and close_simple and e.fitsJoined(open, close)) e.joinRange(open, close);
-                        continue;
-                    }
+                    // A short function goes on one line, its header too when
+                    // the `{` is wrapped (clang-format's LineJoiner), unless a
+                    // comment follows the `{`.
                     const allow_empty = s.allow_short_functions == .empty or s.allow_short_functions == .@"inline" or s.allow_short_functions == .all;
-                    if (empty and allow_empty and close_simple and e.fitsJoined(open, close)) {
-                        e.joinRange(open, close);
-                    } else if (single and s.allow_short_functions == .all and close_simple and e.fitsJoined(open, close) and
-                        !e.startsBlockish(e.lines.items[open + 1]))
-                    {
+                    const short = close_simple and ((empty and allow_empty) or
+                        (single and s.allow_short_functions == .all and !e.startsBlockish(e.lines.items[open + 1])));
+                    const brace_comment = wrapped and e.isComment(e.lines.items[open].end - 1);
+                    if (short and !brace_comment and e.fitsJoined(b.header_line, close)) {
+                        e.joinRange(b.header_line, close);
+                    } else if (wrapped and empty and !s.brace_wrapping.split_empty_function and close_simple and e.fitsJoined(open, close)) {
                         e.joinRange(open, close);
                     }
                 },
@@ -1792,7 +1845,9 @@ const Engine = struct {
         if (prev.t.kind == .line_comment) return true;
         const l = e.lines.items[t.line];
         const newline = t.t.nl_before > 0 or (t.t.esc_nl_before and l.in_macro);
-        if (!newline or l.joined) return false;
+        if (!newline) return false;
+        if (t.t.nl_before > 1 and k != l.first and e.style.max_empty_lines_to_keep > 0) return true;
+        if (l.joined) return false;
         if (prev.t.kind == .string and t.t.kind == .string and e.style.break_adjacent_string_literals) return true;
         return prev.t.kind == .block_comment;
     }

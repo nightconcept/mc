@@ -33,8 +33,7 @@ pub fn sort(arena: std.mem.Allocator, src: []const u8, path: []const u8, s: Styl
         const trimmed = std.mem.trim(u8, text, " \t");
         if (std.mem.indexOf(u8, trimmed, "clang-format off") != null and isComment(trimmed)) off = true;
         if (std.mem.indexOf(u8, trimmed, "clang-format on") != null and isComment(trimmed)) off = false;
-        var l: Line = .{ .text = text, .name = if (off) null else includeName(text), .blank = trimmed.len == 0 };
-        if (l.name) |n| l.priority = priority(n, path, s);
+        const l: Line = .{ .text = text, .name = if (off) null else includeName(text), .blank = trimmed.len == 0 };
         try lines.append(arena, l);
         try ends.append(arena, src[end..line_end]);
         pos = line_end;
@@ -44,6 +43,9 @@ pub fn sort(arena: std.mem.Allocator, src: []const u8, path: []const u8, s: Styl
     try out.ensureTotalCapacity(arena, src.len);
     var i: usize = 0;
     var changed = false;
+    // Only the first include block can hold the main header (clang-format's
+    // CheckMainHeader).
+    var first_block = true;
     while (i < lines.items.len) {
         if (lines.items[i].name == null) {
             try out.appendSlice(arena, lines.items[i].text);
@@ -66,6 +68,10 @@ pub fn sort(arena: std.mem.Allocator, src: []const u8, path: []const u8, s: Styl
         }
         j = last_include + 1;
         const block = lines.items[i..j];
+        for (block) |*l| if (l.name) |n| {
+            l.priority = priority(n, path, s, first_block);
+        };
+        first_block = false;
         var incs: std.ArrayList(Line) = .empty;
         for (block) |l| if (l.name != null) try incs.append(arena, l);
         const sorted = try arena.dupe(Line, incs.items);
@@ -143,8 +149,8 @@ fn includeName(line: []const u8) ?[]const u8 {
 
 /// The include's category priority under the preset's IncludeCategories;
 /// 0 for the main header of a `.c` file.
-fn priority(name: []const u8, path: []const u8, s: Style) u32 {
-    if (name[0] == '"' and isMainHeader(name, path)) return 0;
+fn priority(name: []const u8, path: []const u8, s: Style, check_main: bool) u32 {
+    if (check_main and name[0] == '"' and isMainHeader(name, path)) return 0;
     const inner = name[1 .. name.len - 1];
     switch (s.based_on) {
         .google, .chromium => {
