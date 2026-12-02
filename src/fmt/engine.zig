@@ -52,6 +52,8 @@ const Role = enum(u8) {
     ctrl_lparen,
     call_lparen,
     decl_lparen,
+    /// `(` of a function pointer declarator after a type name: `T (*f)(int)`.
+    fnptr_lparen,
     cast_lparen,
     cast_rparen,
     macro_lparen,
@@ -86,9 +88,12 @@ const Tok = struct {
     line: u32 = 0,
     /// The `)` of a control statement's condition.
     ctrl_rparen: bool = false,
+    /// Spaces before the `\` that ends the row before this token (a
+    /// line break inside a macro body); 0 = no backslash.
+    esc: u32 = 0,
 };
 
-const LineKind = enum { code, pp, comment };
+const LineKind = enum { code, pp, comment, dead };
 const Ctx = enum { top, body, record, enum_body, switch_body };
 
 const Line = struct {
@@ -105,6 +110,21 @@ const Line = struct {
     /// A declaration of several variables (`int *a, *b;`): clang-format
     /// keeps right-aligned pointers there whatever PointerAlignment says.
     multi_var: bool = false,
+    /// Part of a `#define` body parsed into lines (see `Macro`).
+    in_macro: bool = false,
+    /// A directive continued over several lines with `\`.
+    pp_multi: bool = false,
+};
+
+/// A `#define` whose body was parsed into lines of its own, as
+/// clang-format does: the head line (`#define NAME(args)`), then the body
+/// lines `[first, end)`, each a level deeper. The joiner puts a body of one
+/// line that fits back on the head line; otherwise every row but the last
+/// ends with an aligned `\`.
+const Macro = struct {
+    head: u32,
+    first: u32,
+    end: u32,
 };
 
 const BlockKind = enum { function, control, plain, record, enum_body, extern_c, case_block };
@@ -141,6 +161,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     try e.parse();
     e.resolveVerbatim();
     if (opts.lines) |r| e.restrictToLines(r);
+    e.macroVerbatim();
     try e.join();
     for (e.lines.items, 0..) |*l, k| {
         if (l.joined) continue;
@@ -150,6 +171,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     e.computeColumns();
     if (e.style.align_consecutive_macros.enabled) e.alignMacros();
     if (e.style.align_trailing_comments != .never) e.alignTrailingComments();
+    e.alignEscapedNewlines();
     return e.print();
 }
 
@@ -161,6 +183,9 @@ const Engine = struct {
     lines: std.ArrayList(Line) = .empty,
     blocks: std.ArrayList(Block) = .empty,
     shorts: std.ArrayList(ShortStmt) = .empty,
+    macros: std.ArrayList(Macro) = .empty,
+    /// Parsing a macro body: its `eod` ends the input.
+    in_macro: bool = false,
     /// Comment lines waiting for the level of the next code line.
     pending: std.ArrayList(u32) = .empty,
     /// Parser cursor.
@@ -192,7 +217,13 @@ const Engine = struct {
     }
 
     fn atEnd(e: *const Engine) bool {
-        return e.kind(e.i) == .eof;
+        return e.isEnd(e.i);
+    }
+
+    /// The end of the input, or of the macro body being parsed.
+    fn isEnd(e: *const Engine, k: u32) bool {
+        const tk = e.kind(k);
+        return tk == .eof or (e.in_macro and tk == .eod);
     }
 
     /// The next token at or after `k` that is not a comment.
@@ -346,6 +377,11 @@ const Engine = struct {
     fn commentLine(e: *Engine) Error!void {
         const start = e.i;
         e.i += 1;
+        // More comments on the same line stay with it (`/* @} */ /* x */`)
+        // unless code follows them there.
+        var j = e.i;
+        while (e.isComment(j) and e.toks[j].t.nl_before == 0) j += 1;
+        if (j > e.i and (e.toks[j].t.nl_before > 0 or e.isEnd(j) or e.kind(j) == .eod)) e.i = j;
         const idx = try e.addLineKind(start, e.i, 0, .top, .comment);
         try e.pending.append(e.arena, idx);
     }
@@ -414,16 +450,16 @@ const Engine = struct {
         if (e.isComment(t)) {
             const next = e.nextCode(t);
             const same_line = e.toks[t].t.kind == .block_comment and e.toks[t + 1].t.nl_before == 0 and
-                !e.isComment(t + 1) and e.kind(next) != .hash and e.kind(next) != .eof and !e.isP(next, "}");
+                !e.isComment(t + 1) and e.kind(next) != .hash and !e.isEnd(next) and !e.isP(next, "}");
             if (!same_line) return e.commentLine();
         }
         const k = e.nextCode(t);
-        if (e.kind(k) == .eof) {
+        if (e.isEnd(k)) {
             e.i = k;
             if (k > t) _ = try e.addLine(t, k, level, ctx);
             return;
         }
-        if (e.isP(k, "{")) {
+        if (e.isP(k, "{") and !(e.in_macro and e.bracedListAt(k))) {
             e.i = k + 1;
             e.toks[k].role = .block_lbrace;
             const line = try e.finishLine(t, level, ctx);
@@ -443,12 +479,12 @@ const Engine = struct {
             }
             if (std.mem.eql(u8, w, "do")) return e.doStatement(t, k, level, ctx);
             // A label: `name:` at the start of a statement in a body.
-            if (ctx == .body or ctx == .switch_body) {
+            if (ctx == .body or ctx == .switch_body or e.in_macro) {
                 const c = e.nextCode(k + 1);
                 if (e.isP(c, ":") and !isKeyword(w)) {
                     e.toks[c].role = .label_colon;
                     e.i = c + 1;
-                    const lvl: u32 = if (e.style.indent_goto_labels) level -| 1 else 0;
+                    const lvl: u32 = if (e.in_macro and ctx == .top) level else if (e.style.indent_goto_labels) level -| 1 else 0;
                     _ = try e.finishLine(t, lvl, ctx);
                     return;
                 }
@@ -483,9 +519,9 @@ const Engine = struct {
     }
 
     fn directive(e: *Engine, level: u32) Error!void {
-        _ = level;
         const start = e.i;
         const word = if (e.kind(start + 1) == .ident) e.text(start + 1) else "";
+        if (!e.in_macro and std.mem.eql(u8, word, "define") and try e.defineDirective(start, level)) return;
         const is_if = std.mem.startsWith(u8, word, "if");
         const is_else = std.mem.eql(u8, word, "else") or std.mem.startsWith(u8, word, "elif");
         const is_end = std.mem.eql(u8, word, "endif");
@@ -493,11 +529,125 @@ const Engine = struct {
         while (e.kind(e.i) != .eod and e.kind(e.i) != .eof) e.i += 1;
         if (e.kind(e.i) == .eod) e.i += 1;
         const idx = try e.addLineKind(start, e.i, 0, .top, .pp);
-        // A multi-line directive keeps its layout (no macro reformatting yet).
+        // A directive continued with `\` goes on one line if it fits (see
+        // `join`), else keeps its layout.
         for (start + 1..e.i) |k| if (e.toks[k].t.esc_nl_before or e.toks[k].t.nl_before > 0) {
-            e.lines.items[idx].verbatim = true;
+            if (e.toks[k].t.nl_before > 0 or e.splicesAt(@intCast(k)) or e.kind(@intCast(k)) == .pp_text) {
+                e.lines.items[idx].verbatim = true;
+            } else e.lines.items[idx].pp_multi = true;
         };
         if (is_if or is_else) e.pp_depth += 1;
+        // `#if 0` / `#if false`: clang-format leaves the branch as written.
+        if (std.mem.eql(u8, word, "if") and (std.mem.eql(u8, e.text(start + 2), "0") or e.isW(start + 2, "false"))) {
+            const dead = e.i;
+            var depth: u32 = 0;
+            while (e.kind(e.i) != .eof) : (e.i += 1) {
+                if (e.kind(e.i) != .hash or e.kind(e.i + 1) != .ident) continue;
+                const w = e.text(e.i + 1);
+                if (std.mem.startsWith(u8, w, "if")) depth += 1;
+                if (std.mem.eql(u8, w, "endif") or std.mem.eql(u8, w, "else") or std.mem.startsWith(u8, w, "elif")) {
+                    if (depth == 0) break;
+                    if (std.mem.eql(u8, w, "endif")) depth -= 1;
+                }
+            }
+            if (e.i > dead) {
+                const d = try e.addLineKind(dead, e.i, 0, .top, .dead);
+                e.lines.items[d].verbatim = true;
+            }
+        }
+    }
+
+    /// `#define NAME(args) body`: the body is parsed into lines like code
+    /// (clang-format's `parsePPDefine`). Returns false, consuming nothing,
+    /// for a define this cannot handle; it then stays one directive line.
+    fn defineDirective(e: *Engine, start: u32, level: u32) Error!bool {
+        var k = start + 2;
+        if (e.kind(k) != .ident) return false;
+        k += 1;
+        if (e.isP(k, "(") and !e.toks[k].t.ws_before) {
+            while (e.kind(k) != .eod and e.kind(k) != .eof and !e.isP(k, ")")) k += 1;
+            if (!e.isP(k, ")")) return false;
+            k += 1;
+        }
+        const body = k;
+        for (start + 1..body) |h| if (e.toks[h].t.esc_nl_before) return false;
+        var eod = body;
+        var has_code = false;
+        while (e.kind(eod) != .eod and e.kind(eod) != .eof) : (eod += 1) {
+            if (std.mem.indexOfScalar(u8, e.text(eod), '\n') != null) return false;
+            if (!e.isComment(eod)) has_code = true;
+            if (e.toks[eod].t.esc_nl_before and e.splicesAt(eod)) return false;
+        }
+        if (e.kind(eod) != .eod or !has_code) return false;
+
+        const head = try e.addLineKind(start, body, 0, .top, .pp);
+        const saved = e.pending;
+        e.pending = .empty;
+        e.in_macro = true;
+        e.i = body;
+        const first: u32 = @intCast(e.lines.items.len);
+        while (!e.atEnd()) {
+            if (e.isP(e.i, "}")) {
+                const s = e.i;
+                e.i += 1;
+                if (e.isP(e.i, ";")) e.i += 1;
+                _ = try e.finishLine(s, level + 1, .top);
+                continue;
+            }
+            try e.statement(level + 1, .top);
+        }
+        e.flushPending(level + 1);
+        e.in_macro = false;
+        e.pending = saved;
+        const end: u32 = @intCast(e.lines.items.len);
+        std.debug.assert(end > first);
+        for (e.lines.items[first..end]) |*l| l.in_macro = true;
+        // The directive's end belongs to the last body line.
+        e.lines.items[end - 1].end = eod + 1;
+        e.toks[eod].line = end - 1;
+        e.i = eod + 1;
+        try e.macros.append(e.arena, .{ .head = head, .first = first, .end = end });
+        return true;
+    }
+
+    /// In a macro body, whether the `{` at `k` opens a braced list (no `;`
+    /// inside, followed by the end of the body or `,`/`)`), as clang-format's
+    /// brace-kind guess decides; a block otherwise.
+    fn bracedListAt(e: *const Engine, k: u32) bool {
+        var depth: u32 = 0;
+        var j = k;
+        while (!e.isEnd(j)) : (j += 1) {
+            if (e.isP(j, ";")) return false;
+            if (e.isP(j, "{")) depth += 1;
+            if (e.isP(j, "}")) {
+                depth -= 1;
+                if (depth == 0) {
+                    const n = e.nextCode(j + 1);
+                    if (j == k + 1) return false;
+                    return e.isEnd(n) or e.isP(n, ",") or e.isP(n, ")");
+                }
+            }
+        }
+        return false;
+    }
+
+    /// Whether the backslash-newline before token `k` glues it to the
+    /// token before (no whitespace on either side): the two are one token
+    /// for the compiler, so the line must keep its layout.
+    fn splicesAt(e: *const Engine, k: u32) bool {
+        const st = e.toks[k].t.start;
+        if (st == 0 or e.src[st - 1] != '\n') return false;
+        var j: usize = st - 1;
+        while (j > 0 and (e.src[j] == '\n' or e.src[j] == '\r' or e.src[j] == ' ' or e.src[j] == '\t')) j -= 1;
+        // e.src[j] is the backslash; only characters that could merge into
+        // one token matter (`a\<nl>b`, `+\<nl>=`, `L\<nl>"s"`).
+        if (j == 0) return false;
+        const a = e.src[j - 1];
+        const b = e.src[st];
+        if (lex.isIdentChar(a)) return lex.isIdentChar(b) or b == '"' or b == '\'' or b == '.';
+        if (a == '.' and std.ascii.isDigit(b)) return true;
+        const ops = "+-*/%&|^<>=!.#:";
+        return std.mem.indexOfScalar(u8, ops, a) != null and std.mem.indexOfScalar(u8, ops, b) != null;
     }
 
     fn skipParens(e: *Engine) void {
@@ -682,7 +832,7 @@ const Engine = struct {
         while (true) {
             const k = e.i;
             const tk = e.kind(k);
-            if (tk == .eof) break;
+            if (e.isEnd(k)) break;
             if (tk == .hash) {
                 // A directive inside a statement: the statement keeps its
                 // original layout (marked verbatim), the directive is a line.
@@ -782,7 +932,7 @@ const Engine = struct {
 
     fn canStartLine(e: *const Engine, k: u32) bool {
         const tk = e.kind(k);
-        if (tk == .eof) return false;
+        if (e.isEnd(k)) return false;
         if (tk != .punct) return true;
         const p = e.text(k);
         return !(std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "->") or std.mem.eql(u8, p, "=") or
@@ -859,7 +1009,19 @@ const Engine = struct {
             };
             // A backslash-newline outside a directive may split a token
             // (`..\<newline>.` is `...`): keep such lines as written.
-            if (l.kind != .pp) for (l.first..l.end) |k| if (e.toks[k].t.esc_nl_before) {
+            if (l.kind != .pp and !l.in_macro) for (l.first..l.end) |k| if (e.toks[k].t.esc_nl_before) {
+                l.verbatim = true;
+            };
+        }
+    }
+
+    /// A macro is laid out as a whole or kept as written.
+    fn macroVerbatim(e: *Engine) void {
+        for (e.macros.items) |m| {
+            const any = for (e.lines.items[m.head..m.end]) |l| {
+                if (l.verbatim) break true;
+            } else false;
+            if (any) for (e.lines.items[m.head..m.end]) |*l| {
                 l.verbatim = true;
             };
         }
@@ -979,6 +1141,10 @@ const Engine = struct {
                     return if (e.toks[k].t.ws_before) .none else .macro_lparen;
                 }
                 if (isCallLikeKeyword(w)) return .call_lparen;
+                // `T (*name)(args)`: a function pointer declarator after a type.
+                if (!isKeyword(w) and e.isP(e.nextCode(k + 1), "*")) {
+                    if (e.matchingClose(k, end)) |c| if (e.nextIn(c, end)) |n| if (e.isP(n, "(")) return .fnptr_lparen;
+                }
                 if (isTypeWord(w)) return .none;
                 if (isKeyword(w)) return e.castOrGroup(k, end);
                 if ((ctx == .top or ctx == .record) and stack.len == 0 and e.looksLikeDeclaration(first, pv)) return .decl_lparen;
@@ -1117,9 +1283,12 @@ const Engine = struct {
                 }
                 if (stack.len == 0 and pp_starts) {
                     if (e.toks[k].t.in_pp) return .binary;
-                    _ = ctx;
                     return .pointer;
                 }
+                // `extern DECLSPEC T *SDLCALL f(void);`: outside functions a
+                // run of words before `*` is a declaration's type.
+                if (stack.len == 0 and (ctx == .top or ctx == .record) and !e.toks[k].t.in_pp and
+                    e.looksLikeDeclaration(first, k)) return .pointer;
                 // `sizeof(T *)`, `f(T *, int)`: a type in a parameter list.
                 if ((e.isP(after, ")") or e.isP(after, ",")) and pp != null and (e.isP(pp.?, "(") or e.isP(pp.?, ","))) return .pointer;
                 return .binary;
@@ -1190,15 +1359,18 @@ const Engine = struct {
         if (ck == .block_comment) {
             const nk = e.kind(k + 1);
             const trailing = nk == .eod or nk == .eof or e.toks[k + 1].t.nl_before > 0;
-            if (trailing) return s.spaces_before_trailing_comments;
+            // SpacesBeforeTrailingComments is for line comments only.
+            if (trailing) return 1;
             return e.origSpace(k);
         }
         if (pk == .block_comment) return e.origSpace(k);
         // Preprocessor directives.
         if (pk == .hash) return 0;
         if (P.t.in_pp and k >= 2 and e.kind(k - 2) == .hash and pk == .ident) return 1;
-        if (C.t.in_pp and (std.mem.eql(u8, c, "#") or std.mem.eql(u8, c, "##") or
-            std.mem.eql(u8, p, "#") or std.mem.eql(u8, p, "##"))) return e.origSpace(k);
+        // Token pasting and stringizing glue: `a##b`, `#x`.
+        if (C.t.in_pp and pk == .punct and ck == .punct and (eql(p, "#") or eql(p, "##")) and (eql(c, "#") or eql(c, "##"))) return e.origSpace(k);
+        if (C.t.in_pp and (std.mem.eql(u8, c, "##") or std.mem.eql(u8, p, "##") or std.mem.eql(u8, p, "#"))) return 0;
+        if (C.t.in_pp and std.mem.eql(u8, c, "#")) return e.origSpace(k);
         if (C.role == .macro_lparen) return 0;
         if (P.role == .macro_rparen) return 1;
         // `#define NAME (x)`: an object-like macro whose body starts with `(`.
@@ -1230,6 +1402,7 @@ const Engine = struct {
             switch (C.role) {
                 .ctrl_lparen => return if (s.space_before_parens == .never or
                     (s.space_before_parens == .custom and !s.sbp_after_control_statements)) 0 else 1,
+                .fnptr_lparen => return 1,
                 .call_lparen, .decl_lparen => {
                     if (pk == .ident or (pk == .punct and (eql(p, ")") or eql(p, "]")))) {
                         return switch (s.space_before_parens) {
@@ -1362,7 +1535,7 @@ const Engine = struct {
             if (t.t.kind == .eod or t.t.kind == .eof) continue;
             const s = e.text(k);
             if (std.mem.indexOfScalar(u8, s, '\n') != null) return null;
-            if (t.t.kind == .line_comment and k + 1 < end) return null;
+            if (t.t.kind == .line_comment and k + 1 < end and e.kind(k + 1) != .eod) return null;
             if (k > first) w += t.sp;
             w += textWidth(s);
         }
@@ -1394,7 +1567,7 @@ const Engine = struct {
         var k = l.end;
         while (k > l.first) {
             k -= 1;
-            if (!e.isComment(k)) return k;
+            if (!e.isComment(k) and e.kind(k) != .eod) return k;
         }
         return null;
     }
@@ -1425,11 +1598,15 @@ const Engine = struct {
                     }
                     if (body < l.end) e.annotate(body, l.end, .body);
                 },
-                .comment => {},
+                .comment, .dead => {},
             }
         }
         e.derivePointerAlignment();
         for (1..e.toks.len) |k| e.toks[k].sp = e.spaceBefore(@intCast(k));
+        for (e.lines.items, 0..) |*l, li| if (l.pp_multi and !l.verbatim) {
+            const w = e.joinedWidth(@intCast(li), @intCast(li));
+            if (w == null or (e.style.column_limit != 0 and e.indentOf(l.*) + w.? > e.style.column_limit)) l.verbatim = true;
+        };
 
         const s = e.style;
         for (e.blocks.items) |b| {
@@ -1465,6 +1642,11 @@ const Engine = struct {
                 },
                 .enum_body => {
                     if (!s.allow_short_enums or wrapped) continue;
+                    // An empty line inside keeps the enum expanded.
+                    const blank = for (e.lines.items[open + 1 .. close + 1]) |l| {
+                        if (e.toks[l.first].t.nl_before > 1) break true;
+                    } else false;
+                    if (blank) continue;
                     // A trailing comma keeps one enumerator per line.
                     if (close > open + 1) {
                         const last = e.lines.items[close - 1];
@@ -1492,11 +1674,34 @@ const Engine = struct {
             };
             if (!ok) continue;
             if (st.body_line != st.header_line + 1) continue;
+            // A comment ending the header keeps the body on its own line.
+            if (e.isComment(header.end - 1)) continue;
             const body = e.lines.items[st.body_line];
             if (e.startsBlockish(body)) continue;
             const lc = e.lastCode(body) orelse continue;
             if (!e.isP(lc, ";")) continue;
             if (e.fitsJoined(st.header_line, st.body_line)) e.joinRange(st.header_line, st.body_line);
+        }
+        // A macro body of one line goes on the `#define` line when it fits
+        // (clang-format's tryMergeSimplePPDirective). An enum is one line
+        // for clang-format (a braced list) once it is joined.
+        for (e.macros.items) |m| {
+            const one = m.end == m.first + 1 or blk: {
+                for (e.lines.items[m.first + 1 .. m.end]) |l| if (!l.joined) break :blk false;
+                const lc = e.lastCode(e.lines.items[m.first]) orelse break :blk false;
+                for (e.blocks.items) |b| if (b.open_line == m.first and b.kind == .enum_body) break :blk e.toks[lc].role == .block_lbrace;
+                break :blk false;
+            };
+            if (!one or e.lines.items[m.first].kind != .code) continue;
+            if (e.lines.items[m.head].verbatim) continue;
+            for (e.lines.items[m.first..m.end]) |*l| l.joined = false;
+            const w = e.joinedWidth(m.head, m.end - 1);
+            if (w != null and (s.column_limit == 0 or w.? <= s.column_limit)) {
+                e.joinRange(m.head, m.end - 1);
+            } else if (m.end > m.first + 1) {
+                // Undo: the enum stays joined on its own line.
+                e.joinRange(m.first, m.end - 1);
+            }
         }
     }
 
@@ -1532,12 +1737,7 @@ const Engine = struct {
         var k = first + 1;
         while (k < end) : (k += 1) {
             const t = e.toks[k];
-            const prev = e.toks[k - 1];
-            if (prev.t.kind == .line_comment and t.t.kind != .eod) must_break = true;
-            if (t.t.nl_before > 0 and !e.lines.items[t.line].joined) {
-                if (prev.t.kind == .string and t.t.kind == .string and e.style.break_adjacent_string_literals) must_break = true;
-                if (prev.t.kind == .block_comment and t.t.kind != .eod) must_break = true;
-            }
+            if (e.forcedBreak(k)) must_break = true;
             if (t.t.isComment() and std.mem.indexOfScalar(u8, e.text(k), '\n') != null) multi_line = true;
         }
         if (e.kind(first) == .block_comment and end > first + 1 and std.mem.indexOfScalar(u8, e.text(first), '\n') != null) multi_line = true;
@@ -1545,13 +1745,22 @@ const Engine = struct {
         const fits = width != null and (e.style.column_limit == 0 or indent + width.? <= e.style.column_limit);
         if (!must_break and !multi_line and fits) return;
         if (last != li) return; // joined lines always fit
-        // Keep the author's line breaks, moved with the line's indentation.
+        // A line that fits but must break (after a comment, between
+        // adjacent strings) breaks only there; otherwise it keeps the
+        // author's line breaks, moved with the line's indentation.
+        const forced_only = fits and !multi_line;
         const delta: i64 = @as(i64, indent) - @as(i64, e.toks[first].t.col);
         var over = false;
         var row_start = first;
+        // Output column after the previous token, and where the current run
+        // of adjacent string literals starts (later ones line up with it).
+        var cur: u32 = indent + textWidth(e.text(first));
+        var chain: u32 = indent;
         k = first + 1;
         while (k <= end) : (k += 1) {
-            const breaks = k < end and e.toks[k].t.kind != .eod and
+            const breaks = k < end and e.toks[k].t.kind != .eod and if (forced_only)
+                e.forcedBreak(k)
+            else
                 ((e.toks[k].t.nl_before > 0 or e.toks[k].t.esc_nl_before) and e.keepsBreak(first, k) or
                     e.toks[k - 1].t.kind == .line_comment);
             if (k == end or breaks) {
@@ -1560,11 +1769,32 @@ const Engine = struct {
                 const t = &e.toks[k];
                 t.nl = @min(t.t.nl_before, e.style.max_empty_lines_to_keep + 1);
                 if (t.nl == 0) t.nl = 1;
-                t.sp = @intCast(@max(0, @as(i64, t.t.col) + delta));
+                t.sp = if (t.t.kind == .string and e.kind(k - 1) == .string)
+                    chain
+                else
+                    @intCast(@max(0, @as(i64, t.t.col) + delta));
                 row_start = k;
-            }
+                cur = t.sp;
+            } else cur += e.toks[k].sp;
+            if (e.kind(k) == .string and e.kind(k - 1) != .string) chain = cur;
+            cur += textWidth(e.text(k));
         }
         if (over) e.overflow += 1;
+    }
+
+    /// A line break before `k` that formatting keeps even when the line
+    /// fits: after a line comment, after a block comment the author ended
+    /// the line with, and between adjacent strings on different lines.
+    fn forcedBreak(e: *const Engine, k: u32) bool {
+        const t = e.toks[k];
+        const prev = e.toks[k - 1];
+        if (t.t.kind == .eod) return false;
+        if (prev.t.kind == .line_comment) return true;
+        const l = e.lines.items[t.line];
+        const newline = t.t.nl_before > 0 or (t.t.esc_nl_before and l.in_macro);
+        if (!newline or l.joined) return false;
+        if (prev.t.kind == .string and t.t.kind == .string and e.style.break_adjacent_string_literals) return true;
+        return prev.t.kind == .block_comment;
     }
 
     /// In the fallback layout, whether the author's line break before `k`
@@ -1699,7 +1929,7 @@ const Engine = struct {
             const first_nl = e.toks[l.first].nl;
             if (li > 0 and first_nl > 1 and !a.across_empty_lines) e.alignSeq(&seq, &max_left, &max_right);
             if (l.kind == .comment and a.across_comments) continue;
-            const m = e.macroBody(l);
+            const m = e.macroBody(e.lineGroupEnd(@intCast(li)));
             if (m == null) {
                 e.alignSeq(&seq, &max_left, &max_right);
                 continue;
@@ -1710,7 +1940,7 @@ const Engine = struct {
             const end = e.lineGroupEnd(@intCast(li)).end;
             while (k < end) : (k += 1) {
                 if (k > m.? and e.toks[k].nl > 0) break;
-                right += e.toks[k].sp + e.tokenWidth(k);
+                right += e.toks[k].sp + e.firstLineWidth(k);
             }
             const new_left = @max(left, max_left);
             const new_right = @max(right, max_right);
@@ -1751,6 +1981,39 @@ const Engine = struct {
         if (k >= l.end or e.kind(k) == .eod or e.isComment(k)) return null;
         if (e.toks[k].sp == 0) return null;
         return k;
+    }
+
+    /// AlignEscapedNewlines: the `\` ending each row of a macro laid out
+    /// over several lines (clang-format's WhitespaceManager).
+    fn alignEscapedNewlines(e: *Engine) void {
+        const s = e.style;
+        const mode = s.align_escaped_newlines;
+        for (e.macros.items) |m| {
+            if (e.lines.items[m.head].verbatim) continue;
+            if (e.lines.items[m.first].joined) continue;
+            const first = e.lines.items[m.head].first;
+            const eod = e.lines.items[m.end - 1].end - 1;
+            var column: u32 = if (mode == .left or mode == .left_with_last_line) 0 else s.column_limit;
+            var k = first + 1;
+            while (k <= eod) : (k += 1) {
+                const last = k == eod;
+                if (!last and !e.rowStart(k)) continue;
+                const end = e.toks[k - 1].col + e.tokenWidth(k - 1);
+                if (!last or (mode == .left_with_last_line and (s.column_limit == 0 or end + 2 <= s.column_limit))) {
+                    column = @max(column, end + 2);
+                }
+            }
+            k = first + 1;
+            while (k < eod) : (k += 1) {
+                if (!e.rowStart(k)) continue;
+                const end = e.toks[k - 1].col + e.tokenWidth(k - 1);
+                e.toks[k].esc = if (mode == .dont_align or end + 1 > column) 1 else @max(1, column - end - 1);
+            }
+        }
+    }
+
+    fn rowStart(e: *const Engine, k: u32) bool {
+        return e.kind(k) != .eod and (e.toks[k].nl > 0 or e.isFirstOfLine(k));
     }
 
     fn isTrailingComment(e: *const Engine, k: u32) bool {
@@ -1913,6 +2176,9 @@ const Engine = struct {
                         gap = gap[n..];
                     }
                 }
+                // The `\r` of a CRLF before a directive's end is part of the
+                // line ending, which is printed later.
+                if (t.t.kind == .eod) gap = std.mem.trimEnd(u8, gap, "\r");
                 try appendNoCr(e.arena, &out, gap);
                 try appendNoCr(e.arena, &out, s);
                 col = lex.columnAfter(gap, col, e.style.tab_width);
@@ -1935,6 +2201,10 @@ const Engine = struct {
                 } else {
                     // Trailing blanks never survive a line break.
                     while (out.items.len > 0 and (out.items[out.items.len - 1] == ' ' or out.items[out.items.len - 1] == '\t')) out.items.len -= 1;
+                    if (t.esc > 0) {
+                        try out.appendNTimes(e.arena, ' ', t.esc);
+                        try out.append(e.arena, '\\');
+                    }
                     try out.appendNTimes(e.arena, '\n', @max(t.nl, 1));
                 }
                 try e.appendIndent(&out, t.level, t.sp, 0);
@@ -2008,34 +2278,54 @@ const Engine = struct {
     fn printBlockComment(e: *Engine, out: *std.ArrayList(u8), s: []const u8, orig_col: u32, new_col: u32) Error!void {
         if (std.mem.indexOfScalar(u8, s, '\n') == null) return out.appendSlice(e.arena, s);
         const tw = e.style.tab_width;
+        var lines: std.ArrayList([]const u8) = .empty;
         var it = std.mem.splitScalar(u8, s, '\n');
-        const first = it.next().?;
-        try out.appendSlice(e.arena, std.mem.trimEnd(u8, first, " \t\r"));
-        // Do all continuation lines start with `*` (decoration)?
-        var decorated = true;
-        var it2 = it;
-        while (it2.next()) |line| {
-            const body = std.mem.trimStart(u8, std.mem.trimEnd(u8, line, " \t\r"), " \t");
-            if (body.len == 0) continue;
-            if (body[0] != '*') decorated = false;
+        while (it.next()) |l| try lines.append(e.arena, std.mem.trimEnd(u8, l, " \t\r"));
+        const n = lines.items.len;
+        // The decoration (clang-format's BreakableBlockComment): "* " shrunk
+        // to what every continuation line starts with; an empty last line
+        // (just `*/`) does not count.
+        var deco: []const u8 = "* ";
+        for (lines.items[1..], 1..) |l, i| {
+            if (deco.len == 0) break;
+            const c = content(l, i + 1 == n);
+            if (i + 1 == n) {
+                if (c.len == 0) break;
+            } else if (c.len > 0 and std.mem.startsWith(u8, deco, c)) continue;
+            while (!std.mem.startsWith(u8, c, deco)) deco = deco[0 .. deco.len - 1];
         }
+        // `**` lines starting in the comment's own column keep the stars there.
+        var deco_off: u32 = 1;
+        if (n >= 2) {
+            const l1 = lines.items[1];
+            const body1 = std.mem.trimStart(u8, l1, " \t");
+            if (std.mem.startsWith(u8, content(l1, n == 2), "**") and lex.columnAfter(l1[0 .. l1.len - body1.len], 0, tw) == orig_col) deco_off = 0;
+        }
+        try out.appendSlice(e.arena, lines.items[0]);
         const delta: i64 = @as(i64, new_col) - @as(i64, orig_col);
-        while (it.next()) |raw| {
-            const line = std.mem.trimEnd(u8, raw, " \t\r");
+        for (lines.items[1..]) |line| {
             try out.append(e.arena, '\n');
             const body = std.mem.trimStart(u8, line, " \t");
             if (body.len == 0) continue;
             const ws = line[0 .. line.len - body.len];
-            const old_indent = lex.columnAfter(ws, 0, tw);
-            const indent: u32 = if (decorated and body[0] == '*' and delta != 0)
-                new_col + 1
-            else
-                @intCast(@max(0, @as(i64, old_indent) + delta));
-            if (delta == 0) {
+            if (deco.len > 0) {
+                try e.appendIndent(out, e.toks[0].level, new_col + deco_off, 0);
+            } else if (delta == 0) {
                 try out.appendSlice(e.arena, ws);
-            } else try e.appendIndent(out, e.toks[0].level, indent, 0);
+            } else {
+                const old_indent = lex.columnAfter(ws, 0, tw);
+                try e.appendIndent(out, e.toks[0].level, @intCast(@max(0, @as(i64, old_indent) + delta)), 0);
+            }
             try out.appendSlice(e.arena, body);
         }
+    }
+
+    /// A block comment line without its leading whitespace (and, on the
+    /// last line, without the closing `*/`).
+    fn content(line: []const u8, last: bool) []const u8 {
+        var c = std.mem.trimStart(u8, line, " \t");
+        if (last and std.mem.endsWith(u8, c, "*/")) c = c[0 .. c.len - 2];
+        return c;
     }
 };
 

@@ -138,7 +138,7 @@ pub fn tokenize(arena: std.mem.Allocator, src: []const u8, tab_width: u32) ![]To
             in_pp = true;
             pp_tokens = 0;
             i += 1;
-        } else if (in_pp and pp_tokens == 1 and pp_word != null and c == '<' and isIncludeWord(pp_word.?)) {
+        } else if (in_pp and c == '<' and ((pp_tokens == 1 and pp_word != null and isIncludeWord(pp_word.?)) or hasIncludeParen(src, toks.items))) {
             kind = .header;
             i = std.mem.indexOfScalarPos(u8, src, i, '>') orelse i;
             const eol = std.mem.indexOfScalarPos(u8, src, start, '\n') orelse src.len;
@@ -201,6 +201,16 @@ pub fn tokenize(arena: std.mem.Allocator, src: []const u8, tab_width: u32) ![]To
         }
     }
     return toks.items;
+}
+
+/// `__has_include(` just before: a `<header>` follows.
+fn hasIncludeParen(src: []const u8, toks: []const Token) bool {
+    if (toks.len < 2) return false;
+    const p = toks[toks.len - 1];
+    const w = toks[toks.len - 2];
+    if (p.kind != .punct or !std.mem.eql(u8, p.text(src), "(") or w.kind != .ident) return false;
+    const t = w.text(src);
+    return std.mem.eql(u8, t, "__has_include") or std.mem.eql(u8, t, "__has_include_next");
 }
 
 fn isIncludeWord(w: []const u8) bool {
