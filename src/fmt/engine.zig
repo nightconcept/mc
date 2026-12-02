@@ -1207,6 +1207,15 @@ const Engine = struct {
                 {
                     return .decl_lparen;
                 }
+                // `Sint64(SDLCALL *size)(T *p);`: a function pointer member
+                // with a calling convention macro.
+                if ((ctx == .top or ctx == .record) and stack.len == 0 and !isKeyword(w) and
+                    e.kind(e.nextCode(k + 1)) == .ident and e.isP(e.nextCode(e.nextCode(k + 1) + 1), "*"))
+                {
+                    const name = e.nextCode(e.nextCode(e.nextCode(k + 1) + 1) + 1);
+                    if (e.kind(name) == .ident and e.isP(e.nextCode(name + 1), ")") and e.isP(e.nextCode(e.nextCode(name + 1) + 1), "(") and
+                        e.looksLikeDeclaration(first, k)) return .decl_lparen;
+                }
                 // `T (*name)(args)`: a function pointer declarator after a type.
                 if (!isKeyword(w) and e.isP(e.nextCode(k + 1), "*")) {
                     if (e.matchingClose(k, end)) |c| if (e.nextIn(c, end)) |n| if (e.isP(n, "(")) return .fnptr_lparen;
