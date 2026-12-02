@@ -7,6 +7,7 @@
 //! 002-native-fmt.md).
 
 const std = @import("std");
+const stdio = @import("stdio");
 const builtin = @import("builtin");
 const toml = @import("toml");
 pub const engine = @import("engine.zig");
@@ -120,10 +121,10 @@ pub fn formatSource(io: std.Io, arena: std.mem.Allocator, project_root: []const 
 
 fn runNative(io: std.Io, project_root: []const u8, paths: []const []const u8, check_only: bool, to_stdout: bool, debug: bool, gpa: std.mem.Allocator) !u8 {
     var stderr_buf: [1024]u8 = undefined;
-    var stderr_w = std.Io.File.stderr().writer(io, &stderr_buf);
+    var stderr_w = stdio.stderr(io, &stderr_buf);
     const stderr = &stderr_w.interface;
     var stdout_buf: [4096]u8 = undefined;
-    var stdout_w = std.Io.File.stdout().writer(io, &stdout_buf);
+    var stdout_w = stdio.stdout(io, &stdout_buf);
     const stdout = &stdout_w.interface;
 
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -228,7 +229,7 @@ fn runClangFormat(
 ) !u8 {
     const clang_fmt = findTool(io, "clang-format", alloc, environ_map) catch {
         var buffer: [512]u8 = undefined;
-        var stderr = std.Io.File.stderr().writer(io, &buffer);
+        var stderr = stdio.stderr(io, &buffer);
         try stderr.interface.writeAll("mc fmt: clang-format not found on PATH or .tools/ (MC_FMT_ENGINE=clang-format)\n" ++
             "Run: just fetch-tools, or unset MC_FMT_ENGINE to use the native formatter\n");
         try stderr.interface.flush();

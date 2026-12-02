@@ -22,37 +22,41 @@ def zig_unit_tests():
     run([
         ZIG, "test",
         "--dep", "fmt", "--dep", "lint", "--dep", "lsp", "--dep", "runtime", "--dep", "toml", "--dep", "packages",
-        f"-Mroot={CLI_SRC}",
-        "--dep", "toml", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
-        "--dep", "toml", "--dep", "fmt", f"-Mlint={ROOT / 'src' / 'lint' / 'lint.zig'}",
-        "--dep", "toml", "--dep", "fmt", "--dep", "packages", f"-Mlsp={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        "--dep", "stdio", f"-Mroot={CLI_SRC}",
+        "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", f"-Mlint={ROOT / 'src' / 'lint' / 'lint.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", f"-Mlsp={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
+        f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
         "--dep", "toml", f"-Mpackages={ROOT / 'src' / 'packages' / 'packages.zig'}",
         f"-Mruntime={BUILD_DIR / 'runtime_embed.zig'}",
         "-lc",
     ])
-    # Tests only run for the root module, so the fmt, lint and lsp packages
-    # get their own runs.
+    # Tests only run for the root module, so the fmt, lint, lsp, packages and
+    # stdio modules get their own runs.
     run([
         ZIG, "test",
-        "--dep", "toml", f"-Mroot={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml", "--dep", "stdio", f"-Mroot={ROOT / 'src' / 'fmt' / 'format.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
+        f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
     ])
     run([
         ZIG, "test",
-        "--dep", "toml", "--dep", "fmt", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
-        "--dep", "toml", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "stdio", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
+        "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
+        f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
     ])
     run([
         ZIG, "test",
-        "--dep", "toml", "--dep", "fmt", "--dep", "packages", f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
-        "--dep", "toml", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml", "--dep", "fmt", "--dep", "packages", "--dep", "stdio", f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
+        "--dep", "toml", "--dep", "stdio", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
+        f"-Mstdio={ROOT / 'src' / 'stdio' / 'stdio.zig'}",
         "--dep", "toml", f"-Mpackages={ROOT / 'src' / 'packages' / 'packages.zig'}",
         "-lc",
     ])
@@ -62,6 +66,7 @@ def zig_unit_tests():
         "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
         f"-Mtoml_ext={toml_pkg}",
     ])
+    run([ZIG, "test", f"-Mroot={ROOT / 'src' / 'stdio' / 'stdio.zig'}"])
 
 
 def ensure_tools_available():

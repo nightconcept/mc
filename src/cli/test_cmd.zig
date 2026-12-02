@@ -23,6 +23,7 @@
 //! that one test.
 
 const std = @import("std");
+const stdio = @import("stdio");
 const builtin = @import("builtin");
 const Io = std.Io;
 const cli = @import("mc.zig");
@@ -70,7 +71,7 @@ pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
         _ = try runOnce(iter_arena.allocator(), io, env, opts, color);
 
         var out_buf: [256]u8 = undefined;
-        var out = stdout_file.writerStreaming(io, &out_buf);
+        var out = stdio.stdout(io, &out_buf);
         try out.interface.writeAll("\nWatching for changes (Ctrl+C to exit)...\n");
         try out.interface.flush();
 
@@ -378,10 +379,10 @@ fn hasInlineTests(io: Io, arena: std.mem.Allocator, path: []const u8) !bool {
 
 fn runOnce(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, opts: Options, color: bool) !u8 {
     var stderr_buf: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writerStreaming(io, &stderr_buf);
+    var stderr = stdio.stderr(io, &stderr_buf);
     const err_w = &stderr.interface;
     var stdout_buf: [16 * 1024]u8 = undefined;
-    var stdout = Io.File.stdout().writerStreaming(io, &stdout_buf);
+    var stdout = stdio.stdout(io, &stdout_buf);
     const out_w = &stdout.interface;
 
     const started = Io.Timestamp.now(io, .awake);

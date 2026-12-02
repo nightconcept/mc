@@ -26,6 +26,8 @@
   `server.zig`, `jsonrpc.zig`, `diagnostics.zig` via in-process libtcc, ...)
   — see `docs/lsp.md`
 - `src/toml/toml.zig` — `mc.toml` config parsing, shared by fmt/lint
+- `src/stdio/stdio.zig` — the streaming stdout/stderr writers (and stdin
+  reader) every command's terminal output goes through
 - `src/packages/packages.zig` — package manifests, URL Git resolution,
   shared immutable checkout cache, `mc.lock`, and resolved C source graphs
 - `editors/vscode/` — VS Code extension (TypeScript/npm, independent of the

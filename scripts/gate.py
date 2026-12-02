@@ -14,6 +14,7 @@ ZIG_SOURCES = [
     "src/fmt/format.zig",
     "src/lint/lint.zig",
     "src/lsp",
+    "src/stdio",
     "build.zig",
 ]
 

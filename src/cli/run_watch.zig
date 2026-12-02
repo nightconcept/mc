@@ -13,6 +13,7 @@
 //! closed, killing it, whenever this process ends, however it ends.
 
 const std = @import("std");
+const stdio = @import("stdio");
 const builtin = @import("builtin");
 const Io = std.Io;
 const cli = @import("mc.zig");
@@ -56,7 +57,7 @@ const Target = union(enum) {
 
 pub fn run(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     var err_buf: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writerStreaming(io, &err_buf);
+    var stderr = stdio.stderr(io, &err_buf);
     const err_w = &stderr.interface;
 
     const self_exe = try std.process.executablePathAlloc(io, arena);
@@ -101,7 +102,7 @@ pub fn run(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
 
         if (clear_screen) {
             var out_buf: [32]u8 = undefined;
-            var out = stdout_file.writerStreaming(io, &out_buf);
+            var out = stdio.stdout(io, &out_buf);
             try out.interface.writeAll("\x1b[2J\x1b[3J\x1b[H");
             try out.interface.flush();
         }

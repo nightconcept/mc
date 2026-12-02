@@ -2,6 +2,7 @@
 //! from the libtcc linked into mc. See docs/lsp.md.
 
 const std = @import("std");
+const stdio = @import("stdio");
 const builtin = @import("builtin");
 const project = @import("project.zig");
 const server_mod = @import("server.zig");
@@ -44,8 +45,8 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
 
     var in_buf: [64 * 1024]u8 = undefined;
     var out_buf: [64 * 1024]u8 = undefined;
-    var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
-    var stdout = std.Io.File.stdout().writerStreaming(io, &out_buf);
+    var stdin = stdio.stdin(io, &in_buf);
+    var stdout = stdio.stdout(io, &out_buf);
 
     // System headers for navigation through `#include <...>`: the mc
     // runtime's, as tcc searches them.

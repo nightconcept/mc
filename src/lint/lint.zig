@@ -4,6 +4,7 @@
 //! Adapted for C/clang-tidy diagnostics. Original: src/Error.zig, MIT © Don Isaac.
 
 const std = @import("std");
+const stdio = @import("stdio");
 const toml = @import("toml");
 const fmt_pkg = @import("fmt"); // for findTool
 pub const compdb = @import("compdb.zig");
@@ -31,7 +32,7 @@ pub fn run(ra: RunArgs) !u8 {
 
     if (ra.files.len == 0) {
         var buffer: [512]u8 = undefined;
-        var stderr = std.Io.File.stderr().writer(ra.io, &buffer);
+        var stderr = stdio.stderr(ra.io, &buffer);
         try stderr.interface.writeAll("mc lint: no files specified\n");
         try stderr.interface.flush();
         return 1;
@@ -43,7 +44,7 @@ pub fn run(ra: RunArgs) !u8 {
 
     const clang_tidy = fmt_pkg.findTool(ra.io, "clang-tidy", alloc, ra.environ_map) catch {
         var buffer: [512]u8 = undefined;
-        var stderr = std.Io.File.stderr().writer(ra.io, &buffer);
+        var stderr = stdio.stderr(ra.io, &buffer);
         try stderr.interface.writeAll("mc lint: clang-tidy not found on PATH or .tools/\nRun: just fetch-tools\n");
         try stderr.interface.flush();
         return 1;
@@ -145,7 +146,7 @@ fn runOnFile(
     };
 
     var buffer: [1024]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try reformatDiagnostics(&stderr.interface, raw_out, project_root, false, alloc);
     if (raw_err.len > 0) try stderr.interface.writeAll(raw_err);
     try stderr.interface.flush();

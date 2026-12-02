@@ -1,4 +1,5 @@
 const std = @import("std");
+const stdio = @import("stdio");
 const builtin = @import("builtin");
 const Io = std.Io;
 
@@ -38,7 +39,7 @@ fn run(init: std.process.Init) !u8 {
 
     if (args.len == 2 and (eql(args[1], "--version") or eql(args[1], "-V"))) {
         var buffer: [128]u8 = undefined;
-        var stdout = Io.File.stdout().writer(io, &buffer);
+        var stdout = stdio.stdout(io, &buffer);
         try stdout.interface.print("mc {s} (tcc {s})\n", .{ mc_version, tcc_version });
         try stdout.interface.flush();
         return 0;
@@ -212,7 +213,7 @@ fn helpCommand(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ
     if (rest.len > 1) return help.usageError(io, "", "'{s}' takes one command name", .{args[1]});
     const cmd = help.find(rest[0]) orelse {
         var buffer: [512]u8 = undefined;
-        var stderr = Io.File.stderr().writer(io, &buffer);
+        var stderr = stdio.stderr(io, &buffer);
         try help.writeUnknownCommand(&stderr.interface, "help", rest[0]);
         try stderr.interface.flush();
         return help.usage_exit;
@@ -277,7 +278,7 @@ fn requireManifest(io: Io, arena: std.mem.Allocator, cmd: []const u8) !?[]const 
     const toml_path = try std.fs.path.join(arena, &.{ root, "mc.toml" });
     if (fmt_pkg.fileExists(io, toml_path)) return root;
     var buffer: [256]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try stderr.interface.print("mc {s}: no mc.toml found in this directory or its parents\nRun `mc init` to create one.\n", .{cmd});
     try stderr.interface.flush();
     return null;
@@ -504,7 +505,7 @@ fn loadApplication(
 /// (default `bin/<name>[.exe]`) via the embedded tcc.
 fn projectBuild(arena: std.mem.Allocator, io: Io, cache: []const u8, env: *const std.process.Environ.Map, locked: bool) !u8 {
     var stderr_buf: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &stderr_buf);
+    var stderr = stdio.stderr(io, &stderr_buf);
     const err_w = &stderr.interface;
 
     var project = (try loadApplication(
@@ -564,7 +565,7 @@ fn buildOne(
     const rc = try callTcc(arena, tcc_argv.items);
     if (rc == 0) {
         var stdout_buf: [512]u8 = undefined;
-        var stdout = Io.File.stdout().writer(io, &stdout_buf);
+        var stdout = stdio.stdout(io, &stdout_buf);
         try stdout.interface.print("Built {s}\n", .{target_rel});
         try stdout.interface.flush();
     }
@@ -696,7 +697,7 @@ fn projectRun(
     opts: ProjectRunOptions,
 ) !u8 {
     var stderr_buf: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &stderr_buf);
+    var stderr = stdio.stderr(io, &stderr_buf);
     const err_w = &stderr.interface;
 
     var project = (try loadApplication(
@@ -758,9 +759,7 @@ fn threadLocalHint(arena: std.mem.Allocator, io: Io, cmd: []const u8, sources: [
         const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch continue;
         if (!try definesThreadLocal(arena, text)) continue;
         var buf: [256]u8 = undefined;
-        // Streaming: tcc has written to stderr already, and a positional
-        // writer would overwrite that when stderr is a file.
-        var stderr = Io.File.stderr().writerStreaming(io, &buf);
+        var stderr = stdio.stderr(io, &buf);
         try stderr.interface.print("{s}: note: thread-local variables can't run in memory (tcc -run); build with `{s}` and run the binary\n", .{ cmd, build_cmd });
         try stderr.interface.flush();
         return;
@@ -1129,7 +1128,7 @@ pub fn findProjectRoot(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
 
 fn runInit(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !u8 {
     var buffer: [512]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
 
     if (fmt_pkg.fileExists(io, "mc.toml")) {
         try stderr.interface.writeAll("mc init: mc.toml already exists\n");
@@ -1151,7 +1150,7 @@ fn initScaffold(
 ) !void {
     _ = allocator;
     var buffer: [512]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
 
     try Io.Dir.createDirPath(.cwd(), io, "src");
 
@@ -1210,7 +1209,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 /// Print a (non-usage) error `message` and return exit code 1.
 fn commandError(io: Io, message: []const u8) !u8 {
     var buffer: [512]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try stderr.interface.writeAll(message);
     try stderr.interface.flush();
     return 1;
@@ -1231,7 +1230,7 @@ pub fn packageError(io: Io, prefix: []const u8, err: anyerror) !u8 {
         else => @errorName(err),
     };
     var buffer: [512]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try stderr.interface.print("{s}: {s}\n", .{ prefix, message });
     if (err == error.GitFailed) if (packages_pkg.lastGitFailure()) |failure| {
         try writeGitFailure(&stderr.interface, failure);

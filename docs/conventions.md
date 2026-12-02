@@ -40,6 +40,13 @@ renders all of it, so a new command or flag is added there:
 - Exit codes: 0 success, 1 the command ran and failed (compile error, test
   failure, lint issue, missing `mc.toml`), 2 usage error. `mc run` exits
   with the program's own code.
+- Terminal output always goes through the shared helper in
+  `src/stdio/stdio.zig` (`stdio.stdout(io, &buf)`, `stdio.stderr(io, &buf)`,
+  `stdio.stdin(io, &buf)`), never `std.Io.File.stdout()/stderr().writer(...)`.
+  Its writers stream from the current offset; a positional `.writer` starts
+  at offset 0 and, when the stream is redirected to a file (`2> err.txt`,
+  `>> log`), overwrites what tcc, a child or an earlier writer put there.
+  `tests/test_toolchain.py` checks the sources for direct use.
 
 ## Change impact
 

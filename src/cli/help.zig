@@ -7,6 +7,7 @@
 //! command's help, on stderr, with exit code 2.
 
 const std = @import("std");
+const stdio = @import("stdio");
 const Io = std.Io;
 
 /// Exit code for a usage error (bad flag, missing or extra argument).
@@ -304,7 +305,7 @@ fn writeWrapped(w: *Io.Writer, text: []const u8, columns: usize) !void {
 /// Print `mc --help` to stdout.
 pub fn printTop(io: Io, version: []const u8) !u8 {
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = stdio.stdout(io, &buffer);
     try writeTop(&stdout.interface, version);
     try stdout.interface.flush();
     return 0;
@@ -313,7 +314,7 @@ pub fn printTop(io: Io, version: []const u8) !u8 {
 /// Print `mc <command> --help` to stdout.
 pub fn printCommand(io: Io, c: *const Command) !u8 {
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = stdio.stdout(io, &buffer);
     try writeCommand(&stdout.interface, c);
     try stdout.interface.flush();
     return 0;
@@ -323,7 +324,7 @@ pub fn printCommand(io: Io, c: *const Command) !u8 {
 /// An empty `cmd` is mc itself. Returns the usage exit code.
 pub fn usageError(io: Io, cmd: []const u8, comptime fmt: []const u8, args: anytype) !u8 {
     var buffer: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try writeUsageError(&stderr.interface, cmd, fmt, args);
     try stderr.interface.flush();
     return usage_exit;
@@ -338,7 +339,7 @@ pub fn writeUsageError(w: *Io.Writer, cmd: []const u8, comptime fmt: []const u8,
 /// `mc <word>` for a word that is neither a command nor a file to run.
 pub fn unknownCommand(io: Io, name: []const u8) !u8 {
     var buffer: [1024]u8 = undefined;
-    var stderr = Io.File.stderr().writer(io, &buffer);
+    var stderr = stdio.stderr(io, &buffer);
     try writeUnknownCommand(&stderr.interface, "", name);
     try stderr.interface.flush();
     return usage_exit;
