@@ -5,8 +5,8 @@
 // debug context record written by the linker; its generated constructor
 // hands the record to __bt_init and its destructor to __bt_exit. The
 // executable's __bt_init also installs the crash handlers. _tcc_backtrace
-// (called by bt-log.o's tcc_backtrace, and by the crash handlers through the
-// same path) walks the frame-pointer chain and prints one line per frame,
+// (called by bt-log.o's tcc_backtrace) and the crash handlers share one walk:
+// it follows the frame-pointer chain and prints one line per frame,
 // resolving code addresses through the records' stabs or DWARF line tables:
 //
 //     file.c:9: at f3: RUNTIME ERROR: invalid memory access
@@ -218,8 +218,9 @@ static void mcbt_trace(uintptr_t pc, uintptr_t fp, int pc_is_return, const char 
 
         // Next frame: every target keeps {previous frame pointer, return
         // address} at the frame pointer. Stacks grow down, so a sound chain
-        // only moves to higher, pointer-aligned addresses.
-        if (fp < MCBT_LOWEST_FRAME || (fp & (sizeof(void *) - 1)) != 0 || (newer && fp <= newer))
+        // only moves to higher, pointer-aligned, readable addresses.
+        if (fp < MCBT_LOWEST_FRAME || (fp & (sizeof(void *) - 1)) != 0 || (newer && fp <= newer) ||
+            !mcbt_frame_readable(fp))
             return;
         pc = ((const uintptr_t *)fp)[1];
         newer = fp;

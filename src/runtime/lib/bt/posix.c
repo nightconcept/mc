@@ -2,12 +2,13 @@
 // Linux/macOS part of the bt-exe.o engine: lock, fatal-signal handlers (included by bt-exe.c only).
 //
 // References: POSIX.1-2017 sigaction (SA_SIGINFO, SA_ONSTACK), sigaltstack,
-// pthread_sigmask, siginfo_t codes; Linux getcontext(3)/<sys/ucontext.h>
-// register names; Apple <mach/arm/_structs.h> / <mach/i386/_structs.h>
-// thread-state fields.
+// pthread_sigmask, siginfo_t codes; mincore (Linux and BSD man pages);
+// Linux getcontext(3)/<sys/ucontext.h> register names; Apple
+// <mach/arm/_structs.h> / <mach/i386/_structs.h> thread-state fields.
 
 #include <pthread.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/ucontext.h>
@@ -55,6 +56,28 @@ static int mcbt_is_entry_name(const char *name, size_t len)
     (void)name;
     (void)len;
     return 0;
+}
+
+// Whether the frame record at `fp` (two pointers) is mapped. Frame chains
+// through code built without frame pointers (the C library) can hold any
+// value; mincore reports unmapped pages as ENOMEM instead of faulting.
+static int mcbt_frame_readable(uintptr_t fp)
+{
+    static uintptr_t page_size;
+    unsigned char pages[2];
+    uintptr_t first, last;
+
+    if (!page_size) {
+        long n = sysconf(_SC_PAGESIZE);
+        page_size = n > 0 ? (uintptr_t)n : 4096;
+    }
+    first = fp & ~(page_size - 1);
+    last = (fp + 2 * sizeof(void *) - 1) & ~(page_size - 1);
+#ifdef __APPLE__
+    return mincore((void *)first, (size_t)(last - first + page_size), (char *)pages) == 0;
+#else
+    return mincore((void *)first, (size_t)(last - first + page_size), pages) == 0;
+#endif
 }
 
 // Program counter and frame pointer of the interrupted code.

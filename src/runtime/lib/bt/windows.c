@@ -66,6 +66,9 @@ void _exit(int status);
 #define MCBT_STACK_OVERFLOW 0xc00000fdu
 #define MCBT_BREAKPOINT 0x80000003u
 #define MCBT_SINGLE_STEP 0x80000004u
+#define MCBT_MEM_COMMIT 0x1000u
+#define MCBT_PAGE_NOACCESS 0x01u
+#define MCBT_PAGE_GUARD 0x100u
 // Stack kept in reserve for the handler after a stack overflow.
 #define MCBT_STACK_RESERVE (64 * 1024)
 
@@ -113,6 +116,22 @@ static void mcbt_adjust_base(struct mcbt_module *mod)
         return;
     load = (uintptr_t)info.allocation_base;
     mod->base = load - ((load - mod->base) & 0xffffffffu);
+}
+
+// Whether the frame record at `fp` (two pointers) can be read. Chains
+// through system code without frame pointers can hold any value.
+static int mcbt_readable_at(uintptr_t addr)
+{
+    struct mcbt_region_info info;
+
+    if (VirtualQuery((const void *)addr, &info, sizeof info) == 0)
+        return 0;
+    return info.state == MCBT_MEM_COMMIT && !(info.protect & (MCBT_PAGE_NOACCESS | MCBT_PAGE_GUARD));
+}
+
+static int mcbt_frame_readable(uintptr_t fp)
+{
+    return mcbt_readable_at(fp) && mcbt_readable_at(fp + 2 * sizeof(void *) - 1);
 }
 
 // Windows entry points other than main that also end a walk.
