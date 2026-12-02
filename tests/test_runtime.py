@@ -1698,6 +1698,30 @@ static void *churn(void *arg)
     }
     return arg;
 }
+static volatile int storm_stop, storm_hits;
+static void on_storm(int s)
+{
+    char local[8];
+    char *p = malloc(16);
+    p[0] = 1;
+    free(p);
+    memset(local, 0, sizeof local);
+    storm_hits += s == SIGUSR1;
+}
+static void *storm(void *arg)
+{
+    while (!storm_stop) {
+        char *p = malloc(64);
+        p[1] = 2;
+        free(p);
+        {
+            int n = 5 + (storm_hits & 3);
+            char v[n];
+            v[0] = 1;
+        }
+    }
+    return arg;
+}
 #endif
 int main(int argc, char **argv)
 {
@@ -1770,6 +1794,17 @@ int main(int argc, char **argv)
             pthread_join(t[i], 0);
         printf("threads ok\n");
     }
+    else if (!strcmp(w, "sigstorm")) {
+        pthread_t t;
+        int i;
+        signal(SIGUSR1, on_storm);
+        pthread_create(&t, 0, storm, 0);
+        for (i = 0; i < 20000; i++)
+            pthread_kill(t, SIGUSR1);
+        storm_stop = 1;
+        pthread_join(t, 0);
+        printf("sigstorm ok\n");
+    }
     else if (!strcmp(w, "fork")) {
         pthread_t t[4];
         int i, st = -1;
@@ -1830,7 +1865,9 @@ BCX_CLEAN = {"grow": "grow ok", "calloc_ovf": "calloc null", "malloc0": "malloc0
              "signal": "signal 1"}
 if not IS_WINDOWS:
     BCX_FATAL["builtin"] = "BCHECK: overlapping regions ........(0x?), ........(0x?) in memcpy"
+    # sigstorm: handlers that allocate interrupt a thread inside the checker.
     BCX_CLEAN.update({"sigign": "sigign ok", "sigaction": "sigaction 1 1 1", "threads": "threads ok",
+                      "sigstorm": "sigstorm ok",
                       "fork": "fork 0"})
 if IS_LINUX:
     BCX_CLEAN["getline"] = "getline ok"
@@ -1911,7 +1948,9 @@ def bcheck_env_test(ctx):
         assert res.returncode == 0 and any(re.fullmatch(r"BCHECK: leak: malloc 10 bytes at 0x[0-9a-f]+", line)
                                            for line in leaks), res.stderr
         res = env_run(prefix + "PRINT_STATISTIC", "grow")
-        assert res.returncode == 0 and "BCHECK: stat: malloc 1" in err_lines(res), res.stderr
+        # The C library may allocate too (stdio buffers on Linux).
+        assert res.returncode == 0 and any(re.fullmatch(r"BCHECK: stat: malloc [1-9]\d*", line)
+                                           for line in err_lines(res)), res.stderr
         assert "BCHECK: stat: realloc 1" in err_lines(res), res.stderr
         res = env_run(prefix + "PRINT_CALLS", "heap")
         calls = [line for line in err_lines(res) if "BCHECK call: " in line]
@@ -1999,7 +2038,8 @@ def bcheck_module_test(ctx):
     lib = "bclib.dll" if IS_WINDOWS else "libbc.so"
     write(d, "lib.c", BC_LIB_C)
     compile_ok(d, "-b", "-shared", "lib.c", "-o", lib)
-    exe = build_exe(d, "host", BC_HOST_C, "-b", *([] if IS_WINDOWS else ["-ldl"]))
+    # The host exports its checker to the library it loads (-rdynamic).
+    exe = build_exe(d, "host", BC_HOST_C, "-b", *([] if IS_WINDOWS else ["-ldl", "-rdynamic"]))
     target = lib if IS_WINDOWS else f"./{lib}"
     # Loaded, used, unloaded and loaded again (no stale regions in between).
     res = run([exe, target, "3"], d)

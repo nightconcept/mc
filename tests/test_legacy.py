@@ -114,8 +114,8 @@ def run_custom_recipe(name, tcc, runtime, tests_dir):
         return 0, out
 
     if name == "117_builtins":
-        # Runs in memory twice, without and with bounds checking; both runs
-        # must print the expected output.
+        # Runs in memory twice, without and with bounds checking; the
+        # expected output is the two runs' output in that order.
         outs = []
         for flags in ([], ["-b"]):
             r = subprocess.run([str(tcc), f"-B{runtime}", "-I", ".", *flags, "-run", f"{name}.c"], cwd=tests_dir,
@@ -123,7 +123,7 @@ def run_custom_recipe(name, tcc, runtime, tests_dir):
             if r.returncode != 0:
                 return r.returncode, r.stdout
             outs.append(r.stdout)
-        return 0, outs[0] if outs[0] == outs[1] else outs[0] + "\n--- with -b ---\n" + outs[1]
+        return 0, outs[0] + outs[1]
 
     raise ValueError(f"Unknown custom recipe for test {name}")
 
