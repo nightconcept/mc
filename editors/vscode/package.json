@@ -74,12 +74,12 @@
           "type": "string",
           "default": "mc",
           "scope": "machine-overridable",
-          "markdownDescription": "Path to the `mc` executable. A bare name (default `mc`) is looked up on `PATH` (`mc.exe` on Windows); a relative path is resolved against the workspace folder; `~` expands to the home directory."
+          "markdownDescription": "Path to the `mc` executable. A bare name (default `mc`) is looked up on `PATH` (`mc.exe` on Windows); a relative path is resolved against the workspace folder that contains the project; `~` expands to the home directory."
         },
         "mc.lsp.enabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Start `mc lsp` for C files in folders that contain `mc.toml`. Turn off to leave C language features to another extension (Microsoft C/C++, clangd)."
+          "markdownDescription": "Start `mc lsp` for C files in folders that contain `mc.toml` (one server per project, started when a file in it opens). Turn off to leave C language features to another extension (Microsoft C/C++, clangd)."
         },
         "mc.lsp.args": {
           "type": "array",
@@ -134,7 +134,7 @@
           },
           "cwd": {
             "type": "string",
-            "description": "Directory to run mc in. Defaults to the folder containing mc.toml."
+            "description": "Directory to run mc in. Defaults to the folder containing mc.toml (the shallowest one in the task's workspace folder)."
           }
         }
       }

@@ -1,130 +1,84 @@
-// Entry point: starts `mc lsp` (standard LSP over stdio) for C files in
-// folders that contain mc.toml, and registers the mc commands and tasks.
+// Entry point: runs one `mc lsp` (standard LSP over stdio) per mc project
+// (folder with mc.toml) in the workspace, and registers the mc commands,
+// tasks and status bar item.
 
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import {
-  LanguageClient,
-  type LanguageClientOptions,
-  type ServerOptions,
-  TransportKind,
-} from "vscode-languageclient/node";
+import { ClientManager } from "./clients.ts";
 import { notFoundMessage } from "./mcPath.ts";
-import { configuredMcPath, findMcRoots, pickMcRoot, resolveMc, rootForFile } from "./project.ts";
+import { configuredMcPath, ProjectRegistry, resolveMc } from "./project.ts";
 import { CURRENT_FILE, type McTaskCommand } from "./taskArgs.ts";
-import { createMcTask, MC_TASK_TYPE, McTaskProvider } from "./tasks.ts";
+import { createMcTask, createProjectTask, MC_TASK_TYPE, McTaskProvider } from "./tasks.ts";
 
 const DOCS_URL = "https://github.com/nightconcept/mc/blob/main/docs/editors.md";
 const CONFLICT_NOTICE_KEY = "mc.conflictNoticeDismissed";
 const CONFLICTING_EXTENSIONS = ["ms-vscode.cpptools", "llvm-vs-code-extensions.vscode-clangd"];
 
-let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
+let registry: ProjectRegistry;
+let clients: ClientManager | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   output = vscode.window.createOutputChannel("mc", { log: true });
-  context.subscriptions.push(output);
+  registry = new ProjectRegistry();
+  clients = new ClientManager(registry, {
+    output,
+    onNotFound: showNotFound,
+    onFirstStart: () => void maybeShowConflictNotice(context),
+  });
 
   context.subscriptions.push(
-    vscode.tasks.registerTaskProvider(MC_TASK_TYPE, new McTaskProvider()),
-    vscode.commands.registerCommand("mc.restartLanguageServer", () => restartClient(true)),
+    output,
+    registry,
+    clients,
+    vscode.tasks.registerTaskProvider(MC_TASK_TYPE, new McTaskProvider(registry)),
+    vscode.commands.registerCommand("mc.restartLanguageServer", () => restartServers()),
     vscode.commands.registerCommand("mc.build", () => runTask("build")),
     vscode.commands.registerCommand("mc.run", () => runTask("run")),
     vscode.commands.registerCommand("mc.runFile", () => runCurrentFile()),
     vscode.commands.registerCommand("mc.test", () => runTask("test")),
     vscode.commands.registerCommand("mc.init", () => initProject()),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("mc.path") || e.affectsConfiguration("mc.lsp")) void restartClient(false);
+      if (e.affectsConfiguration("mc.path") || e.affectsConfiguration("mc.lsp")) void clients?.restart();
     }),
   );
 
-  const watcher = vscode.workspace.createFileSystemWatcher("**/mc.toml");
-  context.subscriptions.push(
-    watcher,
-    watcher.onDidCreate(() => {
-      if (!client) void startClient(false);
-    }),
-    watcher.onDidDelete(async () => {
-      if ((await findMcRoots()).length === 0) await stopClient();
-    }),
-  );
-
-  // Don't block activation (and the commands/tasks above) on the server's
-  // initialize handshake.
-  void startClient(false).then(() => maybeShowConflictNotice(context));
+  // Servers start lazily per project as C files open; pick up the ones
+  // already open. Don't block activation on discovery or the handshakes.
+  void clients.ensureForOpenDocuments();
 }
 
 export async function deactivate(): Promise<void> {
-  await stopClient();
+  await clients?.stopAll();
 }
 
-function lspEnabled(): boolean {
-  return vscode.workspace.getConfiguration("mc").get<boolean>("lsp.enabled", true);
-}
-
-async function startClient(userInitiated: boolean): Promise<void> {
-  if (client || !lspEnabled()) return;
-  const root = await pickMcRoot();
-  if (!root) {
-    if (userInitiated) void vscode.window.showWarningMessage("mc: no mc.toml found in this workspace.");
+/** Restart every server, or just the active document's when several run. */
+async function restartServers(): Promise<void> {
+  if (!clients) return;
+  const running = clients.running();
+  const active = registry.active();
+  if (running.length > 1 && active && running.includes(active.root)) {
+    const picked = await vscode.window.showQuickPick(
+      [
+        { label: `Restart all ${running.length} mc language servers`, roots: undefined },
+        { label: `Restart the server for ${active.label}`, description: active.root, roots: [active.root] },
+      ],
+      { placeHolder: "Restart mc lsp" },
+    );
+    if (!picked) return;
+    await clients.restart(picked.roots);
     return;
   }
 
-  const mc = resolveMc(root);
-  if (!mc) {
-    showNotFound();
-    return;
+  await clients.restart();
+  if (clients.running().length > 0) return;
+  if ((await registry.all()).length === 0) {
+    void vscode.window.showWarningMessage("mc: no mc.toml found in this workspace.");
+  } else if (vscode.workspace.getConfiguration("mc").get<boolean>("lsp.enabled", true)) {
+    void vscode.window.showInformationMessage("mc: the language server starts when you open a C file in an mc project.");
   }
-
-  const args = ["lsp", ...vscode.workspace.getConfiguration("mc").get<string[]>("lsp.args", [])];
-  const serverOptions: ServerOptions = {
-    command: mc,
-    args,
-    transport: TransportKind.stdio,
-    options: { cwd: root },
-  };
-  const clientOptions: LanguageClientOptions = {
-    documentSelector: [
-      { scheme: "file", language: "c" },
-      // VS Code maps *.h to C++ by default; headers in an mc project are C.
-      { scheme: "file", language: "cpp", pattern: "**/*.h" },
-    ],
-    outputChannel: output,
-    workspaceFolder: vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)),
-  };
-
-  output.appendLine(`Starting ${mc} ${args.join(" ")} (cwd: ${root})`);
-  const next = new LanguageClient("mc", "mc", serverOptions, clientOptions);
-  client = next;
-  try {
-    await next.start();
-  } catch (err) {
-    client = undefined;
-    const msg = err instanceof Error ? err.message : String(err);
-    output.appendLine(`mc lsp failed to start: ${msg}`);
-    void vscode.window.showErrorMessage(`mc: language server failed to start: ${msg}`, "Show Output").then((pick) => {
-      if (pick) output.show();
-    });
-  }
-}
-
-async function stopClient(): Promise<void> {
-  const current = client;
-  client = undefined;
-  if (current) {
-    try {
-      await current.stop();
-    } catch (err) {
-      output.appendLine(`mc lsp stop failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-}
-
-async function restartClient(userInitiated: boolean): Promise<void> {
-  await stopClient();
-  await startClient(userInitiated);
 }
 
 function showNotFound(): void {
@@ -136,21 +90,23 @@ function showNotFound(): void {
   });
 }
 
+/** "mc: Build/Run/Test" on the active editor's project (else the only one, else a pick). */
 async function runTask(command: McTaskCommand): Promise<void> {
-  const root = await pickMcRoot();
+  const all = await registry.all();
   // Without a project, "mc: Run" can still run the C file being edited.
-  if (!root && command === "run") return runCurrentFile();
-  if (!root) {
+  if (all.length === 0 && command === "run") return runCurrentFile();
+  if (all.length === 0) {
     void vscode.window.showErrorMessage("mc: no mc.toml found in this workspace. Run \"mc: Init Project\" first.");
     return;
   }
-  if (!resolveMc(root)) {
+  const project = await registry.pick(`Project to ${command}`);
+  if (!project) return;
+  if (!resolveMc(project.root)) {
     showNotFound();
     return;
   }
-
   // `mc run` with no file builds and runs the whole project (mc.toml).
-  await vscode.tasks.executeTask(createMcTask({ type: MC_TASK_TYPE, command }, root));
+  await vscode.tasks.executeTask(createProjectTask({ type: MC_TASK_TYPE, command }, project, all));
 }
 
 /** `mc run <active file>`: one C file, without reading mc.toml. */
@@ -160,8 +116,7 @@ async function runCurrentFile(): Promise<void> {
     void vscode.window.showErrorMessage("mc: open a C file to run.");
     return;
   }
-  const dir = path.dirname(active.uri.fsPath);
-  const root = rootForFile(await findMcRoots(), active.uri.fsPath) ?? dir;
+  const root = (await registry.ownerOfAsync(active.uri))?.root ?? path.dirname(active.uri.fsPath);
   if (!resolveMc(root)) {
     showNotFound();
     return;
@@ -233,13 +188,14 @@ async function initProject(): Promise<void> {
   }
 
   void vscode.window.showInformationMessage(`mc: initialized ${kind.value} in ${dir}.`);
+  // Don't wait for the file watcher: the new project should own src/main.c now.
+  await registry.refresh();
   const main = path.join(dir, "src", "main.c");
   if (fs.existsSync(main)) await vscode.window.showTextDocument(vscode.Uri.file(main));
-  if (!client) await startClient(false);
 }
 
 async function maybeShowConflictNotice(context: vscode.ExtensionContext): Promise<void> {
-  if (!client || context.globalState.get<boolean>(CONFLICT_NOTICE_KEY)) return;
+  if (context.globalState.get<boolean>(CONFLICT_NOTICE_KEY)) return;
   const present = CONFLICTING_EXTENSIONS.filter((id) => vscode.extensions.getExtension(id));
   if (present.length === 0) return;
   const pick = await vscode.window.showInformationMessage(
