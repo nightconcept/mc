@@ -74,13 +74,13 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added native `mc lsp` document/range formatting and quick fixes (add missing project #include, insert missing ';').
 - Embedded a Windows manifest in `mc.exe`: long-path aware (>260-char sources compile when LongPathsEnabled=1) and UTF-8 active code page for non-ASCII paths.
 - Added `mc run --watch` (shared watcher with `mc test`), and fixed `mc add` on deep Windows cache paths with Git's error output in failures.
 - Added native `mc lsp` inactive `#if` regions (via a tcc preprocessor probe), multiple errors per check and token-narrowed error ranges.
 - Fixed tcc-built shared libraries failing to load on glibc >= 2.41 by emitting PT_GNU_STACK (tinycc fork `dev/0.1.0`, pinned by commit).
 - Added VS Code multi-root support: one `mc lsp` per `mc.toml` project, per-project tasks with project-relative problem paths, and a status bar item.
 - Added native `mc lsp` semantic tokens (full/delta/range), parameter inlay hints, folding and selection ranges.
-- Added project-mode `mc run` (build and JIT-run the `mc.toml` project, output selection, args, deps, vendored libs) and a per-test timeout for `mc test`.
 
 ## Engineering Standards
 

@@ -64,8 +64,10 @@ needs no external tools. The clangd bridge stays available behind
 - [x] Phase 5b (part 2) — inactive `#if` regions greyed out (probe through
       tcc's own preprocessor), up to 5 errors per check (re-compiles with the
       failing function blanked), token-narrowed error ranges.
-- [ ] Phase 5b (rest) — formatting and code actions (via `mc fmt`/`mc lint`
-      once those drop clang tools), type-aware member lookup, errors outside
+- [x] Formatting/range formatting (clang-format behind a swappable backend)
+      and quick fixes (add missing project `#include`, insert missing `;`).
+- [ ] Phase 5b (rest) — lint fix-its as code actions (after native lint),
+      type-aware member lookup, errors outside
       function bodies / more than one per function. See
       [docs/lsp.md](docs/lsp.md).
 

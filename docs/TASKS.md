@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added native `mc lsp` document/range formatting and quick fixes (add missing project #include, insert missing ';').
 - [x] Embedded a Windows manifest in `mc.exe`: long-path aware (>260-char sources compile when LongPathsEnabled=1) and UTF-8 active code page for non-ASCII paths.
 - [x] Added `mc run --watch` (shared watcher with `mc test`), and fixed `mc add` on deep Windows cache paths with Git's error output in failures.
 - [x] Added native `mc lsp` inactive `#if` regions (via a tcc preprocessor probe), multiple errors per check and token-narrowed error ranges.
