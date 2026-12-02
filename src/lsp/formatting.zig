@@ -2,13 +2,14 @@
 //! open buffer's text (not the file on disk) and turn its output into
 //! line-based TextEdits.
 //!
-//! The formatter sits behind `Tool`, a tagged union with one backend today
-//! (clang-format, the tool `mc fmt` runs). When `mc fmt` gets its own
-//! formatter, it becomes another case here and the server code stays the
-//! same: it only sees `format` and `lineEdits`.
+//! The formatter sits behind `Tool`, a tagged union: mc's native formatter
+//! (the one `mc fmt` runs, in-process) or, with MC_FMT_ENGINE=clang-format,
+//! an external clang-format. The server code only sees `format` and
+//! `lineEdits`.
 
 const std = @import("std");
 const ctoken = @import("ctoken.zig");
+const fmt_pkg = @import("fmt");
 
 /// How long one formatter run may take before it is killed.
 pub const timeout_ms: i64 = 5000;
@@ -19,11 +20,14 @@ pub const timeout_ms: i64 = 5000;
 pub const max_diff_cells: usize = 4 * 1024 * 1024;
 
 pub const Tool = union(enum) {
+    /// mc's own formatter (src/fmt), run in-process.
+    native,
     /// The clang-format executable at this path (found like `mc fmt` finds it).
     clang_format: []const u8,
 
     pub fn name(self: Tool) []const u8 {
         return switch (self) {
+            .native => "mc fmt",
             .clang_format => "clang-format",
         };
     }
@@ -34,8 +38,11 @@ pub const Request = struct {
     /// The document's path: picks the language and, for a `file` style, the
     /// `.clang-format` to use. Need not exist (untitled buffers).
     path: []const u8,
-    /// A clang-format `--style` value, as `mc fmt` resolves it.
-    style: []const u8,
+    /// A clang-format `--style` value, as `mc fmt` resolves it (clang-format
+    /// only; the native formatter resolves the style itself).
+    style: []const u8 = "",
+    /// The project root, for the native formatter's style lookup.
+    project_root: []const u8 = ".",
     /// Only reformat these 1-based lines (inclusive); null = everything.
     lines: ?[2]u32 = null,
     /// Working directory for the tool (the project root).
@@ -53,7 +60,15 @@ pub const Outcome = union(enum) {
 /// tool, a crash, a non-zero exit or a timeout comes back as `.failed`.
 pub fn format(tool: Tool, arena: std.mem.Allocator, io: std.Io, req: Request) error{OutOfMemory}!Outcome {
     return switch (tool) {
+        .native => native(arena, io, req),
         .clang_format => |exe| clangFormat(exe, arena, io, req),
+    };
+}
+
+fn native(arena: std.mem.Allocator, io: std.Io, req: Request) error{OutOfMemory}!Outcome {
+    return switch (try fmt_pkg.formatSource(io, arena, req.project_root, req.path, req.text, req.lines)) {
+        .formatted => |f| .{ .formatted = f.text },
+        .unsafe => .{ .failed = "mc fmt: internal error: formatting would change the code; nothing was changed" },
     };
 }
 
@@ -365,6 +380,17 @@ test "rangeLines: whole-line selections stop before the end line" {
     try std.testing.expectEqual([2]u32{ 2, 3 }, rangeLines(.{ .line = 1, .character = 4 }, .{ .line = 2, .character = 1 }));
     try std.testing.expectEqual([2]u32{ 2, 2 }, rangeLines(.{ .line = 1, .character = 0 }, .{ .line = 2, .character = 0 }));
     try std.testing.expectEqual([2]u32{ 4, 4 }, rangeLines(.{ .line = 3, .character = 0 }, .{ .line = 3, .character = 0 }));
+}
+
+test "format: the native formatter formats a buffer and a line range" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = "int f(void){\nint x=1;\nint  y=2;\nreturn x+y;\n}\n";
+    const whole = try format(.native, arena, std.testing.io, .{ .text = text, .path = "mc-no-such-dir/x.c", .project_root = "mc-no-such-dir" });
+    try std.testing.expectEqualStrings("int f(void) {\n    int x = 1;\n    int y = 2;\n    return x + y;\n}\n", whole.formatted);
+    const ranged = try format(.native, arena, std.testing.io, .{ .text = text, .path = "mc-no-such-dir/x.c", .project_root = "mc-no-such-dir", .lines = .{ 3, 3 } });
+    try std.testing.expectEqualStrings("int f(void){\nint x=1;\n    int y = 2;\nreturn x+y;\n}\n", ranged.formatted);
 }
 
 test "format: a tool that can't be started is a failure, not an error" {

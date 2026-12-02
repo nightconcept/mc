@@ -7,7 +7,7 @@
 //! completion (complete.zig), references, highlights and rename (refs.zig),
 //! signature help (signature.zig), semantic tokens (semantic.zig), inlay
 //! hints (inlay.zig) and folding/selection ranges (folding.zig) run on the
-//! symbol index in index.zig. Formatting (formatting.zig) runs an external
+//! symbol index in index.zig. Formatting (formatting.zig) runs mc's
 //! formatter on the buffer; code actions (codeaction.zig) are quick fixes for
 //! the server's own diagnostics. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
@@ -678,12 +678,13 @@ pub const Server = struct {
         }
         const root = self.index.cfg.project_root;
         const io = self.index.io;
-        const style = try fmt_pkg.resolveStyle(io, root, arena);
+        const style = if (tool == .clang_format) try fmt_pkg.resolveStyle(io, root, arena) else "";
         const path = doc.path orelse try std.fs.path.join(arena, &.{ root, "untitled.c" });
         const outcome = try formatting.format(tool, arena, io, .{
             .text = doc.text,
             .path = path,
             .style = style,
+            .project_root = root,
             .lines = lines,
             .cwd = if (fmt_pkg.fileExists(io, root)) root else null,
         });
@@ -892,8 +893,8 @@ const max_workspace_symbols = 500;
 /// Most "Add #include" fixes offered for one undeclared name.
 const max_include_fixes = 5;
 
-const no_formatter_message = "formatting needs clang-format, which mc lsp did not find on PATH or in .tools/ " ++
-    "when it started (install clang-format or run `just fetch-tools` in an mc checkout, then restart the server)";
+const no_formatter_message = "formatting needs clang-format (MC_FMT_ENGINE=clang-format), which mc lsp did not find on PATH " ++
+    "or in .tools/ when it started (install clang-format, or unset MC_FMT_ENGINE to use mc's own formatter, then restart the server)";
 
 const CodeAction = struct {
     title: []const u8,

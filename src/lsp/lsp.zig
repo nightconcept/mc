@@ -71,11 +71,19 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
         .package_sources = cfg.package_sources,
     });
     defer server.deinit();
-    // Formatting runs clang-format, found the way `mc fmt` finds it. Looked
-    // up once: the capability is advertised only when it is there.
-    const clang_format = fmt_pkg.findTool(io, "clang-format", gpa, env) catch null;
+    // Formatting runs mc's native formatter, like `mc fmt`. With
+    // MC_FMT_ENGINE=clang-format it runs clang-format instead, found the way
+    // `mc fmt` finds it, once: the capability is advertised only when it is
+    // there.
+    var clang_format: ?[]const u8 = null;
     defer if (clang_format) |p| gpa.free(p);
-    if (clang_format) |p| server.formatter = .{ .clang_format = p };
+    switch (fmt_pkg.engineFromEnv(env)) {
+        .native => server.formatter = .native,
+        .clang_format => {
+            clang_format = fmt_pkg.findTool(io, "clang-format", gpa, env) catch null;
+            if (clang_format) |p| server.formatter = .{ .clang_format = p };
+        },
+    }
     return server.run(&stdin.interface);
 }
 
