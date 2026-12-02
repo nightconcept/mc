@@ -71,7 +71,9 @@ needs no external tools. The clangd bridge stays available behind
 - [x] Packaged `.vsix` built in CI (Linux job, `mc-vscode` artifact);
       Marketplace publishing is a later, manual decision.
 - [x] Project-mode run: "mc: Run" runs the `mc.toml` project via `mc run`.
-- [ ] Multi-root workspaces (one server per `mc.toml`).
+- [x] Multi-root workspaces: one `mc lsp` per `mc.toml` (nested projects:
+      innermost wins), per-project tasks with correct problem paths, status
+      bar with project and mc version.
 
 ### Testing: `mc test` and a test library
 - [x] Embedded header-only test library (`#include <mc/test.h>`):
@@ -98,6 +100,9 @@ needs no external tools. The clangd bridge stays available behind
 - [ ] Merge `dev/0.1.0` into `main` via one reviewed PR, then re-enable the
       Release workflow (GitHub disabled it for inactivity) so its first run
       publishes `v0.1.0`.
+
+- [ ] Merge tinycc fork branch `dev/0.1.0` (PT_GNU_STACK fix) into the
+      fork's `mc` branch; `build.zig.zon` pins it by commit meanwhile.
 
 ### Licensing
 - [x] First-party code (cli, lsp, packages, runtime `mc/` headers, VS Code

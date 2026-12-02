@@ -9,6 +9,8 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Fixed tcc-built shared libraries failing to load on glibc >= 2.41 by emitting PT_GNU_STACK (tinycc fork `dev/0.1.0`, pinned by commit).
+- [x] Added VS Code multi-root support: one `mc lsp` per `mc.toml` project, per-project tasks with project-relative problem paths, and a status bar item.
 - [x] Added native `mc lsp` semantic tokens (full/delta/range), parameter inlay hints, folding and selection ranges.
 - [x] Added project-mode `mc run` (build and JIT-run the `mc.toml` project, output selection, args, deps, vendored libs) and a per-test timeout for `mc test`.
 - [x] Fixed `mc lsp` treating 8.3 short and long spellings of a path as different files (Windows CI duplicate references) by canonicalizing the project root and document paths.
