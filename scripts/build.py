@@ -145,6 +145,12 @@ def build(cpu=DEFAULT_CPU):
     if os_name == "linux":
         triplet = {"x86_64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}[arch]
         driver_defines = [f'-DCONFIG_TRIPLET="{triplet}"']
+    elif os_name == "darwin":
+        # Current macOS dyld refuses to load an unsigned dylib ("missing code
+        # signature"), so tcc must sign what it links. CONFIG_CODESIGN makes
+        # tccmacho.c run `codesign -f -s -` (ad-hoc, no identity) on every
+        # Mach-O it writes; /usr/bin/codesign ships with base macOS.
+        driver_defines = ["-DCONFIG_CODESIGN"]
 
     # On Windows the runtime lib is self-compiled below by tcc, which (PE target)
     # only searches {B}/include (= compiler_dir/include, tcc's arch headers:
