@@ -68,21 +68,27 @@ int WinMain(void *instance, void *prev, char *cmdline, int show);
 #define mc_gui_envp _environ
 #endif
 
-static int mc_gui_call(const mc_gchar *first_arg)
+// nCmdShow: the show mode from STARTUPINFO when the launcher set one,
+// SW_SHOWDEFAULT otherwise.
+static int mc_gui_show_mode(void)
 {
-    static const mc_gchar empty[1] = { 0 };
     struct mc_startup_info info;
-    mc_gchar *full, *cmdline = MC_NULL;
-    int show, status;
 
     info.cb = sizeof info;
     mc_get_startup_info(&info);
-    show = (info.flags & MC_STARTF_USESHOWWINDOW) ? info.show_window : MC_SW_SHOWDEFAULT;
+    return (info.flags & MC_STARTF_USESHOWWINDOW) ? info.show_window : MC_SW_SHOWDEFAULT;
+}
 
-    // lpCmdLine is the command line minus the program name. Find where the
-    // first argument starts in the raw line (keeping an opening quote), so
-    // the remaining arguments keep their original quoting.
-    full = mc_get_command_line();
+// lpCmdLine is the command line minus the program name. Find where the
+// first argument starts in the raw line (keeping an opening quote), so the
+// remaining arguments keep their original quoting. Without arguments it is
+// a freshly allocated empty string.
+static mc_gchar *mc_gui_command_line(const mc_gchar *first_arg)
+{
+    static const mc_gchar empty[1] = { 0 };
+    mc_gchar *full = mc_get_command_line();
+    mc_gchar *cmdline = MC_NULL;
+
     if (first_arg && full) {
         cmdline = mc_strstr(full, first_arg);
         if (cmdline && cmdline > full && cmdline[-1] == '"')
@@ -90,6 +96,14 @@ static int mc_gui_call(const mc_gchar *first_arg)
     }
     if (!cmdline)
         cmdline = mc_strdup(empty);
+    return cmdline;
+}
+
+static int mc_gui_call(const mc_gchar *first_arg)
+{
+    int show = mc_gui_show_mode();
+    mc_gchar *cmdline = mc_gui_command_line(first_arg);
+    int status;
 
     _controlfp(MC_PC_53, MC_MCW_PC);
     mc_run_ctors(__argc, mc_gui_argv, mc_gui_envp);
