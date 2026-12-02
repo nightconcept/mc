@@ -123,6 +123,8 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+      - name: Third-party notices up to date
+        run: npm run check-notices
       - name: Test
         run: npm test
       - name: Package
