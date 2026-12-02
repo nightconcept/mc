@@ -3,8 +3,8 @@
 //! time, and buffers changed by a burst of messages are compiled once the
 //! burst has been read (see `run`).
 //!
-//! Navigation (documentSymbol, workspace/symbol, definition, hover) runs on
-//! the symbol index in index.zig. New features add a capability in
+//! Navigation (documentSymbol, workspace/symbol, definition, hover) and
+//! completion (complete.zig) run on the symbol index in index.zig. New features add a capability in
 //! `InitializeResult` and a case in `dispatchRequest`.
 
 const std = @import("std");
@@ -14,6 +14,7 @@ const diagnostics = @import("diagnostics.zig");
 const uri_mod = @import("uri.zig");
 const index_mod = @import("index.zig");
 const csyntax = @import("csyntax.zig");
+const complete = @import("complete.zig");
 
 const Value = std.json.Value;
 
@@ -28,6 +29,8 @@ pub const Server = struct {
     /// URIs whose diagnostics are stale (opened/changed since last publish).
     dirty: std.StringArrayHashMapUnmanaged(void) = .empty,
     state: State = .uninitialized,
+    /// The client renders snippet completions (from `initialize`).
+    snippets: bool = false,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
 
@@ -118,6 +121,8 @@ pub const Server = struct {
                 return jsonrpc.writeError(self.out, arena, id, .invalid_request, "initialize sent twice");
             }
             self.state = .running;
+            const item_caps = field(field(field(field(params, "capabilities"), "textDocument"), "completion"), "completionItem");
+            self.snippets = field(item_caps, "snippetSupport") == .bool and field(item_caps, "snippetSupport").bool;
             return jsonrpc.writeResult(self.out, arena, id, initializeResult());
         }
         if (std.mem.eql(u8, method, "shutdown")) {
@@ -129,6 +134,7 @@ pub const Server = struct {
             .{ "workspace/symbol", workspaceSymbol },
             .{ "textDocument/definition", definition },
             .{ "textDocument/hover", hover },
+            .{ "textDocument/completion", completion },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -270,6 +276,18 @@ pub const Server = struct {
             .contents = .{ .kind = "markdown", .value = md.items },
             .range = rangeOf(at.view.file, found.ident.start, found.ident.end),
         });
+    }
+
+    fn completion(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const ctx = field(params, "context");
+        // CompletionTriggerKind.TriggerCharacter = 2.
+        const trigger: ?u8 = if (intField(ctx, "triggerKind") == 2) blk: {
+            const ch = stringField(ctx, "triggerCharacter") orelse break :blk null;
+            break :blk if (ch.len == 1) ch[0] else null;
+        } else null;
+        const list = try complete.complete(arena, &self.index, &self.docs, at.view, at.offset, .{ .snippets = self.snippets, .trigger = trigger });
+        return jsonrpc.writeResultWith(self.out, arena, id, list, .{ .emit_null_optional_fields = false });
     }
 
     fn markDirty(self: *Server, uri: []const u8) !void {
@@ -425,6 +443,11 @@ const InitializeResult = struct {
         workspaceSymbolProvider: bool = true,
         definitionProvider: bool = true,
         hoverProvider: bool = true,
+        completionProvider: struct {
+            /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
+            triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
+            resolveProvider: bool = false,
+        } = .{},
     } = .{},
     serverInfo: struct { name: []const u8 = "mc" } = .{},
 };
@@ -494,7 +517,7 @@ test "lifecycle: initialize, shutdown, exit" {
 
     try std.testing.expectEqualStrings("", try h.send("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
 
-    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/completion\",\"params\":{}}");
+    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/references\",\"params\":{}}");
     try std.testing.expect(std.mem.indexOf(u8, unknown, "\"id\":\"x\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "-32601") != null);
 
@@ -592,4 +615,40 @@ test "navigation requests on an open buffer" {
         \\{"jsonrpc":"2.0","id":6,"method":"textDocument/hover","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":0,"character":0}}}
     );
     try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":null}", nothing);
+}
+
+test "completion request: members and snippets" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try h.send(
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, init_resp,
+        \\"completionProvider":{"triggerCharacters":[".",">","\"","<","/"],"resolveProvider":false}
+    ) != null);
+    try std.testing.expect(h.server.snippets);
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":1,
+        \\"text":"struct P { int x; };\nint twice(int v);\nint main(void) { struct P p; p.\n;\n tw\n}\n"}}}
+    );
+    const members = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":31},"context":{"triggerKind":2,"triggerCharacter":"."}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":2,"result":{"isIncomplete":false,"items":[{"label":"x","kind":5,"detail":"int x","sortText":"0000","textEdit":{"range":{"start":{"line":2,"character":31},"end":{"line":2,"character":31}},"newText":"x"}}]}}
+    , members);
+    const call = try h.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":4,"character":3},"context":{"triggerKind":1}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, call,
+        \\{"label":"twice","kind":3,"detail":"int twice(int v)","sortText":"0000","insertTextFormat":2,"textEdit":{"range":{"start":{"line":4,"character":1},"end":{"line":4,"character":3}},"newText":"twice($1)"}}
+    ) != null);
+    // A `>` that is not `->` offers nothing.
+    const gt = try h.send(
+        \\{"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":4,"character":3},"context":{"triggerKind":2,"triggerCharacter":">"}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":4,"result":{"isIncomplete":false,"items":[]}}
+    , gt);
 }
