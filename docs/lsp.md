@@ -10,11 +10,12 @@ does, and is only offered when clang-format is found (see
 [Formatting](#formatting)).
 
 ```sh
-mc lsp            # native server (default)
-mc lsp --clangd   # legacy clangd bridge (needs clangd on PATH or in .tools/)
+mc lsp            # language server on stdio
+mc lsp --help     # usage
 ```
 
-`--stdio` is accepted and ignored (stdio is the only transport). Point an
+`--stdio` is accepted and ignored (stdio is the only transport); any other
+argument is an error. Point an
 editor's generic LSP client at `mc lsp` for C files; the server finds the
 project by walking up from its working directory to the nearest `mc.toml`.
 
@@ -57,12 +58,11 @@ session because the stream can't be resynchronized.
 
 All code lives in `src/lsp/`:
 
-- `lsp.zig`: entry point, argument parsing (`--clangd`), and building the
-  compile options from the project config.
+- `lsp.zig`: entry point, argument parsing, and building the compile
+  options from the project config.
 - `project.zig`: finds the `mc.toml` root and reads `[build]`
   (`include_dirs`, `defines`, `sources`) plus the include roots and sources of
-  locked URL packages (`src/packages`). Both the native server and the clangd
-  bridge use it.
+  locked URL packages (`src/packages`).
 - `jsonrpc.zig`: `Content-Length` framing and response/notification writers.
 - `server.zig`: lifecycle state machine, request/notification dispatch,
   document sync, and publishing diagnostics.
@@ -96,8 +96,6 @@ All code lives in `src/lsp/`:
   line diff that turns its output into `TextEdit`s.
 - `codeaction.zig`: matching diagnostics to quick fixes, the `#include`
   insertion point and spelling, the `;` position.
-- `clangd.zig`: the legacy bridge. It writes `.mccache/compile_commands.json`
-  and proxies stdio to clangd.
 
 The server runs on one thread. It handles a single message at a time, and
 diagnostics for changed buffers are computed once there is no more buffered
@@ -652,7 +650,6 @@ implementation.
 - Each document is checked on its own. Other open buffers are not used as
   header overrides, so an unsaved edit to a header is not seen by the files
   that include it until it is saved.
-- `[lsp] clangd_args` in `mc.toml` only applies to `--clangd`.
 - Definition and hover work on names, not types. `p->x` finds every member
   named `x` in the searched files, not just the members of `p`'s struct
   (completion does resolve `p`'s type). Macro expansion isn't followed: a
@@ -696,9 +693,9 @@ implementation.
   (`#define f real_f`) is not followed, and neither are calls through
   `(*fp)(...)` or casts.
 
-## Remaining for clangd parity
+## Not yet supported
 
-These are the gaps before the `--clangd` bridge can be retired:
+Features a full C language server offers that `mc lsp` still lacks:
 
 - **Formatting without clang-format** and **lint fix-its as code actions**,
   once `mc fmt` / `mc lint` no longer need clang tools (see ROADMAP Later).

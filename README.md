@@ -34,7 +34,6 @@ mc test --timeout <seconds>   # per-test time limit (default 10; 0: none)
 mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
 mc fmt [--check] [files|.]    # format with clang-format
 mc lsp                        # language server on stdio (libtcc diagnostics, symbols, definition, hover)
-mc lsp --clangd               # legacy clangd bridge
 mc init                       # scaffold mc.toml in current directory
 mc tcc [args...]              # pass args straight through to tcc driver
 mc --version                  # print mc and tcc versions (also -V)

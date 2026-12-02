@@ -83,8 +83,8 @@ puts the whole repository under LGPL-2.1 (`LICENSE`).
 | glibc start files and `libc_nonshared` (Linux only); glibc itself is loaded dynamically from the host | LGPL-2.1-or-later with a linking exception ("unlimited permission to link the compiled version") | Zig `lib/libc/glibc/` file headers |
 | macOS `libSystem` | Dynamic, from the host OS (not shipped) | |
 
-The clang-format, clang-tidy and clangd binaries that `mc fmt`/`mc lint`/
-`mc lsp --clangd` call are found on the user's machine and are not shipped.
+The clang-format and clang-tidy binaries that `mc fmt`, `mc lint` and
+`mc lsp` formatting call are found on the user's machine and are not shipped.
 
 ### (b) Inside programs compiled with mc
 

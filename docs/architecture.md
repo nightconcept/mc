@@ -15,10 +15,11 @@
 - `src/runtime/include/` — mc's own C headers (`<mc/test.h>`), staged into
   the embedded runtime's `include/` by `scripts/build.py`
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)
-- `src/lint/lint.zig` — `mc lint` (clang-tidy wrapper)
+- `src/lint/` — `mc lint` (`lint.zig`, clang-tidy wrapper; `compdb.zig`
+  writes the `.mccache/compile_commands.json` clang-tidy reads)
 - `src/lsp/` — `mc lsp`: native language server (`lsp.zig` entry,
   `server.zig`, `jsonrpc.zig`, `diagnostics.zig` via in-process libtcc, ...)
-  plus the legacy clangd bridge behind `--clangd` — see `docs/lsp.md`
+  — see `docs/lsp.md`
 - `src/toml/toml.zig` — `mc.toml` config parsing, shared by fmt/lint
 - `src/packages/packages.zig` — package manifests, URL Git resolution,
   shared immutable checkout cache, `mc.lock`, and resolved C source graphs
