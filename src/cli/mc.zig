@@ -9,6 +9,7 @@ const runtime_pkg = @import("runtime");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
 const test_cmd = @import("test_cmd.zig");
+const watch = @import("watch.zig");
 
 extern fn tcc_main(argc: c_int, argv: [*c][*c]u8) c_int;
 
@@ -1053,6 +1054,7 @@ test "routes commands" {
     _ = lint_pkg;
     _ = lsp_pkg;
     _ = test_cmd;
+    _ = watch;
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

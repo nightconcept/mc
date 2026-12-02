@@ -162,7 +162,8 @@ killed for running past the timeout, is relaunched after that test. Discovery sk
 
 `--watch` polls the modification times of the project's `.c`/`.h` files and
 `mc.toml`/`mc.lock`, waits for writes to settle, clears the screen (on a
-terminal), and reruns.
+terminal), and reruns. An edit made while the tests are
+running also triggers the next run.
 
 ## Timeouts
 

@@ -8,6 +8,8 @@
   to the matching package, or falls through to the raw `tcc` driver
 - `src/cli/test_cmd.zig` — `mc test` (reuses `mc build`'s source/flag
   resolution from `mc.zig`)
+- `src/cli/watch.zig` — the portable polling file watcher behind
+  `mc test --watch`
 - `src/runtime/include/` — mc's own C headers (`<mc/test.h>`), staged into
   the embedded runtime's `include/` by `scripts/build.py`
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)

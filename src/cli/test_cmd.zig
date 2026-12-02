@@ -26,6 +26,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const cli = @import("mc.zig");
+const watch = @import("watch.zig");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
 const fmt_pkg = @import("fmt");
@@ -73,6 +74,10 @@ pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
     if (!opts.watch) return runOnce(arena, io, env, opts, color);
 
     const root = try cli.findProjectRoot(io, arena);
+    // The baseline is taken before the first run, so an edit made while the
+    // tests run still triggers the next one.
+    var watcher: watch.Watcher = try .init(std.heap.page_allocator, io, .{ .project_root = root });
+    defer watcher.deinit();
     while (true) {
         var iter_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer iter_arena.deinit();
@@ -83,20 +88,7 @@ pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
         try out.interface.writeAll("\nWatching for changes (Ctrl+C to exit)...\n");
         try out.interface.flush();
 
-        // Poll, then debounce: rerun once the tree has been still for a beat
-        // (editors often write a file in several steps).
-        const before = try snapshot(iter_arena.allocator(), io, root);
-        var now = before;
-        while (now == before) {
-            try io.sleep(.fromMilliseconds(300), .awake);
-            now = try snapshot(iter_arena.allocator(), io, root);
-        }
-        while (true) {
-            try io.sleep(.fromMilliseconds(150), .awake);
-            const settled = try snapshot(iter_arena.allocator(), io, root);
-            if (settled == now) break;
-            now = settled;
-        }
+        _ = try watcher.wait(io);
         try out.interface.writeAll(if (color) "\x1b[2J\x1b[3J\x1b[H" else "\n");
         try out.interface.flush();
     }
@@ -892,35 +884,6 @@ const XmlText = struct {
 
 fn xmlText(text: []const u8) XmlText {
     return .{ .text = text };
-}
-
-// ---------------------------------------------------------------- watch
-
-/// A fingerprint of every C source/header (and mc.toml/mc.lock) in the
-/// project: paths, sizes, and modification times.
-fn snapshot(arena: std.mem.Allocator, io: Io, root: []const u8) !u64 {
-    var hasher: std.hash.Wyhash = .init(0);
-    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return 0;
-    defer dir.close(io);
-    var walker = try dir.walkSelectively(arena);
-    defer walker.deinit();
-    while (try walker.next(io)) |entry| {
-        switch (entry.kind) {
-            .directory => if (!cli.skipSourceDir(entry.basename, entry.depth() == 1)) try walker.enter(io, entry),
-            .file => {
-                const b = entry.basename;
-                const watched = std.mem.endsWith(u8, b, ".c") or std.mem.endsWith(u8, b, ".h") or
-                    (entry.depth() == 1 and (eql(b, "mc.toml") or eql(b, "mc.lock")));
-                if (!watched) continue;
-                const st = entry.dir.statFile(io, b, .{}) catch continue;
-                hasher.update(entry.path);
-                hasher.update(std.mem.asBytes(&st.size));
-                hasher.update(std.mem.asBytes(&st.mtime.nanoseconds));
-            },
-            else => {},
-        }
-    }
-    return hasher.final();
 }
 
 // ---------------------------------------------------------------- helpers
