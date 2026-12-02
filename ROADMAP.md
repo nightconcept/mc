@@ -120,10 +120,16 @@ bridge (`mc lsp --clangd`) has been removed.
       [docs/licensing.md](docs/licensing.md); each zip ships `LICENSE-MIT`,
       `LICENSE-APACHE` and `THIRD_PARTY_NOTICES`; the exact tinycc source is
       attached as `tinycc-src-<commit>.tar.gz`; relinking is documented.
-- [ ] Decide: several tcc runtime objects linked into user programs (Windows
-      startup `crt1.c` & co., `va_list.c`, small helpers) carry no license
-      header, so default to LGPL-2.1 — accept, replace with first-party MIT
-      code, or ask tinycc's authors for a runtime exception.
+- [ ] Replace the unlicensed (so LGPL-2.1) tcc runtime objects and headers
+      linked into user programs (Windows startup, `__chkstk`, `alloca`,
+      `va_list`, builtins, atomics, tcov, backtrace helpers, standard
+      headers) with first-party MIT code, built clean-room: a spec written
+      from the originals, an implementer who never reads them, and an
+      independent similarity review. In progress.
+- [ ] Clean-room replacement of `bcheck.c` (bounds checking, `-b`) and
+      `bt-exe.c` (backtraces in built executables, `-bt`), the last LGPL
+      code that can end up in a user's binary. Same spec → implement →
+      review process; `tccdefs.h` stays (macros only, LGPL §5).
 - [x] The tinycc fork's modified files carry LGPL §2(a) change notices
       (fork-only files such as `ztcc.zig` still need a license decision).
 - [x] The `.vsix` ships generated third-party notices, checked in CI.
