@@ -4,9 +4,9 @@
 //! burst has been read (see `run`).
 //!
 //! Navigation (documentSymbol, workspace/symbol, definition, hover),
-//! completion (complete.zig), references, highlights and rename (refs.zig)
-//! and signature help (signature.zig) run on the symbol index in
-//! index.zig. New features add a capability in `InitializeResult` and a
+//! completion (complete.zig), references, highlights and rename (refs.zig),
+//! signature help (signature.zig) and semantic tokens (semantic.zig) run
+//! on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -16,9 +16,11 @@ const diagnostics = @import("diagnostics.zig");
 const uri_mod = @import("uri.zig");
 const index_mod = @import("index.zig");
 const csyntax = @import("csyntax.zig");
+const ctoken = @import("ctoken.zig");
 const complete = @import("complete.zig");
 const refs = @import("refs.zig");
 const signature = @import("signature.zig");
+const semantic = @import("semantic.zig");
 
 const Value = std.json.Value;
 
@@ -37,6 +39,9 @@ pub const Server = struct {
     snippets: bool = false,
     /// The client accepts `documentChanges` in a WorkspaceEdit.
     document_changes: bool = false,
+    /// The last semanticTokens/full result per URI, for full/delta.
+    semantic_results: std.StringHashMapUnmanaged(SemanticResult) = .empty,
+    next_result_id: u64 = 0,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
 
@@ -53,6 +58,12 @@ pub const Server = struct {
     pub fn deinit(self: *Server) void {
         for (self.dirty.keys()) |k| self.gpa.free(k);
         self.dirty.deinit(self.gpa);
+        var it = self.semantic_results.iterator();
+        while (it.next()) |kv| {
+            self.gpa.free(kv.key_ptr.*);
+            self.gpa.free(kv.value_ptr.data);
+        }
+        self.semantic_results.deinit(self.gpa);
         self.docs.deinit();
         self.index.deinit();
     }
@@ -147,6 +158,9 @@ pub const Server = struct {
             .{ "textDocument/prepareRename", prepareRename },
             .{ "textDocument/rename", rename },
             .{ "textDocument/signatureHelp", signatureHelp },
+            .{ "textDocument/semanticTokens/full", semanticTokensFull },
+            .{ "textDocument/semanticTokens/full/delta", semanticTokensDelta },
+            .{ "textDocument/semanticTokens/range", semanticTokensRange },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -196,6 +210,10 @@ pub const Server = struct {
         const uri = stringField(field(params, "textDocument"), "uri") orelse return;
         if (!self.docs.close(uri)) return;
         if (self.dirty.fetchSwapRemove(uri)) |kv| self.gpa.free(kv.key);
+        if (self.semantic_results.fetchRemove(uri)) |kv| {
+            self.gpa.free(kv.key);
+            self.gpa.free(kv.value.data);
+        }
         // Clear the problems panel for the closed file.
         try self.publish(arena, uri, null, &.{});
     }
@@ -440,6 +458,73 @@ pub const Server = struct {
         return jsonrpc.writeResult(self.out, arena, id, null);
     }
 
+    /// The view and byte range named by `textDocument` and an optional
+    /// `range` (the whole document without one).
+    fn rangeParams(self: *Server, arena: std.mem.Allocator, params: Value) !?struct { view: index_mod.View, start: u32, end: u32 } {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse return null;
+        const view = try self.viewFor(arena, uri) orelse return null;
+        const f = view.file;
+        const range = field(params, "range");
+        if (range == .null) return .{ .view = view, .start = 0, .end = @intCast(f.text.len) };
+        const s = positionOf(field(range, "start")) orelse return null;
+        const e = positionOf(field(range, "end")) orelse return null;
+        return .{ .view = view, .start = f.offset(s), .end = f.offset(e) };
+    }
+
+    /// Encoded semantic tokens for the identifiers starting in `[start, end)`.
+    fn semanticData(self: *Server, arena: std.mem.Allocator, view: index_mod.View, start: u32, end: u32) ![]u32 {
+        const names = try semantic.Names.build(arena, &self.index, &self.docs, view);
+        return semantic.encode(arena, view.file, try semantic.classify(arena, &names, view.file, start, end));
+    }
+
+    /// Keep `data` as the latest full result for `uri`; returns its id.
+    fn rememberTokens(self: *Server, arena: std.mem.Allocator, uri: []const u8, data: []const u32) ![]const u8 {
+        self.next_result_id += 1;
+        const owned = try self.gpa.dupe(u32, data);
+        errdefer self.gpa.free(owned);
+        const gop = try self.semantic_results.getOrPut(self.gpa, uri);
+        if (gop.found_existing) {
+            self.gpa.free(gop.value_ptr.data);
+        } else {
+            gop.key_ptr.* = self.gpa.dupe(u8, uri) catch |err| {
+                self.semantic_results.removeByPtr(gop.key_ptr);
+                return err;
+            };
+        }
+        gop.value_ptr.* = .{ .id = self.next_result_id, .data = owned };
+        return std.fmt.allocPrint(arena, "{d}", .{self.next_result_id});
+    }
+
+    fn semanticTokensFull(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const r = try self.rangeParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const data = try self.semanticData(arena, r.view, r.start, r.end);
+        const result_id = try self.rememberTokens(arena, stringField(field(params, "textDocument"), "uri").?, data);
+        return jsonrpc.writeResult(self.out, arena, id, .{ .resultId = result_id, .data = data });
+    }
+
+    fn semanticTokensDelta(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const r = try self.rangeParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const uri = stringField(field(params, "textDocument"), "uri").?;
+        const data = try self.semanticData(arena, r.view, r.start, r.end);
+        // The previous result, if it is the one the client holds.
+        const previous: ?[]const u32 = blk: {
+            const prev_id = stringField(params, "previousResultId") orelse break :blk null;
+            const last = self.semantic_results.get(uri) orelse break :blk null;
+            const want = std.fmt.parseInt(u64, prev_id, 10) catch break :blk null;
+            if (want != last.id) break :blk null;
+            break :blk try arena.dupe(u32, last.data);
+        };
+        const result_id = try self.rememberTokens(arena, uri, data);
+        const old = previous orelse return jsonrpc.writeResult(self.out, arena, id, .{ .resultId = result_id, .data = data });
+        const edits: []const semantic.Edit = if (semantic.diff(old, data)) |e| try arena.dupe(semantic.Edit, &.{e}) else &.{};
+        return jsonrpc.writeResult(self.out, arena, id, .{ .resultId = result_id, .edits = edits });
+    }
+
+    fn semanticTokensRange(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const r = try self.rangeParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        return jsonrpc.writeResult(self.out, arena, id, .{ .data = try self.semanticData(arena, r.view, r.start, r.end) });
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -510,6 +595,8 @@ const TextDocumentEdit = struct {
 };
 
 const ParameterInformation = struct { label: [2]u32 };
+
+const SemanticResult = struct { id: u64, data: []u32 };
 
 const SignatureInformation = struct {
     label: []const u8,
@@ -618,6 +705,14 @@ const InitializeResult = struct {
             triggerCharacters: []const []const u8 = &.{ "(", "," },
             retriggerCharacters: []const []const u8 = &.{")"},
         } = .{},
+        semanticTokensProvider: struct {
+            legend: struct {
+                tokenTypes: []const []const u8 = &semantic.token_types,
+                tokenModifiers: []const []const u8 = &semantic.token_modifiers,
+            } = .{},
+            range: bool = true,
+            full: struct { delta: bool = true } = .{},
+        } = .{},
         completionProvider: struct {
             /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
@@ -643,6 +738,16 @@ fn boolField(v: Value, key: []const u8) ?bool {
     return switch (field(v, key)) {
         .bool => |b| b,
         else => null,
+    };
+}
+
+/// An LSP Position object (negative fields clamp to 0).
+fn positionOf(v: Value) ?ctoken.Position {
+    const line = intField(v, "line") orelse return null;
+    const character = intField(v, "character") orelse return null;
+    return .{
+        .line = @intCast(std.math.clamp(line, 0, std.math.maxInt(u32))),
+        .character = @intCast(std.math.clamp(character, 0, std.math.maxInt(u32))),
     };
 }
 
@@ -699,7 +804,7 @@ test "lifecycle: initialize, shutdown, exit" {
 
     try std.testing.expectEqualStrings("", try h.send("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
 
-    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/semanticTokens/full\",\"params\":{}}");
+    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/codeLens\",\"params\":{}}");
     try std.testing.expect(std.mem.indexOf(u8, unknown, "\"id\":\"x\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "-32601") != null);
 
@@ -877,4 +982,52 @@ test "references, rename and signature help requests" {
     try std.testing.expectEqualStrings(
         \\{"jsonrpc":"2.0","id":6,"result":{"signatures":[{"label":"int add(int a, int b)","documentation":{"kind":"markdown","value":"Adds."},"parameters":[{"label":[8,13]},{"label":[15,20]}],"activeParameter":1}],"activeSignature":0,"activeParameter":1}}
     , sig);
+}
+
+/// A harness after `initialize` (with `capabilities_json`) and a didOpen of
+/// `untitled:1` with two calls to `add`; returns the initialize response.
+fn openCalls(h: *TestHarness, capabilities_json: []const u8) ![]const u8 {
+    const init_body = try std.fmt.allocPrint(h.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"capabilities\":{s}}}}}", .{capabilities_json});
+    const init_resp = try h.arena.allocator().dupe(u8, try h.send(init_body));
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":1,
+        \\"text":"int add(int a, int b);\nint main(void) {\n  int x = add(1, 2);\n  return x;\n}\n"}}}
+    );
+    return init_resp;
+}
+
+test "semantic tokens requests: full, delta, range" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try openCalls(&h, "{}");
+    try std.testing.expect(std.mem.indexOf(u8, init_resp,
+        \\"semanticTokensProvider":{"legend":{"tokenTypes":["type","struct","enum","enumMember","function","macro","variable","parameter","property"],"tokenModifiers":["declaration","definition","readonly","static","defaultLibrary"]},"range":true,"full":{"delta":true}}
+    ) != null);
+    const full = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"untitled:1"}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":2,"result":{"resultId":"1","data":[0,4,3,4,1,0,8,1,7,1,0,7,1,7,1,1,4,4,4,3,1,6,1,6,3,0,4,3,4,0,1,9,1,6,0]}}
+    , full);
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"untitled:1","version":2},"contentChanges":[{"text":"int add(int a, int b);\nint main(void) {\n  int x = add(1, 2);\n  return add(x, 0);\n}\n"}]}}
+    );
+    const delta = try h.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/semanticTokens/full/delta","params":{"textDocument":{"uri":"untitled:1"},"previousResultId":"1"}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":3,"result":{"resultId":"2","edits":[{"start":32,"deleteCount":0,"data":[3,4,0,0,4]}]}}
+    , delta);
+    // An unknown previous result gets full tokens.
+    const stale = try h.send(
+        \\{"jsonrpc":"2.0","id":4,"method":"textDocument/semanticTokens/full/delta","params":{"textDocument":{"uri":"untitled:1"},"previousResultId":"1"}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, stale, "\"resultId\":\"3\",\"data\":[0,4,3,4,1,") != null);
+    const range = try h.send(
+        \\{"jsonrpc":"2.0","id":5,"method":"textDocument/semanticTokens/range","params":{"textDocument":{"uri":"untitled:1"},"range":{"start":{"line":3,"character":0},"end":{"line":4,"character":0}}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":5,"result":{"data":[3,9,3,4,0,0,4,1,6,0]}}
+    , range);
 }

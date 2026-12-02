@@ -409,6 +409,16 @@ pub const Index = struct {
         return true;
     }
 
+    /// Whether `path` is under one of the system (runtime) include
+    /// directories: semantic tokens mark its symbols `defaultLibrary`.
+    pub fn isSystemHeader(self: *const Index, arena: std.mem.Allocator, path: []const u8) !bool {
+        const p = try normalize(arena, path);
+        for (self.cfg.system_include_dirs) |dir| {
+            if (isUnder(p, try normalize(arena, dir))) return true;
+        }
+        return false;
+    }
+
     pub const IncludeEntry = struct {
         name: []const u8,
         directory: bool,

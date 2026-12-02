@@ -682,7 +682,7 @@ def lsp_test(tmp):
         diags = client.diagnostics_for(uri)["diagnostics"]
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 3, diags
 
-        missing = client.request("textDocument/semanticTokens/full", {})
+        missing = client.request("textDocument/codeLens", {})
         assert missing["error"]["code"] == -32601, missing
 
         client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
