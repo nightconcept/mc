@@ -55,6 +55,9 @@ pub const CompileOptions = struct {
     /// For the extra-pass time budget; without it only `max_errors` caps
     /// the passes.
     io: ?std.Io = null,
+    /// Compile with tcc's `-Wall` (`mc lint`; the editor keeps tcc's
+    /// default warnings).
+    warn_all: bool = false,
 };
 
 /// What one check of a document found.
@@ -126,6 +129,7 @@ fn runTcc(arena: std.mem.Allocator, opts: CompileOptions, path: ?[]const u8, sou
     for (opts.include_dirs) |dir| _ = tcc_add_include_path(state, try arena.dupeZ(u8, dir));
     for (opts.defines) |def| tcc_define_symbol(state, try arena.dupeZ(u8, def), null);
     tcc_define_symbol(state, "MC_TEST", null); // compile TEST() bodies as `mc test` does, so they get diagnostics
+    if (opts.warn_all) _ = tcc_set_options(state, "-Wall");
     switch (mode) {
         .compile => if (tcc_set_output_type(state, TCC_OUTPUT_OBJ) != 0) return error.TccInitFailed,
         .preprocess => {

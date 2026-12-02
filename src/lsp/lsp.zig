@@ -6,7 +6,8 @@ const stdio = @import("stdio");
 const builtin = @import("builtin");
 const project = @import("project.zig");
 const server_mod = @import("server.zig");
-const diagnostics = @import("diagnostics.zig");
+/// libtcc diagnostics, also used by `mc lint` for its compile pass.
+pub const diagnostics = @import("diagnostics.zig");
 const fmt_pkg = @import("fmt");
 
 /// The C tokenizer, also used by the CLI (`mc run`'s thread-local hint).
