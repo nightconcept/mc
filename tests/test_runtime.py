@@ -1166,7 +1166,8 @@ def btexe_lines_test(ctx):
     write(d, "btx_inline.h", BTX_INLINE_H)
     write(d, "btx_unit2.c", BTX_UNIT2_C)
     av = "RUNTIME ERROR: invalid memory access"
-    for fmt, flags in BT_FORMATS:
+    older_dwarf = (("dwarf4", ["-bt", "-gdwarf-4"]), ("dwarf2", ["-bt", "-gdwarf-2"]))
+    for fmt, flags in BT_FORMATS + older_dwarf:
         exe = bt_build(d, "lines", BTX_LINES_C, flags, "btx_unit2.c")
         # Return addresses that start the next statement still name the
         # line of the call.
@@ -1555,24 +1556,33 @@ def windows_btexe_test(ctx):
     res = run([exe], d)
     assert res.returncode == 255 and err_lines(res) == [
         f"wm.c:{wm['crash']}: at crash: RUNTIME ERROR: invalid memory access", f"wm.c:{wm['wmain']}: by wmain"], res
-    # A fault inside a -bt DLL resolves through the DLL's own record.
-    write(d, "dll.c", BTX_SO_LIB_C.replace("int LIBNAME", "__declspec(dllexport) int LIBNAME").replace("LIBNAME", "lib1"))
+    # A fault inside a -bt DLL resolves through the DLL's own record. Both
+    # DLLs want the same image base, so the loader moves the second one:
+    # its stabs addresses go through the base fix-up.
     lib = marks(BTX_SO_LIB_C)
+    for n in (1, 2):
+        dll = BTX_SO_LIB_C.replace("int LIBNAME", "__declspec(dllexport) int LIBNAME").replace("LIBNAME", f"lib{n}")
+        write(d, f"dll{n}.c", dll)
     host = r'''#include <windows.h>
+#include <stdio.h>
 int main(int argc, char **argv)
 {
-    HMODULE h = LoadLibraryA("btdll.dll");
-    int (*crash)(int *) = (int (*)(int *))GetProcAddress(h, "lib1_crash");
+    HMODULE one = LoadLibraryA("btdll1.dll"), two = LoadLibraryA("btdll2.dll");
+    int (*crash)(int *) = (int (*)(int *))GetProcAddress(argc > 1 ? two : one, argc > 1 ? "lib2_crash" : "lib1_crash");
+    printf("moved %d\n", one != two && (void *)two != (void *)0x10000000 && two != NULL);
+    fflush(stdout);
     return crash(0);                 // @hcrash
 }
 '''
     for fmt, flags in BT_FORMATS:
-        compile_ok(d, *flags, "-shared", "dll.c", "-o", "btdll.dll")
+        for n in (1, 2):
+            compile_ok(d, *flags, "-shared", f"dll{n}.c", "-o", f"btdll{n}.dll")
         hexe = bt_build(d, "host", host, flags)
-        res = run([hexe], d)
-        assert res.returncode == 255 and err_lines(res) == [
-            f"dll.c:{lib['libcrash']}: at lib1_crash: RUNTIME ERROR: invalid memory access",
-            f"host.c:{marks(host)['hcrash']}: by main"], (fmt, res)
+        for n, args in ((1, []), (2, ["second"])):
+            res = run([hexe, *args], d)
+            assert res.returncode == 255 and res.stdout.strip() == "moved 1" and err_lines(res) == [
+                f"dll{n}.c:{lib['libcrash']}: at lib{n}_crash: RUNTIME ERROR: invalid memory access",
+                f"host.c:{marks(host)['hcrash']}: by main"], (fmt, n, res)
 
 
 BTX_BOUND_C = r'''#include <stdio.h>
