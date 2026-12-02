@@ -119,6 +119,7 @@ def smoke_test():
         fmt_test(tmp)
         lint_test(tmp)
         lsp_test(tmp)
+        lsp_navigation_test(tmp)
         lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
         init_test(tmp)
@@ -496,11 +497,128 @@ def lsp_test(tmp):
         assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 1, diags
         assert "bad.h" in diags[0]["message"], diags
 
-        missing = client.request("textDocument/definition", {})
+        missing = client.request("textDocument/completion", {})
         assert missing["error"]["code"] == -32601, missing
 
         client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
         assert client.diagnostics_for(uri)["diagnostics"] == []
+
+        assert client.request("shutdown")["result"] is None
+        client.notify("exit")
+        assert client.proc.wait(timeout=10) == 0, "mc lsp did not exit 0 after shutdown+exit"
+    finally:
+        if client.proc.poll() is None:
+            client.proc.kill()
+
+
+def lsp_navigation_test(tmp):
+    """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "lsp_nav_test"
+    (proj / "include").mkdir(parents=True)
+    (proj / "src").mkdir()
+    (proj / "mc.toml").write_text('[project]\nname = "navtest"\n\n[build]\ninclude_dirs = ["include"]\n')
+    (proj / "include" / "lib.h").write_text(
+        "#ifndef LIB_H\n"
+        "#define LIB_H\n"
+        "\n"
+        "/* A point on the grid. */\n"
+        "struct Point {\n"
+        "    int x;\n"
+        "    int y;\n"
+        "};\n"
+        "\n"
+        "/** Add two integers and return the sum. */\n"
+        "int add(int a, int b);\n"
+        "\n"
+        "#endif\n"
+    )
+    (proj / "src" / "lib.c").write_text('#include "lib.h"\n\nint add(int a, int b) {\n    return a + b;\n}\n')
+    main_c = proj / "src" / "main.c"
+    main_text = (
+        '#include "lib.h"\n'
+        "\n"
+        "static int counter;\n"
+        "\n"
+        "int main(void) {\n"
+        "    struct Point p = {1, 2};\n"
+        "    return add(p.x, p.y) + counter;\n"
+        "}\n"
+    )
+    main_c.write_text(main_text)
+
+    def same_file(uri, path):
+        from urllib.parse import unquote, urlparse
+
+        raw = unquote(urlparse(uri).path)
+        if IS_WINDOWS and raw.startswith("/"):
+            raw = raw[1:]
+        return Path(raw).resolve() == path.resolve()
+
+    uri = main_c.resolve().as_uri()
+    client = LspClient([str(mc_bin), "lsp"], cwd=proj)
+    try:
+        init = client.request("initialize", {"processId": None, "rootUri": proj.resolve().as_uri(), "capabilities": {}})
+        caps = init["result"]["capabilities"]
+        for cap in ("documentSymbolProvider", "workspaceSymbolProvider", "definitionProvider", "hoverProvider"):
+            assert caps.get(cap) is True, caps
+        client.notify("initialized", {})
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": main_text}})
+        assert client.diagnostics_for(uri)["diagnostics"] == []
+
+        syms = client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})["result"]
+        by_name = {s["name"]: s for s in syms}
+        assert set(by_name) == {"counter", "main"}, syms
+        assert by_name["main"]["kind"] == 12 and by_name["main"]["detail"] == "int main(void)", syms
+        assert by_name["main"]["selectionRange"]["start"] == {"line": 4, "character": 4}, syms
+        assert by_name["counter"]["kind"] == 13, syms
+
+        # Struct members from the header are children of the struct.
+        header_uri = (proj / "include" / "lib.h").resolve().as_uri()
+        hsyms = client.request("textDocument/documentSymbol", {"textDocument": {"uri": header_uri}})["result"]
+        point = next(s for s in hsyms if s["name"] == "Point")
+        assert point["kind"] == 23, point
+        assert [c["name"] for c in point["children"]] == ["x", "y"], point
+        assert point["children"][0]["kind"] == 8, point
+
+        # The call to add() goes to the definition in lib.c, not the prototype in lib.h.
+        call = {"line": 6, "character": 12}
+        locs = client.request("textDocument/definition", {"textDocument": {"uri": uri}, "position": call})["result"]
+        assert len(locs) == 1, locs
+        assert same_file(locs[0]["uri"], proj / "src" / "lib.c"), locs
+        assert locs[0]["range"]["start"] == {"line": 2, "character": 4}, locs
+
+        # The field in `p.x` goes to the member in the header.
+        locs = client.request("textDocument/definition", {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 17}})["result"]
+        assert len(locs) == 1 and same_file(locs[0]["uri"], proj / "include" / "lib.h"), locs
+        assert locs[0]["range"]["start"] == {"line": 5, "character": 8}, locs
+
+        # The local `p` goes to its declaration in main().
+        locs = client.request("textDocument/definition", {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 15}})["result"]
+        assert locs[0]["range"]["start"] == {"line": 5, "character": 17}, locs
+
+        # Hover shows the signature and the doc comment from the header prototype.
+        hov = client.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": call})["result"]
+        value = hov["contents"]["value"]
+        assert hov["contents"]["kind"] == "markdown", hov
+        assert "```c\nint add(int a, int b)\n```" in value, value
+        assert "Add two integers and return the sum." in value, value
+        assert hov["range"]["start"] == {"line": 6, "character": 11}, hov
+
+        # workspace/symbol finds the struct in the header (never opened).
+        found = client.request("workspace/symbol", {"query": "Poi"})["result"]
+        point = [s for s in found if s["name"] == "Point"]
+        assert len(point) == 1 and point[0]["kind"] == 23, found
+        assert same_file(point[0]["location"]["uri"], proj / "include" / "lib.h"), found
+        # A function with a definition is listed once, at the definition.
+        adds = [s for s in client.request("workspace/symbol", {"query": "add"})["result"] if s["name"] == "add"]
+        assert len(adds) == 1 and same_file(adds[0]["location"]["uri"], proj / "src" / "lib.c"), adds
+
+        # Unsaved edits win over the disk copy.
+        edited = main_text.replace("static int counter;", "static int total;").replace("+ counter", "+ total")
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": edited}]})
+        syms = client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})["result"]
+        assert {s["name"] for s in syms} == {"total", "main"}, syms
 
         assert client.request("shutdown")["result"] is None
         client.notify("exit")
