@@ -7,6 +7,7 @@ pub const Value = union(enum) {
     string: []const u8,
     array: []const []const u8,
     integer: i64,
+    boolean: bool,
 
     pub fn asString(self: Value) ?[]const u8 {
         return switch (self) {
@@ -162,6 +163,7 @@ fn convertValue(val: sam701_toml.Value, allocator: std.mem.Allocator) error{OutO
     switch (val) {
         .string => |s| return .{ .string = s },
         .integer => |i| return .{ .integer = i },
+        .boolean => |b| return .{ .boolean = b },
         .array => |ar| {
             var items: std.ArrayList([]const u8) = .empty;
             errdefer items.deinit(allocator);
