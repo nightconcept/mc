@@ -50,8 +50,13 @@ needs no external tools. The clangd bridge stays available behind
       included headers, project, keywords), struct/union members after
       `.`/`->` via declared-type resolution, `#include` header names,
       directive names; never compiles. See [docs/lsp.md](docs/lsp.md).
-- [ ] Phase 5 — formatting and code actions routed through `mc fmt` /
-      `mc lint` once those no longer need clang tools (see Later).
+- [x] Phase 5a — references, documentHighlight, prepareRename/rename
+      (with clash checks; refuses symbols outside the project) and
+      signatureHelp. Warm references on tcc's own sources: ~20-30 ms.
+- [ ] Phase 5b — remaining clangd parity: semantic tokens, formatting and
+      code actions (via `mc fmt`/`mc lint` once those drop clang tools),
+      inlay hints, type-aware member lookup, multiple diagnostics with
+      columns. See [docs/lsp.md](docs/lsp.md).
 
 ### VS Code extension
 - [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
