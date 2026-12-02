@@ -5,23 +5,32 @@
 // executables or by tcc itself under -run. The reference is weak: where no
 // engine is linked, the message is printed without a backtrace.
 
-#include <stdarg.h>
-#include <stdio.h>
-#include <string.h>
-
 struct mc_rt_frame {
     void *ip;
     void *fp;
     void *sp;
 };
 
-__attribute__((weak)) int _tcc_backtrace(struct mc_rt_frame *frame, const char *fmt, va_list ap);
+// Declared before any system header: glibc's <sys/cdefs.h> defines
+// __attribute__ away for compilers that do not claim to be GCC (tcc on
+// Linux), which would silently make this a strong reference.
+__attribute__((weak)) int _tcc_backtrace(struct mc_rt_frame *frame, const char *fmt,
+                                         __builtin_va_list ap);
 
-// Exported from Windows executables: DLLs built with -bt find it in the
-// main program by name (see bt-dll.c).
 #ifdef _WIN32
-__attribute__((dllexport))
+// Exported from Windows executables: DLLs built with -bt find it in the
+// main program by name (see win32/bt-dll.c).
+#define MC_BT_EXPORT __attribute__((dllexport))
+#else
+#define MC_BT_EXPORT
 #endif
+
+MC_BT_EXPORT int tcc_backtrace(const char *fmt, ...);
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
 int tcc_backtrace(const char *fmt, ...)
 {
     va_list ap;
