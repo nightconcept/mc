@@ -81,6 +81,7 @@ test {
     _ = @import("jsonrpc.zig");
     _ = @import("uri.zig");
     _ = @import("documents.zig");
+    _ = @import("ctoken.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;
