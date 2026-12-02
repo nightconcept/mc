@@ -27,9 +27,9 @@ Audited against TinyCC commit `da44b601fa08646b3dd06a0b7aff03dcbb958de2`
 (nightconcept/tinycc `mc` branch, `build.zig.zon` hash
 `N-V-__8AAO09RgB1lnVFXGTlWdy_VkdQiv0BL2Tw733FsEqg`, VERSION `0.9.28rc`),
 zig-toml `8685923e`, and Zig 0.16.0. The current pin, commit
-`99fbcabf8b6b7607399706f2e104dcc75d83e1c3` (fork branch `dev/0.1.0`, hash
-`N-V-__8AAC1HRgBIBt8HPpJiLxpnmAfvjR72NtLCa-gKYp56`), adds three changes on
-top: `src/tccelf.c` emits a `PT_GNU_STACK` header, the aarch64
+`2b6577e1d77116720bb16cb8ae4f0b9f1dc899d2` (fork branch `dev/0.1.0`, hash
+`N-V-__8AANtHRgAy6-2WL_Mu4wCVJpcnMqXlEASHcjUDjo_7`), adds these changes on
+top (plus the macOS include-order fix in `src/libtcc.c`): `src/tccelf.c` emits a `PT_GNU_STACK` header, the aarch64
 compare-exchange in `src/lib/atomic.S` takes its memory order from the
 success-order argument, and the fork's modified files carry LGPL-2.1 §2(a)
 change notices (see [Fork changes](#fork-changes)); no licensing impact. Paths in the TinyCC rows are relative to

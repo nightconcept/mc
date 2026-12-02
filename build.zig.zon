@@ -7,8 +7,8 @@
             .hash = "toml-0.3.0-bV14BRmKAQAWR0FT0KUKFwVJTImaFhWjSe6HfSMtNZOH",
         },
         .tinycc = .{
-            .url = "https://github.com/nightconcept/tinycc/archive/99fbcabf8b6b7607399706f2e104dcc75d83e1c3.tar.gz",
-            .hash = "N-V-__8AAC1HRgBIBt8HPpJiLxpnmAfvjR72NtLCa-gKYp56",
+            .url = "https://github.com/nightconcept/tinycc/archive/2b6577e1d77116720bb16cb8ae4f0b9f1dc899d2.tar.gz",
+            .hash = "N-V-__8AANtHRgAy6-2WL_Mu4wCVJpcnMqXlEASHcjUDjo_7",
         },
     },
     .paths = .{""},
