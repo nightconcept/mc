@@ -22,7 +22,8 @@ components listed below. Their full license texts follow. The audit, the
 per-file source pointers, and what applies to programs you compile with mc
 are in docs/licensing.md in the mc source repository.
 
-TinyCC (https://github.com/nightconcept/tinycc, branch mc; upstream
+TinyCC (https://github.com/nightconcept/tinycc, the commit pinned in
+build.zig.zon; upstream
 https://repo.or.cz/tinycc.git) is licensed under the GNU Lesser General
 Public License version 2.1 (or, per its file headers, any later version).
 mc statically links TinyCC. The exact TinyCC source mc was built from is

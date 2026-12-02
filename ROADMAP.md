@@ -123,8 +123,9 @@ needs no external tools. The clangd bridge stays available behind
       startup `crt1.c` & co., `va_list.c`, small helpers) carry no license
       header, so default to LGPL-2.1 — accept, replace with first-party MIT
       code, or ask tinycc's authors for a runtime exception.
-- [ ] Check the tinycc fork's modified files carry LGPL §2(a) change notices.
-- [ ] Bundle third-party license notices in the `.vsix` before publishing.
+- [x] The tinycc fork's modified files carry LGPL §2(a) change notices
+      (fork-only files such as `ztcc.zig` still need a license decision).
+- [x] The `.vsix` ships generated third-party notices, checked in CI.
 
 ## 0.2.0 — packages for real: stdlib and registry
 
