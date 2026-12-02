@@ -2,7 +2,8 @@
 // Linux/macOS part of the bt-exe.o engine: lock, fatal-signal handlers (included by bt-exe.c only).
 //
 // References: POSIX.1-2017 sigaction (SA_SIGINFO, SA_ONSTACK), sigaltstack,
-// pthread_sigmask, siginfo_t codes; mincore (Linux and BSD man pages);
+// pthread_sigmask, siginfo_t codes; mincore (Linux man page); Apple
+// pthread_get_stackaddr_np / pthread_get_stacksize_np (<pthread.h>);
 // Linux getcontext(3)/<sys/ucontext.h> register names; Apple
 // <mach/arm/_structs.h> / <mach/i386/_structs.h> thread-state fields.
 
@@ -58,11 +59,23 @@ static int mcbt_is_entry_name(const char *name, size_t len)
     return 0;
 }
 
-// Whether the frame record at `fp` (two pointers) is mapped. Frame chains
+// Whether the frame record at `fp` (two pointers) can be read. Frame chains
 // through code built without frame pointers (the C library) can hold any
-// value; mincore reports unmapped pages as ENOMEM instead of faulting.
+// value. Linux: mincore reports unmapped pages as ENOMEM instead of faulting.
+// macOS: mincore does not reliably fail for unmapped addresses, so the
+// record must instead lie inside the current thread's stack, whose bounds
+// libpthread keeps (no allocation, usable in a signal handler). Every frame
+// the walk follows is on that stack: the handler runs on the faulting
+// thread and reads the interrupted frames, not the alternate stack.
 static int mcbt_frame_readable(uintptr_t fp)
 {
+#ifdef __APPLE__
+    pthread_t self = pthread_self();
+    uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(self);
+    uintptr_t size = (uintptr_t)pthread_get_stacksize_np(self);
+
+    return top > size && fp >= top - size && fp <= top - 2 * sizeof(void *);
+#else
     static uintptr_t page_size;
     unsigned char pages[2];
     uintptr_t first, last;
@@ -73,9 +86,6 @@ static int mcbt_frame_readable(uintptr_t fp)
     }
     first = fp & ~(page_size - 1);
     last = (fp + 2 * sizeof(void *) - 1) & ~(page_size - 1);
-#ifdef __APPLE__
-    return mincore((void *)first, (size_t)(last - first + page_size), (char *)pages) == 0;
-#else
     return mincore((void *)first, (size_t)(last - first + page_size), pages) == 0;
 #endif
 }
