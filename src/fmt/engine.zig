@@ -103,6 +103,8 @@ const Line = struct {
     kind: LineKind = .code,
     ctx: Ctx = .top,
     verbatim: bool = false,
+    /// The first part of a statement that a directive splits.
+    split: bool = false,
     /// Merged into the previous line by the joiner.
     joined: bool = false,
     /// pp nesting depth (for IndentPPDirectives).
@@ -867,11 +869,12 @@ const Engine = struct {
             const tk = e.kind(k);
             if (e.isEnd(k)) break;
             if (tk == .hash) {
-                // A directive inside a statement: the statement keeps its
-                // original layout (marked verbatim), the directive is a line.
+                // A directive inside a statement: the directive is a line,
+                // the statement's first part is formatted on its own and the
+                // rest keeps its original layout (marked verbatim).
                 if (k > start) {
                     const idx = try e.addLine(start, k, level, ctx);
-                    e.lines.items[idx].verbatim = true;
+                    e.lines.items[idx].split = true;
                 }
                 try e.directive(level);
                 const rest = e.i;
@@ -1979,6 +1982,8 @@ const Engine = struct {
     /// stays: not before a block's `{`, nor before the `}` of a braced list
     /// without a trailing comma (clang-format attaches both).
     fn keepsBreak(e: *const Engine, first: u32, k: u32) bool {
+        // `= {` stays together (also when a directive splits the list).
+        if (e.isP(k, "{")) if (e.prevCode(first, k)) |pc| if (e.isP(pc, "=")) return false;
         switch (e.toks[k].role) {
             .block_lbrace => return false,
             .braced_rbrace => {
