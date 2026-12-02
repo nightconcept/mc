@@ -1,0 +1,81 @@
+# ModC Roadmap
+
+`mc` aims to be an all-in-one C toolchain in a single executable, in the spirit
+of Bun/Deno for JavaScript: one download gives you a compiler, runner,
+package manager, test runner, formatter, linter and language server, with
+`mc.toml` as the only config most projects ever need.
+
+Versions are semver from here on. Work toward a release accumulates on a
+`dev/<version>` branch (currently `dev/0.1.0`) and lands on `main` through one
+reviewed PR. Status legend: `[ ]` planned, `[~]` in progress, `[x]` done.
+Detailed per-item records stay in [docs/TASKS.md](docs/TASKS.md); design
+write-ups live in `docs/research/` and plans in `docs/plans/`.
+
+## 0.1.0 — foundation, native LSP core, editor, tests
+
+### Versioning and dev experience
+- [ ] Single source of truth for the mc version (`0.1.0`), reported by
+      `mc --version` alongside the bundled tcc version.
+- [ ] Release workflow tags `v<semver>` from the version file instead of
+      date-based `yyyy.mm.dd-mc-<hash>` tags.
+- [ ] `just` recipes work on Windows without a `python3` alias.
+- [ ] Housekeeping: reconcile `docs/TASKS.md` (bootstrap check already
+      shipped), move finished plans out of `active/`, unify `docs/plans/`
+      and `docs/exec-plans/`.
+
+### Native language server (replaces the clangd bridge)
+`mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
+inside `mc`, uses the embedded libtcc for real-compiler diagnostics, and
+needs no external tools. The clangd bridge stays available behind
+`mc lsp --clangd` until the native server reaches parity, then is removed.
+
+- [ ] Phase 1 — protocol core: JSON-RPC framing over stdio, lifecycle
+      (`initialize`/`shutdown`/`exit`), full-text document sync, project
+      discovery from `mc.toml` (include dirs, defines, dependency headers).
+- [ ] Phase 2 — diagnostics: compile open buffers in-process with libtcc
+      (`tcc_compile_string` + error callback), publish errors and warnings
+      as `textDocument/publishDiagnostics` on open/change (debounced).
+- [ ] Phase 3 — navigation: a Zig C indexer (preprocessor-aware enough for
+      top-level declarations) for `documentSymbol`, `workspace/symbol`,
+      `definition` and `hover` (show the declaration).
+- [ ] Phase 4 — completion: identifiers in scope, struct/union members,
+      header names in `#include`.
+- [ ] Phase 5 — formatting and code actions routed through `mc fmt` /
+      `mc lint` once those no longer need clang tools (see Later).
+
+### VS Code extension
+- [ ] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
+      `mc.toml` syntax and validation, commands/tasks for build, run, test.
+- [ ] Packaged `.vsix` built in CI; Marketplace publishing is a later,
+      manual decision.
+
+### Testing: `mc test` and a test library
+- [ ] Embedded header-only test library (`#include <mc/test.h>`):
+      `TEST(name)`, `EXPECT_*`/`ASSERT_*` with file:line reporting.
+- [ ] `mc test`: discovers `tests/**/*.c` (convention over config), builds
+      each against the project's non-`main` sources, JIT-runs them, prints
+      a summary and exits non-zero on failure. Filters by name.
+
+## 0.2.0 — packages for real: stdlib and registry
+
+### Standard library (`std`)
+- [ ] Design doc: scope (strings, dynamic arrays, hash maps, arenas,
+      fs/path, process, json), naming, C version floor, platform support.
+- [ ] Lives in its own repo as an ordinary mc package fetched like any
+      URL dependency; `mc add std` is sugar for its canonical URL.
+
+### Registry
+- [ ] Design doc: a Git-hosted index (name → repository URL + versions),
+      how names resolve, how `mc.lock` still pins URL + commit, yanking,
+      trust and name squatting.
+- [ ] `mc add <name>`, `mc search <query>`, `mc publish` (opens a PR
+      against the index).
+
+## Later
+
+- Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
+  the single executable.
+- `mc lsp` parity features: rename, references, semantic tokens,
+  signature help.
+- Neovim/Helix/Zed configuration docs for `mc lsp`.
+- Cross-compilation targets from `mc.toml`.

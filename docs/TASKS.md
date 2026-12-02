@@ -9,6 +9,10 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Confirmed the tcc 3-stage bootstrap stress target (mc -> tcc#1 -> tcc#2
+      -> tcc#3, #2 and #3 byte-identical) already ships as
+      `smoke_tcc_bootstrap()` in `tests/test_stress.py`; verified
+      `tests/test_stress.py` passes on Windows.
 - [x] Fixed released binaries crashing with SIGILL on CPUs older than the CI
       runner: `scripts/build.py` gained `--cpu` (default `native`), `just ci`
       now builds via the new `just build-portable` (`--cpu baseline`), and
@@ -71,7 +75,5 @@ what happened, not a living description.
 
 ## Next up
 
-- [ ] tcc 3-stage bootstrap check (4th stress target): stage0 (current
-      `scripts/build.py` output) compiles tcc's own sources → stage1;
-      stage1 compiles them again → stage2; compare stage1/stage2 build
-      output for a fixed test input as a determinism sanity check.
+Forward-looking work is tracked in [ROADMAP.md](../ROADMAP.md); items move
+here as they are completed.
