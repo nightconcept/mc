@@ -90,10 +90,16 @@ needs no external tools. The clangd bridge stays available behind
 ### Licensing
 - [x] First-party code (cli, lsp, packages, runtime `mc/` headers, VS Code
       extension) is `MIT OR Apache-2.0`; the `.vsix` ships the license.
-- [ ] TinyCC is LGPL-2.1 and statically linked into `mc`: release assets
-      must meet LGPL terms (ship or point to the exact tinycc source and
-      allow relinking), and the runtime pieces linked into user programs
-      (`libtcc1.a`, headers) need their terms checked and documented.
+- [x] TinyCC LGPL-2.1 compliance for releases: license audit in
+      [docs/licensing.md](docs/licensing.md); each zip ships `LICENSE-MIT`,
+      `LICENSE-APACHE` and `THIRD_PARTY_NOTICES`; the exact tinycc source is
+      attached as `tinycc-src-<commit>.tar.gz`; relinking is documented.
+- [ ] Decide: several tcc runtime objects linked into user programs (Windows
+      startup `crt1.c` & co., `va_list.c`, small helpers) carry no license
+      header, so default to LGPL-2.1 — accept, replace with first-party MIT
+      code, or ask tinycc's authors for a runtime exception.
+- [ ] Check the tinycc fork's modified files carry LGPL §2(a) change notices.
+- [ ] Bundle third-party license notices in the `.vsix` before publishing.
 
 ## 0.2.0 — packages for real: stdlib and registry
 
