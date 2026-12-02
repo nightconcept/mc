@@ -142,6 +142,7 @@ def smoke_test():
 
         version_test(mc)
         help_test(tmp)
+        redirect_test(tmp)
 
         fmt_test(tmp)
         lint_test(tmp)
@@ -267,6 +268,132 @@ def help_test(tmp):
     assert res.returncode == 2 and "'acme/json' is not a Git URL" in res.stderr, res.stderr
     res = mc("update")
     assert res.returncode == 1 and res.stderr.startswith("mc update: no mc.toml found"), res.stderr
+
+
+def stdio_source_test():
+    """mc's Zig code writes to stdout/stderr only through src/stdio/stdio.zig,
+    whose writers stream: a positional `File.writer` starts at offset 0 and
+    overwrites earlier output when the stream is redirected to a file."""
+    direct = re.compile(r"\b(?:File\.(?:stdout|stderr|stdin)\(\)|stdout_file|stderr_file)\s*\.\s*(?:writer|writerStreaming|reader|readerStreaming)\(")
+    offenders = []
+    for path in sorted((ROOT / "src").rglob("*.zig")):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel.startswith(("src/runtime/", "src/stdio/")):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if direct.search(line):
+                offenders.append(f"{rel}:{n}: {line.strip()}")
+    assert not offenders, "use stdio.stdout/stderr/stdin (src/stdio/stdio.zig) instead of:\n" + "\n".join(offenders)
+
+
+def redirect_test(tmp):
+    """With stdout/stderr redirected to a file that already holds output (the
+    caller's, tcc's, a child's), mc's own messages follow it instead of
+    overwriting it from offset 0."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    cwd = tmp / "redirect"
+    (cwd / "proj" / "src").mkdir(parents=True)
+    out = cwd / "out.txt"
+    earlier = "earlier output\n"
+    env = {**os.environ, "NO_COLOR": "1"}
+    env.pop("MC_FMT_ENGINE", None)
+
+    def read():
+        return out.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    def mc_to_file(*args, where=cwd, both=False):
+        """Run mc with stderr (and stdout if `both`) on a file the test has
+        already written a line to; return (exit code, file text)."""
+        with open(out, "wb") as f:
+            f.write(earlier.encode())
+            f.flush()
+            res = subprocess.run(
+                [str(mc_bin), *args], cwd=where, env=env, stdin=subprocess.DEVNULL,
+                stdout=f if both else subprocess.DEVNULL, stderr=f, timeout=120,
+            )
+        return res.returncode, read()
+
+    def in_order(text, parts, what):
+        pos = 0
+        for part in parts:
+            found = text.find(part, pos)
+            assert found >= 0, f"{what}: missing (or out of order) {part!r} in:\n{text}"
+            pos = found + len(part)
+
+    # mc run: tcc's error, then mc's note.
+    (cwd / "tls.c").write_text(
+        "static _Thread_local int calls;\nint main(void) { return ++calls - 1; }\n"
+    )
+    rc, text = mc_to_file("run", "tls.c")
+    assert rc == 1, text
+    in_order(text, [earlier, "thread-local storage not supported with -run",
+                    "mc run: note: thread-local variables can't run in memory"], "mc run tls.c 2> file")
+
+    # mc run: a compile error with a warning before it.
+    (cwd / "bad.c").write_text("int main(void) { return helper() }\n")
+    rc, text = mc_to_file("run", "bad.c")
+    assert rc == 1, text
+    in_order(text, [earlier, "warning: implicit declaration of function 'helper'", "error:"], "mc run bad.c 2> file")
+
+    # mc build (project): warnings and errors from several sources.
+    proj = cwd / "proj"
+    (proj / "mc.toml").write_text('[project]\nname = "redir"\n')
+    (proj / "src" / "main.c").write_text(
+        "#include <mc/test.h>\nint main(void) { return helper(); }\nint broken(void) { return 1 }\n"
+    )
+    rc, text = mc_to_file("build", where=proj)
+    assert rc == 1, text
+    in_order(text, [earlier, "warning: implicit declaration of function 'helper'", "error: ';' expected"], "mc build 2> file")
+    rc, text = mc_to_file("run", where=proj)
+    assert rc == 1, text
+    in_order(text, [earlier, "warning: implicit declaration", "error: ';' expected"], "mc run (project) 2> file")
+
+    # mc test: failures on stdout and stderr, both on one file.
+    (proj / "src" / "main.c").write_text(
+        "#include <mc/test.h>\nint main(void) { return 0; }\nTEST(fails) { EXPECT_EQ(1, 2); }\n"
+    )
+    (proj / "src" / "more.test.c").write_text(
+        "#include <mc/test.h>\nTEST(passes) { EXPECT_EQ(1, 1); }\nTEST(fails_too) { EXPECT_EQ(3, 4); }\n"
+    )
+    rc, text = mc_to_file("test", where=proj, both=True)
+    assert rc == 1, text
+    in_order(text, [earlier, "FAIL fails", "expected: 2", "FAIL fails_too", "expected: 4",
+                    "Failures:", "1 passed, 2 failed"], "mc test > file 2>&1")
+    # A test file that does not compile: tcc's error inside mc's report.
+    (proj / "src" / "broken.test.c").write_text("#include <mc/test.h>\nTEST(nope) { int x = 1 }\n")
+    rc, text = mc_to_file("test", where=proj, both=True)
+    assert rc == 1, text
+    in_order(text, [earlier, "src/broken.test.c", "did not compile", "error:", "Failures:"], "mc test (compile error) > file 2>&1")
+    (proj / "src" / "broken.test.c").unlink()
+
+    # mc fmt --check: one line per file.
+    (cwd / "a.c").write_text("int  a ;\n")
+    (cwd / "b.c").write_text("int  b ;\n")
+    rc, text = mc_to_file("fmt", "--check", "a.c", "b.c")
+    assert rc == 1, text
+    in_order(text, [earlier, "a.c: would be reformatted", "b.c: would be reformatted"], "mc fmt --check 2> file")
+
+    # Help and usage errors.
+    rc, text = mc_to_file("--help", both=True)
+    assert rc == 0, text
+    in_order(text, [earlier, f"mc {mc_version()} - the all-in-one C toolchain", "Run 'mc <command> --help'"], "mc --help > file")
+    rc, text = mc_to_file("run", "--help", both=True)
+    assert rc == 0 and text.startswith(earlier + "Usage:"), text
+    rc, text = mc_to_file("--version", both=True)
+    assert rc == 0 and text.startswith(earlier + f"mc {mc_version()} (tcc "), text
+    rc, text = mc_to_file("run", "--bogus")
+    assert rc == 2, text
+    in_order(text, [earlier, "mc run: unknown flag '--bogus'", "Run 'mc run --help' for usage."], "usage error 2> file")
+
+    # The shell's `2>>`: each command appends after what is already there.
+    out.write_bytes(b"pre-filled line\n")
+    for cmd in ("run tls.c", "fmt --check a.c", "run --bogus"):
+        res = subprocess.run(f'"{mc_bin}" {cmd} 2>> out.txt', shell=True, cwd=cwd, env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=120)
+        assert res.returncode != 0, cmd
+    in_order(read(), ["pre-filled line\n", "thread-local storage not supported with -run",
+                      "mc run: note: thread-local variables", "a.c: would be reformatted",
+                      "mc run: unknown flag '--bogus'"], "mc ... 2>> file")
 
 
 def init_test(tmp):
@@ -1958,6 +2085,7 @@ def project_mode_lib_test(tmp):
 
 
 def test_toolchain(unit_only=False):
+    stdio_source_test()
     zig_unit_tests()
     if not unit_only:
         smoke_test()
