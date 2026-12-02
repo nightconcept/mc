@@ -112,6 +112,7 @@ test {
     _ = @import("semantic.zig");
     _ = @import("inlay.zig");
     _ = @import("folding.zig");
+    _ = @import("inactive.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;
