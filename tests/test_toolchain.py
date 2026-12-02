@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from _env import BUILD_DIR, CLI_SRC, EXE, IS_WINDOWS, ROOT, ZIG, mc_version, package_dir, run
+from test_runtime import runtime_tests
 
 
 def zig_unit_tests():
@@ -1712,6 +1713,7 @@ def test_toolchain(unit_only=False):
     zig_unit_tests()
     if not unit_only:
         smoke_test()
+        runtime_tests()
 
 
 if __name__ == "__main__":
