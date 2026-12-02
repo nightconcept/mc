@@ -1,214 +1,773 @@
-//! `mc test [filter]`: discover test files (default `tests/**/*.c`), build
-//! one JIT runner per test file from the project's sources (minus the file
-//! that owns `main()`), the test file, and `<mc/test_main.c>` from the
-//! embedded runtime, then run it with tcc's `-run`.
+//! `mc test [options] [filter...]`: discover tests, build one JIT runner per
+//! test file (plus one for inline tests), run them in parallel, and render
+//! one report. See docs/test.md for the user-facing design.
 //!
-//! One runner per test file (rather than one runner for the whole suite)
-//! keeps `static` helpers and `TEST` names file-local, and a crash in one
-//! file cannot hide the results of another. Each runner is a child
-//! `mc tcc ... -run` process whose stdout is streamed through; its last line
-//! (`N passed, M failed[, K filtered out]`) is consumed here to print one
-//! overall summary.
+//! Tests are `*.test.c` files anywhere in the project (skipping hidden
+//! directories, `node_modules`, and `bin/`) and `TEST(name)` blocks inline in
+//! ordinary sources. Every runner is a child `mc tcc -bt -DMC_TEST
+//! -Dmain=mc__app_main <sources...> -run <mc/test_main.c>` process:
+//!
+//! - runner 0 compiles the project's sources and runs the inline tests of
+//!   the ones that include `<mc/test.h>` (`--tu <file>` per source);
+//! - one runner per test file compiles that file plus the project's sources
+//!   and runs only that file's tests (`--tu <test file>`), so inline tests
+//!   are not run twice and `static` names only need to be unique per file.
+//!
+//! `-Dmain=mc__app_main` renames the application's `main()` so the file that
+//! owns it (and its inline tests) links next to the runner's own `main()`.
+//!
+//! Each runner frames every test with `@@mc:` marker lines (see
+//! test_main.c), which this file parses into results. A runner that dies
+//! inside a test is relaunched with `--start-after <index>`, so a crash only
+//! costs that one test.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const cli = @import("mc.zig");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
 const fmt_pkg = @import("fmt");
 
-const default_pattern = "tests/**/*.c";
+const usage =
+    \\Usage: mc test [options] [filter...]
+    \\  filter               test-name substring, or a path (src/calc.test.c, src/)
+    \\  -w, --watch          rerun when sources, headers, or tests change
+    \\  -j, --jobs N         runners to run at once (default: CPU count)
+    \\  --reporter junit --output FILE
+    \\                       also write a JUnit XML report
+    \\
+;
+
+pub const Options = struct {
+    names: []const []const u8 = &.{},
+    paths: []const []const u8 = &.{},
+    jobs: usize = 0,
+    watch: bool = false,
+    junit: ?[]const u8 = null,
+};
 
 pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
     var stderr_buf: [1024]u8 = undefined;
     var stderr = Io.File.stderr().writerStreaming(io, &stderr_buf);
     const err_w = &stderr.interface;
 
-    if (args.len > 1 or (args.len == 1 and std.mem.startsWith(u8, args[0], "-"))) {
-        try err_w.writeAll("Usage: mc test [filter]\n");
+    const opts = parseArgs(arena, args) catch {
+        try err_w.writeAll(usage);
         try err_w.flush();
         return 1;
-    }
-    const filter: ?[]const u8 = if (args.len == 1) args[0] else null;
+    };
 
+    const stdout_file = Io.File.stdout();
+    const color = env.get("NO_COLOR") == null and (stdout_file.isTty(io) catch false) and
+        if (stdout_file.enableAnsiEscapeCodes(io)) |_| true else |_| false;
+
+    if (!opts.watch) return runOnce(arena, io, env, opts, color);
+
+    const root = try cli.findProjectRoot(io, arena);
+    while (true) {
+        var iter_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer iter_arena.deinit();
+        _ = try runOnce(iter_arena.allocator(), io, env, opts, color);
+
+        var out_buf: [256]u8 = undefined;
+        var out = stdout_file.writerStreaming(io, &out_buf);
+        try out.interface.writeAll("\nWatching for changes (Ctrl+C to exit)...\n");
+        try out.interface.flush();
+
+        // Poll, then debounce: rerun once the tree has been still for a beat
+        // (editors often write a file in several steps).
+        const before = try snapshot(iter_arena.allocator(), io, root);
+        var now = before;
+        while (now == before) {
+            try io.sleep(.fromMilliseconds(300), .awake);
+            now = try snapshot(iter_arena.allocator(), io, root);
+        }
+        while (true) {
+            try io.sleep(.fromMilliseconds(150), .awake);
+            const settled = try snapshot(iter_arena.allocator(), io, root);
+            if (settled == now) break;
+            now = settled;
+        }
+        try out.interface.writeAll(if (color) "\x1b[2J\x1b[3J\x1b[H" else "\n");
+        try out.interface.flush();
+    }
+}
+
+/// Parse `mc test` arguments. A filter that looks like a path (has a `/` or
+/// `\`, or ends in `.c`/`.h`) selects files; anything else is a test-name
+/// substring.
+pub fn parseArgs(arena: std.mem.Allocator, args: []const [:0]const u8) !Options {
+    var opts: Options = .{};
+    var names: std.ArrayList([]const u8) = .empty;
+    var paths: std.ArrayList([]const u8) = .empty;
+    var reporter = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a: []const u8 = args[i];
+        if (eql(a, "-w") or eql(a, "--watch")) {
+            opts.watch = true;
+        } else if (eql(a, "-j") or eql(a, "--jobs")) {
+            i += 1;
+            if (i >= args.len) return error.Usage;
+            opts.jobs = try parseJobs(args[i]);
+        } else if (std.mem.startsWith(u8, a, "--jobs=")) {
+            opts.jobs = try parseJobs(a["--jobs=".len..]);
+        } else if (std.mem.startsWith(u8, a, "-j")) {
+            opts.jobs = try parseJobs(a[2..]);
+        } else if (eql(a, "--reporter")) {
+            i += 1;
+            if (i >= args.len or !eql(args[i], "junit")) return error.Usage;
+            reporter = true;
+        } else if (eql(a, "--output") or eql(a, "-o")) {
+            i += 1;
+            if (i >= args.len) return error.Usage;
+            opts.junit = args[i];
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            return error.Usage;
+        } else if (isPathFilter(a)) {
+            try paths.append(arena, try normalizeFilter(arena, a));
+        } else {
+            try names.append(arena, a);
+        }
+    }
+    if (reporter != (opts.junit != null)) return error.Usage;
+    opts.names = names.items;
+    opts.paths = paths.items;
+    return opts;
+}
+
+fn parseJobs(text: []const u8) !usize {
+    const n = std.fmt.parseInt(usize, text, 10) catch return error.Usage;
+    if (n == 0) return error.Usage;
+    return n;
+}
+
+fn isPathFilter(arg: []const u8) bool {
+    return std.mem.indexOfAny(u8, arg, "/\\") != null or std.mem.endsWith(u8, arg, ".c") or
+        std.mem.endsWith(u8, arg, ".h");
+}
+
+/// `/`-separated, without a leading `./` or trailing `/`.
+fn normalizeFilter(arena: std.mem.Allocator, arg: []const u8) ![]const u8 {
+    const out = try arena.dupe(u8, arg);
+    std.mem.replaceScalar(u8, out, '\\', '/');
+    var s: []const u8 = out;
+    while (std.mem.startsWith(u8, s, "./")) s = s[2..];
+    while (s.len > 1 and s[s.len - 1] == '/') s = s[0 .. s.len - 1];
+    return s;
+}
+
+/// Whether a project-relative path is selected by a path filter: the same
+/// file, a trailing path component match (`calc.test.c`), or a directory
+/// prefix (`src/parser`).
+pub fn pathMatches(path: []const u8, filter: []const u8) bool {
+    if (eql(path, filter)) return true;
+    if (path.len > filter.len and std.mem.endsWith(u8, path, filter) and path[path.len - filter.len - 1] == '/') return true;
+    return path.len > filter.len and std.mem.startsWith(u8, path, filter) and path[filter.len] == '/';
+}
+
+fn selectedByPaths(path: []const u8, filters: []const []const u8) bool {
+    if (filters.len == 0) return true;
+    for (filters) |f| if (pathMatches(path, f)) return true;
+    return false;
+}
+
+// ---------------------------------------------------------------- planning
+
+const Job = struct {
+    /// Test file (display path), or the inline-test label.
+    label: []const u8,
+    argv: []const []const u8,
+    arena: std.heap.ArenaAllocator,
+    result: FileResult = .{},
+    done: std.atomic.Value(bool) = .init(false),
+};
+
+const Plan = struct {
+    root: []const u8,
+    jobs: []*Job,
+};
+
+const inline_label = "inline tests";
+
+/// Discover tests and build every runner's command line. Prints the reason
+/// and returns null when there is nothing to run.
+fn buildPlan(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, opts: Options, err_w: *Io.Writer) !?Plan {
     const project_root = try cli.findProjectRoot(io, arena);
     const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
     if (!fmt_pkg.fileExists(io, toml_path)) {
         try err_w.writeAll("mc test: no mc.toml found in this directory or its parents\n");
-        try err_w.flush();
-        return 1;
+        return null;
     }
     const toml_src = try Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited);
     var doc = toml_pkg.parse(toml_src, arena) catch {
         try err_w.writeAll("mc test: failed to parse mc.toml\n");
-        try err_w.flush();
-        return 1;
+        return null;
     };
     defer doc.deinit();
 
     const build_sec = doc.section("build");
     const test_sec = doc.section("test");
-    const kind = packages_pkg.projectKind(&doc) catch |err| return cli.packageError(io, "mc test", err);
+    const kind = packages_pkg.projectKind(&doc) catch |err| {
+        _ = try cli.packageError(io, "mc test", err);
+        return null;
+    };
     const graph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, false) catch |err| {
-        return cli.packageError(io, "mc test", err);
+        _ = try cli.packageError(io, "mc test", err);
+        return null;
     };
 
-    // Test files: [test].sources, else tests/**/*.c. Sorted so runs are
-    // deterministic regardless of directory iteration order.
+    // Test files: [test].sources, else every *.test.c in the project. Sorted
+    // so runs are deterministic regardless of directory iteration order.
     var test_files: std.ArrayList([]const u8) = .empty;
-    const patterns: []const []const u8 = if (test_sec) |t| t.getArray("sources") orelse &.{default_pattern} else &.{default_pattern};
-    for (patterns) |pat| try cli.resolveSourcePattern(arena, io, project_root, pat, .include_tests, &test_files);
-    std.mem.sort([]const u8, test_files.items, {}, lessThanPath);
-    if (test_files.items.len == 0) {
-        try err_w.print("mc test: no test files found (checked [test] sources, default {s})\n", .{default_pattern});
-        try err_w.flush();
-        return 1;
+    if (if (test_sec) |t| t.getArray("sources") else null) |patterns| {
+        for (patterns) |pat| try cli.resolveSourcePattern(arena, io, project_root, pat, .include_tests, &test_files);
+    } else {
+        try cli.walkSources(arena, io, project_root, true, ".test.c", .include_tests, &test_files);
     }
+    std.mem.sort([]const u8, test_files.items, {}, lessThanPath);
 
-    // Project sources the tests link against: the same set `mc build`
-    // would compile, minus whatever owns main() (the runner brings its own).
+    // Project sources: the same set `mc build` compiles (never *.test.c).
     var project_sources: std.ArrayList([]const u8) = .empty;
     var include_dirs: std.ArrayList([]const u8) = .empty;
     try include_dirs.appendSlice(arena, graph.include_dirs);
     if (kind == .package) {
         packages_pkg.appendPackageFiles(io, arena, project_root, &doc, &project_sources, &include_dirs) catch |err| {
-            return cli.packageError(io, "mc test", err);
+            _ = try cli.packageError(io, "mc test", err);
+            return null;
         };
     } else {
         try cli.collectSources(arena, io, project_root, .{ .child = build_sec, .parent = null }, &project_sources);
+        if (if (build_sec) |b| b.getString("main") else null) |m| {
+            const full = try cli.joinRelative(arena, project_root, m);
+            if (!containsPath(project_sources.items, full)) try project_sources.append(arena, full);
+        }
     }
-    const explicit_main: ?[]const u8 = if (build_sec) |b| b.getString("main") else null;
-    const main_path = if (explicit_main) |m| try cli.joinRelative(arena, project_root, m) else null;
-    var linked: std.ArrayList([]const u8) = .empty;
-    try linked.appendSlice(arena, graph.sources);
+
+    var linked: std.ArrayList([:0]const u8) = .empty;
+    for (graph.sources) |s| try linked.append(arena, try arena.dupeZ(u8, s));
+    var inline_tus: std.ArrayList([]const u8) = .empty;
     for (project_sources.items) |s| {
-        if (containsPath(test_files.items, s)) continue;
-        if (main_path) |m| {
-            if (std.mem.eql(u8, m, s)) continue;
-        } else if (try cli.countMainDefs(io, s, arena) > 0) continue;
-        try linked.append(arena, s);
+        if (containsPath(test_files.items, s)) continue; // a [test] pattern may name plain .c files
+        const shown = try displayPath(arena, project_root, s);
+        try linked.append(arena, shown);
+        if (try hasInlineTests(io, arena, s) and selectedByPaths(shown, opts.paths)) try inline_tus.append(arena, shown);
+    }
+
+    var selected_files: std.ArrayList([:0]const u8) = .empty;
+    for (test_files.items) |f| {
+        const shown = try displayPath(arena, project_root, f);
+        if (selectedByPaths(shown, opts.paths)) try selected_files.append(arena, shown);
+    }
+    if (selected_files.items.len == 0 and inline_tus.items.len == 0) {
+        if (opts.paths.len > 0) {
+            try err_w.writeAll("mc test: no test files match the given path filter\n");
+        } else {
+            try err_w.writeAll("mc test: no tests found (no *.test.c files or inline TEST()s; see [test] sources)\n");
+        }
+        return null;
     }
 
     const cache = try cli.prepareRuntime(arena, io, env);
     const runner = try std.fs.path.join(arena, &.{ cache, "include", "mc", "test_main.c" });
     if (!fmt_pkg.fileExists(io, runner)) {
         try err_w.print("mc test: runtime is missing {s}; delete the runtime cache and retry\n", .{runner});
-        try err_w.flush();
-        return 1;
+        return null;
     }
     const self_exe = try std.process.executablePathAlloc(io, arena);
 
     // [test] may override include_dirs/defines/libs; otherwise [build]'s apply.
     const flags_view: cli.BuildView = .{ .child = test_sec, .parent = build_sec };
     var common: std.ArrayList([:0]const u8) = .empty;
-    try common.append(arena, "tcc");
-    try common.append(arena, "-bt");
+    try common.appendSlice(arena, &.{ "tcc", "-bt", "-DMC_TEST", "-Dmain=mc__app_main" });
     try cli.appendCompileFlags(arena, io, project_root, flags_view, include_dirs.items, &common);
-    for (linked.items) |s| try common.append(arena, try displayPath(arena, project_root, s));
+    try common.appendSlice(arena, linked.items);
+    var libs: std.ArrayList([:0]const u8) = .empty;
+    try cli.appendLibs(arena, flags_view, &libs);
 
-    var stdout_buf: [4096]u8 = undefined;
+    var jobs: std.ArrayList(*Job) = .empty;
+    if (inline_tus.items.len > 0) {
+        try jobs.append(arena, try newJob(arena, inline_label, self_exe, common.items, null, libs.items, runner, inline_tus.items, opts.names));
+    }
+    for (selected_files.items) |f| {
+        try jobs.append(arena, try newJob(arena, f, self_exe, common.items, f, libs.items, runner, &.{f}, opts.names));
+    }
+    return .{ .root = project_root, .jobs = jobs.items };
+}
+
+fn newJob(
+    arena: std.mem.Allocator,
+    label: []const u8,
+    self_exe: []const u8,
+    common: []const [:0]const u8,
+    test_file: ?[]const u8,
+    libs: []const [:0]const u8,
+    runner: []const u8,
+    tus: []const []const u8,
+    names: []const []const u8,
+) !*Job {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, self_exe);
+    for (common) |a| try argv.append(arena, a);
+    if (test_file) |f| try argv.append(arena, f);
+    for (libs) |a| try argv.append(arena, a);
+    try argv.appendSlice(arena, &.{ "-run", runner });
+    for (tus) |tu| try argv.appendSlice(arena, &.{ "--tu", tu });
+    for (names) |n| try argv.appendSlice(arena, &.{ "--filter", n });
+    const job = try arena.create(Job);
+    job.* = .{ .label = label, .argv = argv.items, .arena = .init(std.heap.page_allocator) };
+    return job;
+}
+
+/// Whether a source may hold inline tests (mentions `TEST(`). A false
+/// positive only costs runner 0 a compile; the runner reports what is real.
+fn hasInlineTests(io: Io, arena: std.mem.Allocator, path: []const u8) !bool {
+    const content = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch return false;
+    return std.mem.indexOf(u8, content, "TEST(") != null;
+}
+
+// ---------------------------------------------------------------- running
+
+fn runOnce(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, opts: Options, color: bool) !u8 {
+    var stderr_buf: [1024]u8 = undefined;
+    var stderr = Io.File.stderr().writerStreaming(io, &stderr_buf);
+    const err_w = &stderr.interface;
+    var stdout_buf: [16 * 1024]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(io, &stdout_buf);
     const out_w = &stdout.interface;
 
-    var total: Summary = .{};
-    var broken: usize = 0;
-    for (test_files.items) |test_file| {
-        const shown = try displayPath(arena, project_root, test_file);
-        var argv: std.ArrayList([]const u8) = .empty;
-        try argv.append(arena, self_exe);
-        for (common.items) |a| try argv.append(arena, a);
-        try argv.append(arena, shown);
-        var libs: std.ArrayList([:0]const u8) = .empty;
-        try cli.appendLibs(arena, flags_view, &libs);
-        for (libs.items) |a| try argv.append(arena, a);
-        try argv.append(arena, "-run");
-        try argv.append(arena, runner);
-        if (filter) |f| try argv.append(arena, f);
-
-        const result = try runOne(io, out_w, project_root, argv.items);
-        if (result.summary) |s| {
-            total.passed += s.passed;
-            total.failed += s.failed;
-            total.filtered += s.filtered;
-            if (result.clean_exit) continue;
-        }
-        broken += 1;
-        try out_w.flush();
-        try err_w.print("mc test: {s}: did not run to completion (compile error, crash, or exit())\n", .{shown});
+    const started = Io.Timestamp.now(io, .awake);
+    const plan = (try buildPlan(arena, io, env, opts, err_w)) orelse {
         try err_w.flush();
+        return 1;
+    };
+    defer for (plan.jobs) |job| job.arena.deinit();
+
+    const cpus = std.Thread.getCpuCount() catch 1;
+    const workers = @max(1, @min(if (opts.jobs > 0) opts.jobs else cpus, plan.jobs.len));
+    var pool: Pool = .{ .io = io, .cwd = plan.root, .jobs = plan.jobs };
+    const threads = try arena.alloc(std.Thread, workers);
+    var spawned: usize = 0;
+    defer for (threads[0..spawned]) |t| t.join();
+    for (threads) |*t| {
+        t.* = try std.Thread.spawn(.{}, Pool.work, .{&pool});
+        spawned += 1;
     }
 
-    try out_w.print("\n{d} passed, {d} failed", .{ total.passed, total.failed });
-    if (total.filtered > 0) try out_w.print(", {d} filtered out", .{total.filtered});
-    if (broken > 0) try out_w.print(", {d} file(s) did not run to completion", .{broken});
-    try out_w.writeAll("\n");
+    // Print each file's report whole, in plan order, as soon as it is ready.
+    var report: Report = .{ .arena = arena, .color = color };
+    for (plan.jobs) |job| {
+        while (!job.done.load(.acquire)) try io.sleep(.fromMilliseconds(5), .awake);
+        try report.renderJob(out_w, job);
+        try out_w.flush();
+    }
+    const elapsed_us: u64 = @intCast(@max(0, started.durationTo(Io.Timestamp.now(io, .awake)).toMicroseconds()));
+    try report.renderSummary(out_w, elapsed_us);
     try out_w.flush();
-    return if (total.failed > 0 or broken > 0) 1 else 0;
+
+    if (opts.junit) |path| {
+        var xml: Io.Writer.Allocating = .init(arena);
+        try writeJunit(&xml.writer, plan.jobs, elapsed_us);
+        // Relative to the directory mc test was started in, like any CLI path.
+        if (std.fs.path.dirname(path)) |dir| try Io.Dir.createDirPath(.cwd(), io, dir);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = xml.written() });
+    }
+
+    if (report.ran == 0 and opts.names.len > 0) {
+        try err_w.writeAll("mc test: no tests match the given name filter\n");
+        try err_w.flush();
+        return 1;
+    }
+    return if (report.failed > 0 or report.crashed > 0 or report.broken > 0) 1 else 0;
 }
 
-const Summary = struct {
+const Pool = struct {
+    io: Io,
+    cwd: []const u8,
+    jobs: []*Job,
+    next: std.atomic.Value(usize) = .init(0),
+
+    fn work(pool: *Pool) void {
+        while (true) {
+            const i = pool.next.fetchAdd(1, .monotonic);
+            if (i >= pool.jobs.len) return;
+            const job = pool.jobs[i];
+            runJob(pool.io, pool.cwd, job) catch |err| {
+                job.result.broken = @errorName(err);
+            };
+            job.done.store(true, .release);
+        }
+    }
+};
+
+/// Run one runner to completion, relaunching it past any test that kills
+/// the process.
+fn runJob(io: Io, cwd: []const u8, job: *Job) !void {
+    const a = job.arena.allocator();
+    var start_after: ?usize = null;
+    while (true) {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(a, job.argv);
+        if (start_after) |n| try argv.appendSlice(a, &.{ "--start-after", try std.fmt.allocPrint(a, "{d}", .{n}) });
+        const res = try std.process.run(a, io, .{ .argv = argv.items, .cwd = .{ .path = cwd } });
+        switch (try job.result.consume(a, res.stdout)) {
+            .done => {
+                try job.result.output.appendSlice(a, res.stderr);
+                return;
+            },
+            .crashed => |i| {
+                const t = &job.result.tests.items[i];
+                t.crash = try describeTerm(a, res.term);
+                try t.output.appendSlice(a, res.stderr);
+                start_after = t.index;
+            },
+            .aborted => {
+                job.result.broken = try describeTerm(a, res.term);
+                try job.result.output.appendSlice(a, res.stderr);
+                return;
+            },
+        }
+    }
+}
+
+fn describeTerm(a: std.mem.Allocator, term: std.process.Child.Term) ![]const u8 {
+    return switch (term) {
+        .exited => |code| try std.fmt.allocPrint(a, "exit code {d}", .{code}),
+        .signal => |sig| switch (@typeInfo(@TypeOf(sig))) {
+            .@"enum" => try std.fmt.allocPrint(a, "signal {d} (SIG{t})", .{ @intFromEnum(sig), sig }),
+            else => "killed by a signal",
+        },
+        .stopped => "stopped",
+        .unknown => |code| try std.fmt.allocPrint(a, "exit status 0x{x}", .{code}),
+    };
+}
+
+// ---------------------------------------------------------------- results
+
+const Status = enum { pass, fail, crash };
+
+const TestResult = struct {
+    index: usize,
+    name: []const u8,
+    file: []const u8,
+    line: usize,
+    status: Status = .crash, // until its end marker arrives
+    micros: u64 = 0,
+    /// Location of the first failed check.
+    fail_file: ?[]const u8 = null,
+    fail_line: usize = 0,
+    /// How the process died, for a crashed test.
+    crash: ?[]const u8 = null,
+    output: std.ArrayList(u8) = .empty,
+};
+
+const Consumed = union(enum) {
+    /// The runner finished every selected test.
+    done,
+    /// The process ended inside this test (index into `tests`).
+    crashed: usize,
+    /// The process ended outside any test: compile error, or a crash before
+    /// the first test.
+    aborted,
+};
+
+const FileResult = struct {
+    tests: std.ArrayList(TestResult) = .empty,
+    filtered: usize = 0,
+    planned: bool = false,
+    /// Output outside any test (and the runner's stderr).
+    output: std.ArrayList(u8) = .empty,
+    /// Why the runner never ran its tests, if it didn't.
+    broken: ?[]const u8 = null,
+
+    /// Fold one runner process's stdout into the results.
+    fn consume(r: *FileResult, a: std.mem.Allocator, stdout: []const u8) !Consumed {
+        var current: ?usize = null;
+        var done = false;
+        var lines = std.mem.splitScalar(u8, stdout, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trimEnd(u8, raw, "\r");
+            const at = std.mem.indexOf(u8, line, "@@mc:") orelse {
+                if (lines.peek() == null and line.len == 0) break; // final newline
+                const sink = if (current) |i| &r.tests.items[i].output else &r.output;
+                try sink.appendSlice(a, line);
+                try sink.append(a, '\n');
+                continue;
+            };
+            if (at > 0) {
+                const sink = if (current) |i| &r.tests.items[i].output else &r.output;
+                try sink.appendSlice(a, line[0..at]);
+                try sink.append(a, '\n');
+            }
+            var fields = std.mem.splitScalar(u8, line[at + "@@mc:".len ..], ' ');
+            const tag = fields.next().?;
+            if (eql(tag, "plan")) {
+                _ = fields.next();
+                const filtered = std.fmt.parseInt(usize, fields.next() orelse "0", 10) catch 0;
+                if (!r.planned) r.filtered = filtered;
+                r.planned = true;
+            } else if (eql(tag, "start")) {
+                const index = std.fmt.parseInt(usize, fields.next() orelse continue, 10) catch continue;
+                const line_no = std.fmt.parseInt(usize, fields.next() orelse continue, 10) catch continue;
+                const name = fields.next() orelse continue;
+                try r.tests.append(a, .{
+                    .index = index,
+                    .name = try a.dupe(u8, name),
+                    .file = try a.dupe(u8, fields.rest()),
+                    .line = line_no,
+                });
+                current = r.tests.items.len - 1;
+            } else if (eql(tag, "end")) {
+                const i = current orelse continue;
+                const t = &r.tests.items[i];
+                _ = fields.next();
+                t.status = if (eql(fields.next() orelse "", "pass")) .pass else .fail;
+                t.micros = std.fmt.parseInt(u64, fields.next() orelse "0", 10) catch 0;
+                if (t.status == .fail) {
+                    t.fail_line = std.fmt.parseInt(usize, fields.next() orelse "0", 10) catch 0;
+                    t.fail_file = try a.dupe(u8, fields.rest());
+                }
+                current = null;
+            } else if (eql(tag, "done")) {
+                done = true;
+            }
+        }
+        if (done) return .done;
+        if (current) |i| return .{ .crashed = i };
+        return .aborted;
+    }
+};
+
+// ---------------------------------------------------------------- report
+
+const Report = struct {
+    arena: std.mem.Allocator,
+    color: bool,
     passed: usize = 0,
     failed: usize = 0,
+    crashed: usize = 0,
     filtered: usize = 0,
-};
+    broken: usize = 0,
+    ran: usize = 0,
+    files: std.StringHashMapUnmanaged(void) = .empty,
+    failures: std.ArrayList([]const u8) = .empty,
 
-const RunResult = struct {
-    summary: ?Summary,
-    /// Exited with 0 (all passed) or 1 (some failed), as the runner does.
-    clean_exit: bool,
-};
+    const green = "\x1b[32m";
+    const red = "\x1b[31m";
+    const dim = "\x1b[2m";
+    const bold = "\x1b[1m";
+    const reset = "\x1b[0m";
 
-/// Spawn one runner, forwarding its stdout line by line except the final
-/// summary line, which is parsed instead.
-fn runOne(io: Io, out_w: *Io.Writer, cwd: []const u8, argv: []const []const u8) !RunResult {
-    var child = try std.process.spawn(io, .{ .argv = argv, .cwd = .{ .path = cwd }, .stdout = .pipe });
-    var buf: [64 * 1024]u8 = undefined;
-    var reader = child.stdout.?.reader(io, &buf);
-    const r = &reader.interface;
-    var summary: ?Summary = null;
-    while (true) {
-        const raw_line = r.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => {
-                // Overlong line: pass it through in pieces.
-                try out_w.writeAll(r.buffered());
-                r.tossBuffered();
-                continue;
-            },
-            else => |e| return e,
-        } orelse break;
-        const line = std.mem.trimEnd(u8, raw_line, "\r");
-        if (parseSummary(line)) |s| {
-            summary = s;
-            continue;
-        }
-        summary = null; // only the last line counts as the summary
-        try out_w.writeAll(line);
-        try out_w.writeAll("\n");
-        try out_w.flush();
+    fn style(self: *const Report, code: []const u8) []const u8 {
+        return if (self.color) code else "";
     }
-    const term = try child.wait(io);
-    const clean = switch (term) {
-        .exited => |code| code == 0 or code == 1,
-        else => false,
-    };
-    return .{ .summary = summary, .clean_exit = clean };
+
+    fn renderJob(self: *Report, w: *Io.Writer, job: *const Job) !void {
+        const r = &job.result;
+        self.filtered += r.filtered;
+        if (r.broken) |why| {
+            self.broken += 1;
+            try self.files.put(self.arena, job.label, {});
+            try w.print("{s}\n  {s}ERROR{s} did not compile or crashed before its first test ({s})\n", .{
+                job.label, self.style(red), self.style(reset), why,
+            });
+            // Unindented, so compiler diagnostics stay `file:line:` lines.
+            try writeTrimmed(w, r.output.items, "");
+            try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}: did not compile or crashed before its first test ({s})", .{ job.label, why }));
+            return;
+        }
+        var header: ?[]const u8 = null;
+        for (r.tests.items) |*t| {
+            if (header == null or !eql(header.?, t.file)) {
+                header = t.file;
+                try self.files.put(self.arena, t.file, {});
+                try w.print("{s}\n", .{t.file});
+            }
+            self.ran += 1;
+            switch (t.status) {
+                .pass => {
+                    self.passed += 1;
+                    try w.print("  {s}ok{s}   {s} {s}({f}){s}\n", .{ self.style(green), self.style(reset), t.name, self.style(dim), fmtDuration(t.micros), self.style(reset) });
+                },
+                .fail => {
+                    self.failed += 1;
+                    try w.print("  {s}FAIL{s} {s} {s}({f}){s}\n", .{ self.style(red), self.style(reset), t.name, self.style(dim), fmtDuration(t.micros), self.style(reset) });
+                    try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}:{d}: {s}", .{ t.fail_file orelse t.file, if (t.fail_file != null) t.fail_line else t.line, t.name }));
+                },
+                .crash => {
+                    self.crashed += 1;
+                    const why = t.crash orelse "crashed";
+                    try w.print("  {s}CRASH{s} {s} ({s})\n", .{ self.style(red), self.style(reset), t.name, why });
+                    try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}:{d}: {s} (crashed: {s})", .{ t.file, t.line, t.name, why }));
+                },
+            }
+            try writeTrimmed(w, t.output.items, "    ");
+        }
+        if (r.output.items.len > 0 and std.mem.trim(u8, r.output.items, " \r\n\t").len > 0) {
+            if (header == null) try w.print("{s}\n", .{job.label});
+            try writeTrimmed(w, r.output.items, "  ");
+        }
+    }
+
+    fn renderSummary(self: *Report, w: *Io.Writer, elapsed_us: u64) !void {
+        if (self.failures.items.len > 0) {
+            try w.print("\n{s}{s}Failures:{s}\n", .{ self.style(bold), self.style(red), self.style(reset) });
+            for (self.failures.items) |f| try w.print("  {s}\n", .{f});
+        }
+        try w.print("\n{s}{d} passed{s}, {s}{d} failed{s}", .{
+            if (self.passed > 0) self.style(green) else "", self.passed, self.style(reset),
+            if (self.failed > 0) self.style(red) else "",   self.failed, self.style(reset),
+        });
+        if (self.crashed > 0) try w.print(", {s}{d} crashed{s}", .{ self.style(red), self.crashed, self.style(reset) });
+        if (self.filtered > 0) try w.print(", {d} filtered out", .{self.filtered});
+        if (self.broken > 0) try w.print(", {s}{d} file{s} did not run{s}", .{ self.style(red), self.broken, if (self.broken == 1) "" else "s", self.style(reset) });
+        const n = self.files.count();
+        try w.print(" ({d} file{s}, {f})\n", .{ n, if (n == 1) "" else "s", fmtDuration(elapsed_us) });
+    }
+};
+
+/// Write `text` line by line with `indent`, dropping trailing blank lines and
+/// backtrace frames inside the runner itself.
+fn writeTrimmed(w: *Io.Writer, text: []const u8, indent: []const u8) !void {
+    const body = std.mem.trimEnd(u8, text, " \r\n\t");
+    if (body.len == 0) return;
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        if (std.mem.indexOf(u8, line, "mc/test_main.c:") != null) continue;
+        try w.print("{s}{s}\n", .{ if (line.len > 0) indent else "", line });
+    }
 }
 
-/// Parse `N passed, M failed` or `N passed, M failed, K filtered out`.
-fn parseSummary(line: []const u8) ?Summary {
-    var s: Summary = .{};
-    var parts = std.mem.splitSequence(u8, line, ", ");
-    s.passed = countWith(parts.next() orelse return null, " passed") orelse return null;
-    s.failed = countWith(parts.next() orelse return null, " failed") orelse return null;
-    if (parts.next()) |p| s.filtered = countWith(p, " filtered out") orelse return null;
-    if (parts.next() != null) return null;
-    return s;
+const Duration = struct {
+    micros: u64,
+    pub fn format(d: Duration, w: *Io.Writer) Io.Writer.Error!void {
+        const us = d.micros;
+        if (us < 10_000) {
+            try w.print("{d}.{d} ms", .{ us / 1000, us % 1000 / 100 });
+        } else if (us < 1_000_000) {
+            try w.print("{d} ms", .{us / 1000});
+        } else {
+            try w.print("{d}.{d:0>2} s", .{ us / 1_000_000, us % 1_000_000 / 10_000 });
+        }
+    }
+};
+
+fn fmtDuration(micros: u64) Duration {
+    return .{ .micros = micros };
 }
 
-fn countWith(part: []const u8, suffix: []const u8) ?usize {
-    if (!std.mem.endsWith(u8, part, suffix)) return null;
-    return std.fmt.parseInt(usize, part[0 .. part.len - suffix.len], 10) catch null;
+// ---------------------------------------------------------------- junit
+
+fn writeJunit(w: *Io.Writer, jobs: []const *Job, elapsed_us: u64) !void {
+    var tests: usize = 0;
+    var failures: usize = 0;
+    var errors: usize = 0;
+    for (jobs) |job| {
+        if (job.result.broken != null) errors += 1;
+        for (job.result.tests.items) |t| {
+            tests += 1;
+            switch (t.status) {
+                .pass => {},
+                .fail => failures += 1,
+                .crash => errors += 1,
+            }
+        }
+    }
+    try w.writeAll("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    try w.print("<testsuites name=\"mc test\" tests=\"{d}\" failures=\"{d}\" errors=\"{d}\" time=\"{f}\">\n", .{ tests, failures, errors, secs(elapsed_us) });
+    for (jobs) |job| {
+        const r = &job.result;
+        var f: usize = 0;
+        var e: usize = if (r.broken != null) 1 else 0;
+        var us: u64 = 0;
+        for (r.tests.items) |t| {
+            us += t.micros;
+            switch (t.status) {
+                .pass => {},
+                .fail => f += 1,
+                .crash => e += 1,
+            }
+        }
+        if (r.tests.items.len == 0 and r.broken == null) continue;
+        try w.print("  <testsuite name=\"{f}\" tests=\"{d}\" failures=\"{d}\" errors=\"{d}\" time=\"{f}\">\n", .{ xmlText(job.label), r.tests.items.len, f, e, secs(us) });
+        if (r.broken) |why| {
+            try w.print("    <testcase name=\"(build)\" classname=\"{f}\">\n      <error message=\"did not compile or crashed before its first test ({f})\">{f}</error>\n    </testcase>\n", .{ xmlText(job.label), xmlText(why), xmlText(r.output.items) });
+        }
+        for (r.tests.items) |t| {
+            try w.print("    <testcase name=\"{f}\" classname=\"{f}\" file=\"{f}\" line=\"{d}\" time=\"{f}\"", .{ xmlText(t.name), xmlText(t.file), xmlText(t.file), t.line, secs(t.micros) });
+            switch (t.status) {
+                .pass => try w.writeAll("/>\n"),
+                .fail => try w.print(">\n      <failure message=\"{f}:{d}\">{f}</failure>\n    </testcase>\n", .{ xmlText(t.fail_file orelse t.file), t.fail_line, xmlText(t.output.items) }),
+                .crash => try w.print(">\n      <error message=\"crashed: {f}\">{f}</error>\n    </testcase>\n", .{ xmlText(t.crash orelse "crashed"), xmlText(t.output.items) }),
+            }
+        }
+        try w.writeAll("  </testsuite>\n");
+    }
+    try w.writeAll("</testsuites>\n");
 }
+
+const Secs = struct {
+    micros: u64,
+    pub fn format(s: Secs, w: *Io.Writer) Io.Writer.Error!void {
+        try w.print("{d}.{d:0>6}", .{ s.micros / 1_000_000, s.micros % 1_000_000 });
+    }
+};
+
+fn secs(micros: u64) Secs {
+    return .{ .micros = micros };
+}
+
+const XmlText = struct {
+    text: []const u8,
+    pub fn format(x: XmlText, w: *Io.Writer) Io.Writer.Error!void {
+        for (x.text) |c| switch (c) {
+            '&' => try w.writeAll("&amp;"),
+            '<' => try w.writeAll("&lt;"),
+            '>' => try w.writeAll("&gt;"),
+            '"' => try w.writeAll("&quot;"),
+            '\t', '\n' => try w.writeByte(c),
+            '\r' => {},
+            else => if (c < 0x20) try w.print("&#{d};", .{c}) else try w.writeByte(c),
+        };
+    }
+};
+
+fn xmlText(text: []const u8) XmlText {
+    return .{ .text = text };
+}
+
+// ---------------------------------------------------------------- watch
+
+/// A fingerprint of every C source/header (and mc.toml/mc.lock) in the
+/// project: paths, sizes, and modification times.
+fn snapshot(arena: std.mem.Allocator, io: Io, root: []const u8) !u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return 0;
+    defer dir.close(io);
+    var walker = try dir.walkSelectively(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        switch (entry.kind) {
+            .directory => if (!cli.skipSourceDir(entry.basename, entry.depth() == 1)) try walker.enter(io, entry),
+            .file => {
+                const b = entry.basename;
+                const watched = std.mem.endsWith(u8, b, ".c") or std.mem.endsWith(u8, b, ".h") or
+                    (entry.depth() == 1 and (eql(b, "mc.toml") or eql(b, "mc.lock")));
+                if (!watched) continue;
+                const st = entry.dir.statFile(io, b, .{}) catch continue;
+                hasher.update(entry.path);
+                hasher.update(std.mem.asBytes(&st.size));
+                hasher.update(std.mem.asBytes(&st.mtime.nanoseconds));
+            },
+            else => {},
+        }
+    }
+    return hasher.final();
+}
+
+// ---------------------------------------------------------------- helpers
 
 /// Paths under the project root are passed relative (with `/`) so that
 /// `__FILE__`, failure messages, and tcc diagnostics read `tests/x.c:12:`.
@@ -232,15 +791,127 @@ fn lessThanPath(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-test "parseSummary reads the runner's last line" {
-    const s = parseSummary("3 passed, 1 failed").?;
-    try std.testing.expectEqual(@as(usize, 3), s.passed);
-    try std.testing.expectEqual(@as(usize, 1), s.failed);
-    const f = parseSummary("0 passed, 0 failed, 4 filtered out").?;
-    try std.testing.expectEqual(@as(usize, 4), f.filtered);
-    try std.testing.expect(parseSummary("  ok   adds") == null);
-    try std.testing.expect(parseSummary("x passed, 1 failed") == null);
-    try std.testing.expect(parseSummary("1 passed, 1 failed, 2 skipped") == null);
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+// ---------------------------------------------------------------- tests
+
+test "parseArgs splits name and path filters and reads options" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const o = try parseArgs(arena, &.{ "parse", "-j", "3", "src\\calc.test.c", "./src/", "--watch", "x.c" });
+    try std.testing.expectEqual(@as(usize, 3), o.jobs);
+    try std.testing.expect(o.watch);
+    try std.testing.expectEqual(@as(usize, 1), o.names.len);
+    try std.testing.expectEqualStrings("parse", o.names[0]);
+    try std.testing.expectEqual(@as(usize, 3), o.paths.len);
+    try std.testing.expectEqualStrings("src/calc.test.c", o.paths[0]);
+    try std.testing.expectEqualStrings("src", o.paths[1]);
+    try std.testing.expectEqualStrings("x.c", o.paths[2]);
+
+    try std.testing.expectEqual(@as(usize, 8), (try parseArgs(arena, &.{"-j8"})).jobs);
+    try std.testing.expectEqual(@as(usize, 2), (try parseArgs(arena, &.{"--jobs=2"})).jobs);
+    try std.testing.expectEqualStrings("r.xml", (try parseArgs(arena, &.{ "--reporter", "junit", "--output", "r.xml" })).junit.?);
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{"-j0"}));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{"-j"}));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--bogus"}));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--reporter", "junit" }));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--reporter", "tap", "--output", "x" }));
+}
+
+test "pathMatches selects files, basenames, and directories" {
+    try std.testing.expect(pathMatches("src/calc.test.c", "src/calc.test.c"));
+    try std.testing.expect(pathMatches("src/calc.test.c", "calc.test.c"));
+    try std.testing.expect(pathMatches("src/parser/a.test.c", "src"));
+    try std.testing.expect(pathMatches("src/parser/a.test.c", "src/parser"));
+    try std.testing.expect(!pathMatches("src/xcalc.test.c", "calc.test.c"));
+    try std.testing.expect(!pathMatches("srcx/a.test.c", "src"));
+    try std.testing.expect(!pathMatches("src/calc.c", "calc.test.c"));
+}
+
+test "consume parses markers, output, and a crash" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var r: FileResult = .{};
+    const first =
+        "@@mc:plan 3 2\n" ++
+        "@@mc:start 0 4 adds src/a b.test.c\n" ++
+        "\n@@mc:end 0 pass 300\n" ++
+        "@@mc:start 1 9 subs src/a b.test.c\n" ++
+        "src/a b.test.c:10: EXPECT_EQ(1, 2)\n  actual:   1\n" ++
+        "partial@@mc:end 1 fail 120 10 src/a b.test.c\n" ++
+        "@@mc:start 4 20 boom src/a b.test.c\n" ++
+        "about to crash\n";
+    const crashed = try r.consume(a, first);
+    try std.testing.expectEqual(@as(usize, 2), crashed.crashed);
+    try std.testing.expectEqual(@as(usize, 2), r.filtered);
+    try std.testing.expectEqual(Status.pass, r.tests.items[0].status);
+    try std.testing.expectEqual(@as(u64, 300), r.tests.items[0].micros);
+    try std.testing.expectEqualStrings("src/a b.test.c", r.tests.items[0].file);
+    const sub = r.tests.items[1];
+    try std.testing.expectEqual(Status.fail, sub.status);
+    try std.testing.expectEqual(@as(usize, 10), sub.fail_line);
+    try std.testing.expectEqualStrings("src/a b.test.c", sub.fail_file.?);
+    try std.testing.expect(std.mem.indexOf(u8, sub.output.items, "actual:   1\npartial\n") != null);
+    try std.testing.expectEqual(Status.crash, r.tests.items[2].status);
+    try std.testing.expectEqual(@as(usize, 4), r.tests.items[2].index);
+
+    // The relaunch repeats the plan line; the first one's filter count wins.
+    const second = "@@mc:plan 1 9\n@@mc:start 5 30 after src/a b.test.c\n\n@@mc:end 5 pass 1\n@@mc:done\n";
+    try std.testing.expectEqual(Consumed.done, try r.consume(a, second));
+    try std.testing.expectEqual(@as(usize, 2), r.filtered);
+    try std.testing.expectEqual(@as(usize, 4), r.tests.items.len);
+
+    var compile_error: FileResult = .{};
+    try std.testing.expectEqual(Consumed.aborted, try compile_error.consume(a, ""));
+}
+
+test "fmtDuration picks a readable unit" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("0.3 ms", try std.fmt.bufPrint(&buf, "{f}", .{fmtDuration(300)}));
+    try std.testing.expectEqualStrings("9.9 ms", try std.fmt.bufPrint(&buf, "{f}", .{fmtDuration(9_950)}));
+    try std.testing.expectEqualStrings("41 ms", try std.fmt.bufPrint(&buf, "{f}", .{fmtDuration(41_200)}));
+    try std.testing.expectEqualStrings("1.25 s", try std.fmt.bufPrint(&buf, "{f}", .{fmtDuration(1_250_000)}));
+}
+
+test "report renders results, a failures section, and the summary" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var job: Job = .{ .label = "src/c.test.c", .argv = &.{}, .arena = .init(std.testing.allocator) };
+    defer job.arena.deinit();
+    _ = try job.result.consume(a, "@@mc:plan 2 0\n@@mc:start 0 3 adds src/c.test.c\n\n@@mc:end 0 pass 300\n" ++
+        "@@mc:start 1 7 subs src/c.test.c\nsrc/c.test.c:8: EXPECT_EQ(sub(2, 2), 5)\n  actual:   0\n  expected: 5\n\n" ++
+        "@@mc:end 1 fail 100 8 src/c.test.c\n@@mc:done\n");
+    var out: Io.Writer.Allocating = .init(a);
+    var report: Report = .{ .arena = a, .color = false };
+    try report.renderJob(&out.writer, &job);
+    try report.renderSummary(&out.writer, 41_000);
+    try std.testing.expectEqualStrings(
+        \\src/c.test.c
+        \\  ok   adds (0.3 ms)
+        \\  FAIL subs (0.1 ms)
+        \\    src/c.test.c:8: EXPECT_EQ(sub(2, 2), 5)
+        \\      actual:   0
+        \\      expected: 5
+        \\
+        \\Failures:
+        \\  src/c.test.c:8: subs
+        \\
+        \\1 passed, 1 failed (1 file, 41 ms)
+        \\
+    , out.written());
+}
+
+test "xmlText escapes markup and control bytes" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("a&lt;b&gt;&amp;&quot;&#1;", try std.fmt.bufPrint(&buf, "{f}", .{xmlText("a<b>&\"\x01")}));
 }
 
 test "displayPath relativizes paths under the project root" {

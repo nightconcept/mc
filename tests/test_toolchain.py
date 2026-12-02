@@ -2,10 +2,13 @@
 """Run zig unit tests and mc CLI smoke tests."""
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -167,10 +170,14 @@ def init_test(tmp):
     assert res.returncode == 0
     assert "Hello World" in res.stdout, f"built binary output unexpected: {res.stdout}"
 
-    assert (init_dir / "tests" / "main_test.c").exists(), "mc init did not create tests/main_test.c"
+    # The scaffold's inline TEST runs under `mc test` and is compiled away by
+    # `mc build`.
+    assert "TEST(greeting)" in (init_dir / "src" / "main.c").read_text()
+    assert b"mc_test" not in bin_path.read_bytes(), "mc build linked the scaffold's inline test"
     res = subprocess.run([str(mc_bin), "test"], cwd=init_dir, capture_output=True, text=True)
     assert res.returncode == 0, f"mc test failed on initialized project: {res.stdout}{res.stderr}"
-    assert "1 passed, 0 failed" in res.stdout, res.stdout
+    assert "src/main.c\n  ok   greeting (" in res.stdout, res.stdout
+    assert "1 passed, 0 failed (1 file, " in res.stdout, res.stdout
 
     res = subprocess.run([str(mc_bin), "init"], cwd=init_dir, capture_output=True, text=True)
     assert res.returncode == 1, "mc init succeeded when mc.toml already exists"
@@ -241,82 +248,213 @@ def package_dependency_test(tmp):
 
     # `mc test` links dependency sources and include roots like `mc build`.
     (app / "tests").mkdir()
-    (app / "tests" / "json_test.c").write_text(
+    (app / "tests" / "json.test.c").write_text(
         '#include <mc/test.h>\n#include <mc-json/json.h>\nTEST(answer) { EXPECT_EQ(json_answer(), 42); }\n'
     )
     res = subprocess.run([str(mc_bin), "test"], cwd=app, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "1 passed, 0 failed" in res.stdout, res.stdout
+    assert "1 passed, 0 failed (1 file, " in res.stdout, res.stdout
 
 
 def test_command_test(tmp):
-    """`mc test`: discovery, <mc/test.h> assertions, failures, filter, ASSERT
-    abort, per-file isolation, [test] sources, and compile errors."""
+    """`mc test`: *.test.c discovery anywhere (and exclusion from `mc build`),
+    inline TESTs (compiled away by `mc build`), generic comparisons, ASSERT
+    from a helper, crash isolation, the failures section, filters, -j,
+    JUnit, compile errors, [test] sources, and --watch."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     proj = tmp / "test_cmd"
     (proj / "src").mkdir(parents=True)
-    (proj / "tests" / "nested").mkdir(parents=True)
+    (proj / "tests").mkdir()
     (proj / "mc.toml").write_text('[project]\nname = "calc"\n')
-    (proj / "src" / "calc.h").write_text("int add(int a, int b);\nconst char *greet(void);\n")
-    (proj / "src" / "calc.c").write_text(
-        '#include "calc.h"\nint add(int a, int b) { return a + b; }\nconst char *greet(void) { return "hi"; }\n'
+    (proj / "src" / "calc.h").write_text(
+        "int add(int a, int b);\nunsigned long long big(void);\nconst char *greet(void);\n"
     )
-    (proj / "src" / "main.c").write_text('#include "calc.h"\nint main(void) { return add(0, 0); }\n')
-    # Both files define the same static helper and TEST name: one runner per
-    # file keeps them apart.
-    (proj / "tests" / "calc_test.c").write_text(
-        '#include <mc/test.h>\n#include "../src/calc.h"\n'
+    # Inline tests: one exercises a static function, one lives next to main().
+    (proj / "src" / "calc.c").write_text(
+        '#include <mc/test.h>\n#include "calc.h"\n'
+        'static int twice(int x) { return x * 2; }\n'
+        'int add(int a, int b) { return a + b; }\n'
+        'unsigned long long big(void) { return 18446744073709551615ull; }\n'
+        'const char *greet(void) { return "hi"; }\n'
+        'TEST(twice_is_static) { EXPECT_EQ(twice(21), 42); }\n'
+    )
+    (proj / "src" / "main.c").write_text(
+        '#include <mc/test.h>\n#include <stdio.h>\n#include "calc.h"\n'
+        'int main(void) { printf("%d\\n", add(1, 2)); return 0; }\n'
+        'TEST(next_to_main) { EXPECT_EQ(add(2, 2), 4); }\n'
+    )
+    # A colocated test file, and one under tests/ with the same static helper
+    # and TEST name: one runner per file keeps them apart.
+    (proj / "src" / "calc.test.c").write_text(
+        '#include <mc/test.h>\n#include "calc.h"\n'
         'static int two(void) { return 2; }\n'
         'TEST(adds) { EXPECT_EQ(add(1, two()), 3); EXPECT_LT(add(1, 1), 3); }\n'
-        'TEST(greets) { EXPECT_STREQ(greet(), "hi"); EXPECT_NEAR(0.1 + 0.2, 0.3, 1e-9); }\n'
+        'TEST(generic) {\n'
+        '    int x = 0; int *p = &x; double d = 0.1 + 0.2; char buf[4] = "hi";\n'
+        '    EXPECT_EQ(big(), 18446744073709551615ull); EXPECT_GT(big(), -1); EXPECT_LT(-1, 0u);\n'
+        '    EXPECT_EQ(greet(), "hi"); EXPECT_EQ(buf, greet()); EXPECT_STREQ(greet(), "hi");\n'
+        '    EXPECT_NE(greet(), "bye"); EXPECT_EQ((const char *)0, (const char *)0);\n'
+        '    EXPECT_EQ(p, &x); EXPECT_NOT_NULL(p); EXPECT_NULL((void *)0);\n'
+        '    EXPECT_NEAR(d, 0.3, 1e-9); EXPECT_EQ(1.5, 1.5f); EXPECT_EQ(buf[0], \'h\');\n'
+        '    EXPECT_MEMEQ("abc", "abc", 3); EXPECT_TRUE(two() == 2); EXPECT_FALSE(two() == 3);\n'
+        '}\n'
     )
-    (proj / "tests" / "nested" / "more_test.c").write_text(
+    (proj / "tests" / "more.test.c").write_text(
         '#include <mc/test.h>\n'
         'static int two(void) { return 2; }\n'
-        'TEST(adds) { EXPECT_TRUE(two() == 2); EXPECT_FALSE(two() == 3); }\n'
+        'TEST(adds) { ASSERT_EQ(two(), 2); }\n'
     )
+    # Build outputs and caches are never searched for tests.
+    for skipped in ("bin", ".mccache", "tests/.cache"):
+        (proj / skipped).mkdir(parents=True, exist_ok=True)
+        (proj / skipped / "stale.test.c").write_text('#include <mc/test.h>\nTEST(stale) { EXPECT_TRUE(0); }\n')
 
     def mc_test(*a):
         return subprocess.run([str(mc_bin), "test", *a], cwd=proj, capture_output=True, text=True)
 
     res = mc_test()
     assert res.returncode == 0, f"passing suite failed: {res.stdout}{res.stderr}"
-    assert "tests/calc_test.c\n  ok   adds\n  ok   greets\n" in res.stdout, res.stdout
-    assert "tests/nested/more_test.c\n  ok   adds\n" in res.stdout, res.stdout
-    assert res.stdout.rstrip().endswith("3 passed, 0 failed"), res.stdout
+    out = res.stdout
+    assert "src/calc.c\n  ok   twice_is_static (" in out, out
+    assert "src/main.c\n  ok   next_to_main (" in out, out
+    assert "src/calc.test.c\n  ok   adds (" in out and "\n  ok   generic (" in out, out
+    assert "tests/more.test.c\n  ok   adds (" in out, out
+    assert "stale" not in out and "Failures:" not in out, out
+    assert "5 passed, 0 failed (4 files, " in out, out
 
-    (proj / "tests" / "fail_test.c").write_text(
-        '#include <mc/test.h>\n#include "../src/calc.h"\n'
+    # `mc build` (default and explicit sources) never compiles *.test.c, and
+    # inline tests vanish: no test code, names, or runner references.
+    for toml in ('[project]\nname = "calc"\n', '[project]\nname = "calc"\n\n[build]\nsources = ["src/*.c"]\n'):
+        (proj / "mc.toml").write_text(toml)
+        res = subprocess.run([str(mc_bin), "build"], cwd=proj, capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr
+        binary = (proj / "bin" / f"calc{EXE}").read_bytes()
+        for needle in (b"mc_test", b"twice_is_static", b"next_to_main", b"EXPECT_EQ", b"calc.test.c"):
+            assert needle not in binary, f"mc build output contains {needle!r}"
+        res = subprocess.run([str(proj / "bin" / f"calc{EXE}")], capture_output=True, text=True)
+        assert res.stdout.strip() == "3", res.stdout
+    obj = proj / ("calc.obj" if IS_WINDOWS else "calc.o")
+    subprocess.run([str(mc_bin), "build", "-c", "src/calc.c", "-o", str(obj)], cwd=proj, check=True)
+    assert b"mc_test" not in obj.read_bytes() and b"twice_is_static" not in obj.read_bytes()
+    obj.unlink()
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n')
+
+    # Failures: labelled values, ASSERT from a helper, a crash that does not
+    # stop later tests in the same file, and the failures section.
+    (proj / "tests" / "fail.test.c").write_text(
+        '#include <mc/test.h>\n#include <stdlib.h>\n#include "../src/calc.h"\n'
+        'static void positive(int x) { ASSERT_GT(x, 0); }\n'
         'TEST(wrong_sum) { EXPECT_EQ(add(2, 2), 5); }\n'
-        'TEST(stops) {\n'
-        '    ASSERT_STREQ(greet(), "bye");\n'
+        'TEST(wrong_big) { EXPECT_EQ(big(), 1u); }\n'
+        'TEST(wrong_str) { EXPECT_EQ(greet(), "h\\"o\\n"); }\n'
+        'TEST(wrong_ptr) { int x; EXPECT_NULL(&x); }\n'
+        'TEST(wrong_double) { EXPECT_EQ(0.1 + 0.2, 0.3); }\n'
+        'TEST(wrong_mem) { EXPECT_MEMEQ("abcd", "abXd", 4); }\n'
+        'TEST(helper_assert) {\n'
+        '    positive(-3);\n'
         '    EXPECT_TRUE(0);\n'
         '}\n'
-        'TEST(after_assert) { EXPECT_GE(add(1, 1), 2); }\n'
+        'TEST(crashes) { volatile int *p = 0; *p = 1; }\n'
+        'TEST(exits) { exit(7); }\n'
+        'TEST(after_crash) { EXPECT_GE(add(1, 1), 2); }\n'
     )
-    res = mc_test()
-    assert res.returncode != 0, "failing suite exited 0"
-    assert "tests/fail_test.c:3: expected add(2, 2) == 5, got 4 vs 5" in res.stdout, res.stdout
-    assert 'tests/fail_test.c:5: expected greet() == "bye", got "hi" vs "bye"' in res.stdout, res.stdout
-    assert "tests/fail_test.c:6:" not in res.stdout, "ASSERT did not abort the test"
-    assert "  FAIL wrong_sum" in res.stdout and "  FAIL stops" in res.stdout, res.stdout
-    assert "  ok   after_assert" in res.stdout, "ASSERT aborted more than its own test"
-    assert res.stdout.rstrip().endswith("4 passed, 2 failed"), res.stdout
+    res = mc_test("tests/fail.test.c")
+    assert res.returncode == 1, "failing suite exited 0"
+    out = res.stdout
+    assert "    tests/fail.test.c:5: EXPECT_EQ(add(2, 2), 5)\n      actual:   4\n      expected: 5\n" in out, out
+    assert "      actual:   18446744073709551615\n      expected: 1\n" in out, out
+    assert '      actual:   "hi"\n      expected: "h\\"o\\n"\n' in out, out
+    assert "    tests/fail.test.c:8: EXPECT_NULL(&x)\n      actual:   0x" in out, out
+    assert "      actual:   0.30000000000000004\n      expected: 0.3\n" in out, out
+    assert "      first difference at byte 2 of 4\n      actual:   61 62 63 64\n      expected: 61 62 58 64\n" in out, out
+    assert "    tests/fail.test.c:4: ASSERT_GT(x, 0)\n      left:     -3\n      right:    0\n" in out, out
+    assert "tests/fail.test.c:13:" not in out, "ASSERT in a helper did not stop the test"
+    assert "  CRASH crashes (" in out and "  CRASH exits (exit code 7)" in out, out
+    assert "  ok   after_crash (" in out, "a crash stopped the remaining tests in its file"
+    failures = out[out.index("\nFailures:\n"):]
+    assert "  tests/fail.test.c:5: wrong_sum\n" in failures, failures
+    assert "  tests/fail.test.c:4: helper_assert\n" in failures, failures
+    assert "  tests/fail.test.c:15: crashes (crashed: " in failures, failures
+    assert "1 passed, 7 failed, 2 crashed (1 file, " in out, out
 
-    res = mc_test("greet")
+    # Filters: name substrings, file paths, and directories.
+    res = mc_test("adds")
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "  ok   greets" in res.stdout and "adds" not in res.stdout, res.stdout
-    assert res.stdout.rstrip().endswith("1 passed, 0 failed, 5 filtered out"), res.stdout
+    assert "generic" not in res.stdout and "twice" not in res.stdout, res.stdout
+    assert "2 passed, 0 failed, 13 filtered out (2 files, " in res.stdout, res.stdout
+    res = mc_test("src/calc.test.c")
+    assert res.returncode == 0 and "2 passed, 0 failed (1 file, " in res.stdout, res.stdout
+    res = mc_test("src/calc.c")
+    assert res.returncode == 0 and "src/calc.c\n  ok   twice_is_static" in res.stdout, res.stdout
+    assert "1 passed, 0 failed (1 file, " in res.stdout, res.stdout
+    res = mc_test("src/")
+    assert res.returncode == 0 and "4 passed, 0 failed (3 files, " in res.stdout, res.stdout
+    res = mc_test("no_such_test")
+    assert res.returncode == 1 and "no tests match" in res.stderr, res.stdout + res.stderr
 
-    (proj / "tests" / "fail_test.c").write_text('#include <mc/test.h>\nTEST(broken) { EXPECT_EQ(1, 1) }\n')
+    # -j only changes scheduling, never the report.
+    def stable(text):
+        text = re.sub(r"0x[0-9a-f]+", "0x?", text)  # addresses vary per run
+        return re.sub(r"\d+(\.\d+)? m?s\)", "T)", text)
+    serial, parallel = mc_test("-j", "1"), mc_test("-j8")
+    assert serial.returncode == parallel.returncode == 1
+    assert stable(serial.stdout) == stable(parallel.stdout), serial.stdout + parallel.stdout
+
+    # JUnit report.
+    res = mc_test("--reporter", "junit", "--output", "out/junit.xml", "tests/fail.test.c")
+    xml = (proj / "out" / "junit.xml").read_text()
+    assert '<testsuite name="tests/fail.test.c" tests="10" failures="7" errors="2"' in xml, xml
+    assert '<testcase name="after_crash" classname="tests/fail.test.c"' in xml, xml
+    (proj / "tests" / "fail.test.c").unlink()
+
+    # A test file that does not compile is reported, and the others still run.
+    (proj / "tests" / "broken.test.c").write_text('#include <mc/test.h>\nTEST(broken) { EXPECT_EQ(1, 1) }\n')
     res = mc_test()
-    assert res.returncode != 0, "compile error exited 0"
-    assert "tests/fail_test.c:2:" in res.stderr and "did not run to completion" in res.stderr, res.stderr
+    assert res.returncode == 1, "compile error exited 0"
+    assert "tests/broken.test.c\n  ERROR did not compile" in res.stdout, res.stdout
+    assert "\ntests/broken.test.c:2: error:" in res.stdout, res.stdout
+    assert "5 passed, 0 failed, 1 file did not run (5 files, " in res.stdout, res.stdout
+    (proj / "tests" / "broken.test.c").unlink()
 
-    (proj / "mc.toml").write_text('[project]\nname = "calc"\n\n[test]\nsources = ["tests/nested/*.c"]\n')
+    # [test] sources overrides discovery (every matched .c is a test file).
+    (proj / "tests" / "legacy").mkdir()
+    (proj / "tests" / "legacy" / "old_test.c").write_text('#include <mc/test.h>\nTEST(legacy) { EXPECT_TRUE(1); }\n')
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n\n[test]\nsources = ["tests/legacy/*.c"]\n')
     res = mc_test()
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "calc_test" not in res.stdout and res.stdout.rstrip().endswith("1 passed, 0 failed"), res.stdout
+    assert "tests/legacy/old_test.c\n  ok   legacy (" in res.stdout and "more.test.c" not in res.stdout, res.stdout
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n')
+
+    watch_smoke_test(mc_bin, proj)
+
+
+def watch_smoke_test(mc_bin, proj):
+    """`mc test --watch` reruns after a file changes."""
+    proc = subprocess.Popen(
+        [str(mc_bin), "test", "--watch", "tests/more.test.c"],
+        cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    lines = []
+    reader = threading.Thread(target=lambda: lines.extend(proc.stdout), daemon=True)
+    reader.start()
+
+    def wait_for(predicate, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate("".join(lines)):
+                return True
+            time.sleep(0.1)
+        return False
+
+    try:
+        assert wait_for(lambda s: "Watching for changes" in s), "".join(lines)
+        assert "1 passed, 0 failed" in "".join(lines), "".join(lines)
+        (proj / "tests" / "more.test.c").write_text('#include <mc/test.h>\nTEST(changed) { EXPECT_EQ(1, 2); }\n')
+        assert wait_for(lambda s: s.count("Watching for changes") >= 2), "".join(lines)
+        assert "0 passed, 1 failed" in "".join(lines), "".join(lines)
+    finally:
+        proc.kill()
+        proc.wait(10)
 
 
 def fmt_test(tmp):

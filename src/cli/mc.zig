@@ -26,7 +26,7 @@ const usage =
     \\  mc add <git-url>              Add a URL package and generate mc.lock
     \\  mc update [git-url...]        Refresh URL package revisions in mc.lock
     \\  mc build [args]               Build artifact (-c/-S/-o, ...)
-    \\  mc test [filter]              Run tests/**/*.c (see <mc/test.h>)
+    \\  mc test [-w] [-j N] [filter]  Run *.test.c files and inline TESTs (<mc/test.h>)
     \\  mc lint [--syntax-only] file  Lint (syntax gate + clang-tidy)
     \\  mc fmt [--check] [files|.]    Format with clang-format
     \\  mc lsp [--clangd]             Language server (native; --clangd: clangd bridge)
@@ -676,36 +676,26 @@ fn initScaffold(
         defer main_file.close(io);
         var main_buf: [512]u8 = undefined;
         var mw = main_file.writer(io, &main_buf);
+        // An inline test so `mc test` works out of the box: `mc test` runs
+        // it, `mc build` compiles it away (see docs/test.md).
         try mw.interface.writeAll(
+            \\#include <mc/test.h>
             \\#include <stdio.h>
             \\
+            \\static const char *greeting(void) { return "Hello World"; }
+            \\
             \\int main(void) {
-            \\    printf("Hello World\n");
+            \\    printf("%s\n", greeting());
             \\    return 0;
+            \\}
+            \\
+            \\TEST(greeting) {
+            \\    EXPECT_EQ(greeting(), "Hello World");
             \\}
             \\
         );
         try mw.interface.flush();
         try stderr.interface.writeAll("Created src/main.c\n");
-        try stderr.interface.flush();
-    }
-
-    // Example test so `mc test` works out of the box (see docs/test.md).
-    try Io.Dir.createDirPath(.cwd(), io, "tests");
-    if (!fmt_pkg.fileExists(io, "tests/main_test.c")) {
-        try Io.Dir.cwd().writeFile(io, .{
-            .sub_path = "tests/main_test.c",
-            .data =
-            \\#include <mc/test.h>
-            \\
-            \\TEST(arithmetic) {
-            \\    EXPECT_EQ(1 + 1, 2);
-            \\}
-            \\
-            ,
-            .flags = .{ .exclusive = true },
-        });
-        try stderr.interface.writeAll("Created tests/main_test.c\n");
         try stderr.interface.flush();
     }
 
