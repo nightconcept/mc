@@ -72,9 +72,9 @@ vscode-package: vscode-build
 
 # ── meta ──────────────────────────────────────────────────────────────────────
 # Update TinyCC: push changes to nightconcept/tinycc mc branch, then run:
-# just update-tinycc
-update-tinycc:
-    mise exec -- zig fetch --save=tinycc https://github.com/nightconcept/tinycc/archive/refs/heads/mc.tar.gz
+# just update-tinycc <commit>   (see docs/tinycc-updates.md)
+update-tinycc commit:
+    mise exec -- zig fetch --save=tinycc https://github.com/nightconcept/tinycc/archive/{{commit}}.tar.gz
 
 ci:
     just build-portable

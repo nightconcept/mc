@@ -41,6 +41,26 @@ renders all of it, so a new command or flag is added there:
   failure, lint issue, missing `mc.toml`), 2 usage error. `mc run` exits
   with the program's own code.
 
+## Change impact
+
+A change is finished only when every part of mc it touches is brought along
+in the same piece of work, without waiting to be asked. Before calling
+something done, check the parts below that it can reach:
+
+- **CLI** (commands, flags, messages): `src/cli/help.zig` help text, usage
+  errors, README and `docs/*.md` usage blocks, toolchain tests.
+- **`mc.toml` keys**: the VS Code schema (`editors/vscode/schemas/mc.schema.json`),
+  `src/cli/examples/mc.toml`, docs, the language server's project loading.
+- **Compiler behaviour or TinyCC updates**: the language server
+  (diagnostics, keywords, indexing), the native formatter's lexer, `mc run`/
+  `mc test` (in-memory) vs `mc build`, the runtime — follow the checklist in
+  [Updating TinyCC](tinycc-updates.md).
+- **Language server capabilities**: the VS Code extension (middleware,
+  settings) and editor docs.
+- **Runtime files or headers**: clean-room rules ([record](cleanroom/runtime/README.md)),
+  `docs/licensing.md`, `scripts/notices.py`.
+- **Anything user-visible**: docs, ROADMAP/TASKS log line, and the report.
+
 ## Testing discipline
 
 Run the smallest relevant test suite before committing — see

@@ -67,7 +67,7 @@ workflow does nothing, so to cut a release bump `.version` in
 - `scripts/build.py` is target-aware (Linux/macOS/Windows,
   x86_64/arm64) — see `docs/architecture.md` for how the runtime is
   assembled and embedded.
-- Updating the TinyCC dependency is a separate step from a normal build:
-  push to nightconcept/tinycc's `mc` branch, then run `just update-tinycc`
-  to re-pin `build.zig.zon`. Keep that as its own commit, separate from
-  `mc`-side changes.
+- Updating the TinyCC dependency (merging upstream into the fork, re-pinning
+  with `just update-tinycc <commit>`, and bringing the language server,
+  formatter, runtime, tests and licensing along) follows
+  [Updating TinyCC](tinycc-updates.md).

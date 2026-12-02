@@ -13,8 +13,8 @@ compiler is a thin `mc` frontend (Zig) around TinyCC; first-party packages
 - Monorepo: `src/<name>/` holds each first-party package; root is workspace
   tooling only (`justfile`, `mise.toml`, `scripts/`)
 - `src/cli/mc.zig` — the `mc` CLI frontend
-- `build.zig.zon` — declares the TinyCC dep (nightconcept/tinycc `mc`
-  branch, pinned to a commit/ref; update with `just update-tinycc`)
+- `build.zig.zon` — pins the TinyCC fork (nightconcept/tinycc) by commit;
+  updates follow [Updating TinyCC](docs/tinycc-updates.md)
 - TinyCC sources live in the Zig global package cache (not in the repo);
   its runtime library (`libtcc1.a` + headers) is self-hosted-compiled and
   embedded into `mc` — see `scripts/build.py`
@@ -40,7 +40,8 @@ compiler is a thin `mc` frontend (Zig) around TinyCC; first-party packages
 - [Editors](docs/editors.md) — VS Code extension (`editors/vscode/`), `mc lsp`
   in Neovim/Helix
 - [Testing](docs/testing.md) — legacy/toolchain suites, quality gates
-- [Conventions](docs/conventions.md) — commit style, code style, tool pins
+- [Conventions](docs/conventions.md) — commit style, code style, tool pins,
+  [change impact](docs/conventions.md#change-impact): finish every affected part
 - [PR Workflow](docs/conventions.md#branch-workflow) — topic branches, PR-only
   integration, and required CI checks on `main`
 - [Roadmap](ROADMAP.md) — versioned plan (0.1.0, 0.2.0, later); work
@@ -80,7 +81,6 @@ entries to keep this file ≤100 lines; the detailed record lives in
 - Replaced TinyCC's unlicensed runtime objects and standard headers with clean-room MIT code (spec, isolated implementer, independent similarity review; record in docs/cleanroom/runtime).
 - Polished the CLI: one shared help format for every command, grouped `mc --help`, `mc help <cmd>`, usage errors exit 2 with a hint, and "did you mean" for misspelled commands.
 - Removed the `mc lsp --clangd` bridge; `mc lint` now generates `.mccache/compile_commands.json` itself (and a freed `-p` argument bug is fixed).
-- Added LGPL change notices to the tinycc fork's modified files (re-pinned) and generated, CI-checked third-party notices in the `.vsix`.
 
 ## Engineering Standards
 
