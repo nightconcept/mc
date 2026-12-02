@@ -13,13 +13,32 @@ from _env import (
     run, tinycc_dir,
 )
 
-# Runtime-support object sources, mirrored from upstream TinyCC's
-# src/lib/Makefile OBJ-<target> lists. Split into:
+# Runtime-support object sources, per target. Split into:
 #  - archive: objects packed into libtcc1.a (embedded in mc, extracted via -B)
 #  - loose: objects shipped unarchived alongside libtcc1.a (used by tcc at
 #    runtime for -run's main-wrapper, backtraces, and bounds checking)
-COMMON_ARCHIVE = ["stdatomic.c", "atomic.S", "builtin.c", "alloca.S", "alloca-bt.S", "tcov.c"]
+# Most are mc's own MIT OR Apache-2.0 sources under src/runtime/lib/ (paths
+# relative to it). The names in TINYCC_RUNTIME_SOURCES are taken from
+# TinyCC's lib/ instead: permissively or exception-licensed helpers
+# (libtcc1.c, atomic.S, lib-arm64.c) and the LGPL bounds checker and
+# backtrace engine (bcheck.c, bt-exe.c), which are only linked with -b/-bt.
+# Object names come from the source stem, so stems must stay unique, and the
+# loose objects keep the exact names tcc asks for (runmain.o, bt-log.o, ...).
+RUNTIME_LIB_DIR = ROOT / "src" / "runtime" / "lib"
+TINYCC_RUNTIME_SOURCES = {"libtcc1.c", "atomic.S", "lib-arm64.c", "bcheck.c", "bt-exe.c"}
+COMMON_ARCHIVE = [
+    "atomic-rmw.c", "atomic.S", "bitops.c", "stackalloc.S", "stackalloc-bound.S", "coverage.c",
+]
 COMMON_LOOSE = ["runmain.c", "bt-exe.c", "bt-log.c", "bcheck.c"]
+# Windows startup: one archive member per entry symbol, so a link pulls in
+# exactly the entry it needs, and the default DllMain on its own so that a
+# DLL's own DllMain wins.
+WINDOWS_ARCHIVE = [
+    "libtcc1.c", "win32/stack-probe.S", "win32/fence.c",
+    "win32/console-start.c", "win32/console-wstart.c", "win32/console-run.c", "win32/console-wrun.c",
+    "win32/gui-start.c", "win32/gui-wstart.c", "win32/gui-run.c", "win32/gui-wrun.c",
+    "win32/dll-start.c", "win32/dll-main.c",
+]
 
 # Zig defaults to -mcpu=native, which bakes the *build machine's* ISA extensions
 # into the binary. That is fine for a developer building for their own box, but
@@ -45,28 +64,30 @@ def runtime_sources(os_name, arch):
     archive = list(COMMON_ARCHIVE)
     loose = list(COMMON_LOOSE)
     if os_name == "windows":
-        archive += [
-            "libtcc1.c", "chkstk.S",
-            "crt1.c", "crt1w.c", "wincrt1.c", "wincrt1w.c", "dllcrt1.c", "dllmain.c", "winex.c",
-        ]
-        loose += ["bt-dll.c"]
+        archive += WINDOWS_ARCHIVE
+        loose += ["win32/bt-dll.c"]
     elif arch == "x86_64":
-        archive += ["libtcc1.c", "va_list.c"]
+        archive += ["libtcc1.c", "sysv-va-arg.c"]
         if os_name == "linux":
-            archive += ["dsohandle.c"]
+            archive += ["dso-handle.c"]
     elif arch == "arm64":
         archive += ["lib-arm64.c"]
         if os_name == "linux":
-            archive += ["armflush.c", "dsohandle.c"]
+            archive += ["clear-cache.c", "dso-handle.c"]
     else:
         sys.exit(f"unsupported arch for tinycc runtime: {arch}")
     return archive, loose
 
 
 def find_source(compiler_dir, name):
-    for candidate in (compiler_dir / "lib" / name, compiler_dir / "win32" / "lib" / name):
+    if name not in TINYCC_RUNTIME_SOURCES:
+        candidate = RUNTIME_LIB_DIR / name
         if candidate.exists():
             return candidate
+        sys.exit(f"mc runtime source not found: {candidate}")
+    candidate = compiler_dir / "lib" / name
+    if candidate.exists():
+        return candidate
     sys.exit(f"tinycc runtime source not found: {name}")
 
 
@@ -178,23 +199,30 @@ def build(cpu=DEFAULT_CPU):
     tcc_exe = BUILD_DIR / f"tcc{EXE}"
     run([ZIG, "cc", str(driver_plain), "-o", str(tcc_exe), *cpu_flags, *TCC_LIBS])
 
-    # Runtime-support library (libtcc1.a): TinyCC's lib/*.c and *.S sources
-    # are dual-mode (`#ifdef __TINYC__` vs. a real-compiler branch) and,
-    # crucially, tcc's own object loader (tcc_object_type in tccelf.c) only
-    # recognizes ELF/AR magic for externally-supplied .o files — it can't
-    # load a foreign Mach-O (or likely COFF) object at all. So the runtime
-    # must be self-hosted with the freshly-built tcc above (upstream's
-    # default, non-"usegcc" path), not compiled with zig cc directly.
+    # Runtime-support library (libtcc1.a + loose objects), from mc's own
+    # src/runtime/lib/ and the TinyCC sources listed in
+    # TINYCC_RUNTIME_SOURCES. tcc's own object loader (tcc_object_type in
+    # tccelf.c) only recognizes ELF/AR magic for externally-supplied .o files —
+    # it can't load a foreign Mach-O (or likely COFF) object at all. So the
+    # runtime must be self-hosted with the freshly-built tcc above (upstream's
+    # default, non-"usegcc" path), not compiled with zig cc directly; mc's
+    # sources (C and .S) are written for tcc's compiler and assembler.
     archive_srcs, loose_srcs = runtime_sources(os_name, arch)
     runtime_stage = BUILD_DIR / "runtime"
     runtime_stage.mkdir(parents=True)
+
+    # mc's own standard headers (stdarg.h, stddef.h, float.h, ...) come first,
+    # so the runtime is built against the same headers it ships with (they
+    # replace TinyCC's copies in the staged include dir below).
+    first_party_include = ROOT / "src" / "runtime" / "include"
 
     def self_compile(name):
         src = find_source(compiler_dir, name)
         obj = runtime_stage / (Path(name).stem + OBJ)
         run([
             str(tcc_exe), "-c", str(src), "-o", str(obj),
-            "-B", str(compiler_dir), "-I", str(compiler_dir), "-I", str(config_dir),
+            "-B", str(compiler_dir), "-I", str(first_party_include),
+            "-I", str(compiler_dir), "-I", str(config_dir),
             *[arg for path in runtime_sysinclude for arg in ("-I", path)],
         ])
         return obj
@@ -224,10 +252,13 @@ def build(cpu=DEFAULT_CPU):
         shutil.copytree(compiler_dir / "win32" / "include", include_dst, dirs_exist_ok=True)
     for header in (compiler_dir / "include").glob("*.h"):
         shutil.copy(header, include_dst / header.name)
-    shutil.copy(compiler_dir / "tcclib.h", include_dst / "tcclib.h")
-    # mc's own first-party runtime headers (e.g. <mc/test.h> and the
-    # mc/test_main.c runner used by `mc test`), on every platform.
-    shutil.copytree(ROOT / "src" / "runtime" / "include", include_dst, dirs_exist_ok=True)
+    # mc's own first-party runtime headers, on every platform, copied last so
+    # they replace TinyCC's files of the same name: the standard headers
+    # (stdarg.h, stddef.h, float.h, stdbool.h, stdalign.h, stdnoreturn.h,
+    # tgmath.h) plus <mc/test.h> and the mc/test_main.c runner used by
+    # `mc test`. tccdefs.h, stdatomic.h and varargs.h stay TinyCC's.
+    # TinyCC's tcclib.h is not shipped (nothing in mc uses it).
+    shutil.copytree(first_party_include, include_dst, dirs_exist_ok=True)
     # libtcc1.a and the loose support objects (runmain/bt-*/bcheck) are found
     # via tcc's library search path at runtime. On ELF/Mach-O targets that path
     # is {B} itself, but on PE it is {B}/lib (CONFIG_TCC_LIBPATHS in tcc.h), so
