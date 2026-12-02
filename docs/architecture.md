@@ -6,6 +6,10 @@
   `build.zig.zon`, `scripts/`, `tests/`
 - `src/cli/mc.zig` — the `mc` frontend: parses the subcommand and dispatches
   to the matching package, or falls through to the raw `tcc` driver
+- `src/cli/test_cmd.zig` — `mc test` (reuses `mc build`'s source/flag
+  resolution from `mc.zig`)
+- `src/runtime/include/` — mc's own C headers (`<mc/test.h>`), staged into
+  the embedded runtime's `include/` by `scripts/build.py`
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)
 - `src/lint/lint.zig` — `mc lint` (clang-tidy wrapper)
 - `src/lsp/` — `mc lsp`: native language server (`lsp.zig` entry,
@@ -44,7 +48,9 @@ can link (`mc.zig` imports the runtime archive as a Zig module).
 
 At runtime, `mc` extracts the embedded tarball to a per-version/arch/os
 cache directory (`%LOCALAPPDATA%\mc\...` on Windows, XDG-equivalent
-elsewhere), gated by a `.complete` marker.
+elsewhere), gated by a `.complete` marker that records the tcc version plus
+a hash of the embedded archive; a mismatched marker wipes and re-extracts
+the cache, so a new mc never runs against stale runtime headers.
 
 Windows (PE) has several build-time pitfalls that don't apply on
 Linux/macOS (headers, lib layout, missing libm) — see the Windows-specific

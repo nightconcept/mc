@@ -196,7 +196,7 @@ fn updateOne(io: std.Io, allocator: std.mem.Allocator, cache_root: []const u8, u
     for (dependencies(&doc)) |child| try updateOne(io, allocator, cache_root, child, visiting, entries);
 }
 
-fn appendPackageFiles(io: std.Io, allocator: std.mem.Allocator, root: []const u8, doc: *const toml.Document, sources: *std.ArrayList([]const u8), includes: *std.ArrayList([]const u8)) !void {
+pub fn appendPackageFiles(io: std.Io, allocator: std.mem.Allocator, root: []const u8, doc: *const toml.Document, sources: *std.ArrayList([]const u8), includes: *std.ArrayList([]const u8)) !void {
     try validatePackageManifest(doc);
     const package = doc.section("package").?;
     const default_patterns = [_][]const u8{"src/**/*.c"};

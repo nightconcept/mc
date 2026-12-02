@@ -8,6 +8,7 @@ const lsp_pkg = @import("lsp");
 const runtime_pkg = @import("runtime");
 const toml_pkg = @import("toml");
 const packages_pkg = @import("packages");
+const test_cmd = @import("test_cmd.zig");
 
 extern fn tcc_main(argc: c_int, argv: [*c][*c]u8) c_int;
 
@@ -25,6 +26,7 @@ const usage =
     \\  mc add <git-url>              Add a URL package and generate mc.lock
     \\  mc update [git-url...]        Refresh URL package revisions in mc.lock
     \\  mc build [args]               Build artifact (-c/-S/-o, ...)
+    \\  mc test [filter]              Run tests/**/*.c (see <mc/test.h>)
     \\  mc lint [--syntax-only] file  Lint (syntax gate + clang-tidy)
     \\  mc fmt [--check] [files|.]    Format with clang-format
     \\  mc lsp [--clangd]             Language server (native; --clangd: clangd bridge)
@@ -98,6 +100,10 @@ fn run(init: std.process.Init) !u8 {
             return packageError(init.io, "mc update", err);
         };
         return 0;
+    }
+
+    if (eql(sub, "test")) {
+        return test_cmd.run(arena, init.io, init.environ_map, args[2..]);
     }
 
     if (eql(sub, "lint")) {
@@ -696,6 +702,7 @@ test "routes commands" {
     _ = fmt_pkg;
     _ = lint_pkg;
     _ = lsp_pkg;
+    _ = test_cmd;
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
