@@ -150,8 +150,376 @@
     },
     "fmt": {
       "type": "object",
-      "description": "clang-format style options for `mc fmt` (e.g. ColumnLimit = 120). BasedOnStyle defaults to LLVM. Values must be strings or integers; write booleans as strings (\"true\").",
-      "additionalProperties": { "type": ["string", "integer"] }
+      "description": "`mc fmt` style. Same options as .clang-format, in snake_case (the clang-format spelling, e.g. IndentWidth, works too); laid key by key over the nearest .clang-format, or mc's default (LLVM, 4-space indent, 120 columns). Nested options are sub-tables, e.g. [fmt.brace_wrapping]. See docs/fmt.md.",
+      "properties": {
+        "based_on_style": {
+          "type": "string",
+          "enum": [
+            "llvm",
+            "google",
+            "chromium",
+            "mozilla",
+            "webkit",
+            "gnu",
+            "microsoft"
+          ],
+          "description": "Preset to start from; replaces the base (.clang-format or mc's default)."
+        },
+        "column_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Line width (mc default 120). Long lines are not broken yet."
+        },
+        "indent_width": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Spaces per indentation level (mc default 4)."
+        },
+        "tab_width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "use_tab": {
+          "type": "string",
+          "enum": [
+            "never",
+            "for_indentation",
+            "for_continuation_and_indentation",
+            "align_with_spaces",
+            "always"
+          ]
+        },
+        "continuation_indent_width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "break_before_braces": {
+          "type": "string",
+          "enum": [
+            "attach",
+            "linux",
+            "mozilla",
+            "stroustrup",
+            "allman",
+            "whitesmiths",
+            "gnu",
+            "webkit",
+            "custom"
+          ]
+        },
+        "brace_wrapping": {
+          "type": "object",
+          "description": "Used with break_before_braces = \"custom\".",
+          "properties": {
+            "after_case_label": {
+              "type": "boolean"
+            },
+            "after_enum": {
+              "type": "boolean"
+            },
+            "after_extern_block": {
+              "type": "boolean"
+            },
+            "after_function": {
+              "type": "boolean"
+            },
+            "after_struct": {
+              "type": "boolean"
+            },
+            "after_union": {
+              "type": "boolean"
+            },
+            "before_else": {
+              "type": "boolean"
+            },
+            "before_while": {
+              "type": "boolean"
+            },
+            "split_empty_function": {
+              "type": "boolean"
+            },
+            "split_empty_record": {
+              "type": "boolean"
+            },
+            "after_control_statement": {
+              "type": "string",
+              "enum": [
+                "never",
+                "multi_line",
+                "always"
+              ]
+            }
+          }
+        },
+        "pointer_alignment": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ]
+        },
+        "derive_pointer_alignment": {
+          "type": "boolean"
+        },
+        "space_before_parens": {
+          "type": "string",
+          "enum": [
+            "never",
+            "control_statements",
+            "control_statements_except_control_macros",
+            "non_empty_parentheses",
+            "always",
+            "custom"
+          ]
+        },
+        "spaces_in_parens": {
+          "type": "string",
+          "enum": [
+            "never",
+            "custom"
+          ]
+        },
+        "spaces_in_parentheses": {
+          "type": "boolean"
+        },
+        "indent_case_labels": {
+          "type": "boolean"
+        },
+        "indent_goto_labels": {
+          "type": "boolean"
+        },
+        "indent_pp_directives": {
+          "type": "string",
+          "enum": [
+            "none",
+            "after_hash",
+            "before_hash"
+          ]
+        },
+        "allow_short_functions_on_a_single_line": {
+          "type": "string",
+          "enum": [
+            "none",
+            "inline_only",
+            "empty",
+            "inline",
+            "all"
+          ]
+        },
+        "allow_short_if_statements_on_a_single_line": {
+          "type": "string",
+          "enum": [
+            "never",
+            "without_else",
+            "only_first_if",
+            "all_ifs_and_else"
+          ]
+        },
+        "allow_short_loops_on_a_single_line": {
+          "type": "boolean"
+        },
+        "allow_short_blocks_on_a_single_line": {
+          "type": "string",
+          "enum": [
+            "never",
+            "empty",
+            "always"
+          ]
+        },
+        "allow_short_case_labels_on_a_single_line": {
+          "type": "boolean"
+        },
+        "allow_short_enums_on_a_single_line": {
+          "type": "boolean"
+        },
+        "align_consecutive_macros": {
+          "description": "Align consecutive lines: true/false, or a table (enabled, across_empty_lines, across_comments, pad_operators).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "none",
+                "consecutive",
+                "across_empty_lines",
+                "across_comments",
+                "across_empty_lines_and_comments"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "across_empty_lines": {
+                  "type": "boolean"
+                },
+                "across_comments": {
+                  "type": "boolean"
+                },
+                "pad_operators": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "align_consecutive_assignments": {
+          "description": "Align consecutive lines: true/false, or a table (enabled, across_empty_lines, across_comments, pad_operators).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "none",
+                "consecutive",
+                "across_empty_lines",
+                "across_comments",
+                "across_empty_lines_and_comments"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "across_empty_lines": {
+                  "type": "boolean"
+                },
+                "across_comments": {
+                  "type": "boolean"
+                },
+                "pad_operators": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "align_consecutive_declarations": {
+          "description": "Align consecutive lines: true/false, or a table (enabled, across_empty_lines, across_comments, pad_operators).",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "none",
+                "consecutive",
+                "across_empty_lines",
+                "across_comments",
+                "across_empty_lines_and_comments"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "across_empty_lines": {
+                  "type": "boolean"
+                },
+                "across_comments": {
+                  "type": "boolean"
+                },
+                "pad_operators": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        },
+        "align_trailing_comments": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "leave",
+                    "always",
+                    "never"
+                  ]
+                },
+                "over_empty_lines": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          ]
+        },
+        "spaces_before_trailing_comments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sort_includes": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "never",
+                "case_sensitive",
+                "case_insensitive"
+              ]
+            }
+          ]
+        },
+        "include_blocks": {
+          "type": "string",
+          "enum": [
+            "preserve",
+            "merge",
+            "regroup"
+          ]
+        },
+        "max_empty_lines_to_keep": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "keep_empty_lines_at_the_start_of_blocks": {
+          "type": "boolean"
+        },
+        "insert_newline_at_eof": {
+          "type": "boolean"
+        },
+        "line_ending": {
+          "type": "string",
+          "enum": [
+            "lf",
+            "crlf",
+            "derive_lf",
+            "derive_crlf"
+          ]
+        },
+        "disable_format": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "integer",
+          "boolean",
+          "object"
+        ]
+      }
     },
     "lint": {
       "type": "object",

@@ -5,8 +5,7 @@ needs no external tools: diagnostics come from the same TinyCC that `mc build`
 uses, linked in-process as libtcc, and navigation (symbols, go to definition,
 hover, references, rename, signature help), completion, semantic tokens,
 inlay hints, folding and quick fixes come from a small C indexer written in
-Zig. The one exception is formatting, which runs clang-format as `mc fmt`
-does, and is only offered when clang-format is found (see
+Zig, and formatting from `mc fmt`'s built-in formatter (see
 [Formatting](#formatting)).
 
 ```text
@@ -56,7 +55,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `workspace/semanticTokens/refresh`, `workspace/inlayHint/refresh` | Sent by the server (when the client advertises `refreshSupport`) after a check changes a document's inactive regions, or when tokens or hints were served without them between an edit and its check (see below). |
 | `textDocument/foldingRange` | `{...}` blocks, multi-line `/* */` comments and runs of `//` lines, `#if`/`#ifdef` regions (each `#elif`/`#else` branch on its own) and runs of `#include` lines. With the client's `lineFoldingOnly`, a block ends on the line before its `}`. |
 | `textDocument/selectionRange` | For each position: the token (or comment, or word in a preprocessor line), then each enclosing bracket pair's contents and the pair itself, the top-level declaration, the document. |
-| `textDocument/formatting`, `/rangeFormatting` | `TextEdit[]` that format the open buffer with the project's `mc fmt` style, one edit per run of changed lines (see below). Advertised only when clang-format was found at startup; `formattingOptions` are ignored. |
+| `textDocument/formatting`, `/rangeFormatting` | `TextEdit[]` that format the open buffer with the project's `mc fmt` style, one edit per run of changed lines (see below). Always advertised (with `MC_FMT_ENGINE=clang-format`, only when clang-format was found at startup); `formattingOptions` are ignored. |
 | `textDocument/codeAction` | `quickfix` actions for the server's own diagnostics in `context.diagnostics`: "Add #include" for a name declared in a project header that isn't included, "Insert missing ';'" (see below). |
 
 Requests that arrive before `initialize` get `ServerNotInitialized` (-32002);
@@ -103,9 +102,9 @@ All code lives in `src/lsp/`:
   headers, the identifier classifier and the LSP relative encoding.
 - `inlay.zig`: parameter-name inlay hints and their suppression rules.
 - `folding.zig`: folding ranges and selection ranges from the token list.
-- `formatting.zig`: running the formatter (clang-format today, behind a
-  small `Tool` union so `mc fmt`'s own formatter can replace it) and the
-  line diff that turns its output into `TextEdit`s.
+- `formatting.zig`: running the formatter (mc's native one, or
+  clang-format with `MC_FMT_ENGINE=clang-format`, behind a small `Tool`
+  union) and the line diff that turns its output into `TextEdit`s.
 - `codeaction.zig`: matching diagnostics to quick fixes, the `#include`
   insertion point and spelling, the `;` position.
 
@@ -558,15 +557,13 @@ has no expression parser).
 ### Formatting
 
 `textDocument/formatting` and `rangeFormatting` format the text of the open
-buffer, unsaved edits included, never the file on disk. The server pipes
-the buffer into clang-format on stdin with
-`--assume-filename=<the document's path>` and the style `mc fmt` would use
-for the project (`resolveStyle` in `src/fmt/format.zig`: a `.clang-format`
-in the project root, else `[fmt]` in `mc.toml`, else the built-in default),
-read again on every request, so `mc.toml` edits apply at once. A range
-request adds `--lines=<first>:<last>` (1-based; a range ending at column 0
-of a line stops at the line before). clang-format may still touch lines
-next to the range, as it does from the command line.
+buffer, unsaved edits included, never the file on disk, with the formatter
+and the style `mc fmt` uses for the document's path (`[fmt]` in `mc.toml`
+over the nearest `.clang-format`, else mc's default; see
+[Format](fmt.md#style-resolution)), read again on every request, so
+`mc.toml` edits apply at once. A range request (1-based lines; a range
+ending at column 0 of a line stops at the line before) reformats only the
+lines in the range; the rest keep their text.
 
 The output is compared with the buffer line by line, line breaks included
 (so a CRLF buffer stays CRLF, and a line-ending change is an edit): lines
@@ -577,21 +574,20 @@ it. If the part left after skipping is over about 4 million line pairs
 (roughly 2,000 changed lines against 2,000), it is one edit instead. An
 already formatted buffer gets `[]`.
 
-clang-format is found once, at startup, the way `mc fmt` finds it (on
-`PATH`, then `.tools/` or `vendor/tools/` next to `mc` or up to four
-directories above it; `just fetch-tools` fills `.tools/` in an mc checkout).
-Without it, `documentFormattingProvider` and
-`documentRangeFormattingProvider` are left out of the capabilities, so
-editors don't offer formatting at all; a request sent anyway gets a
-`RequestFailed` (-32803) error saying that clang-format is missing.
-Install it and restart the server.
+The formatter is built in, so formatting is always offered. If its safety
+check fails (the output would change the code's tokens), the request gets a
+`RequestFailed` (-32803) error and the buffer is left alone. Formatting runs
+only when requested, on the server's one thread: diagnostics for edits that
+arrive meanwhile are published after it.
 
-A run is killed after 5 s. A run that is killed, can't start, exits
-non-zero (an unknown `[fmt]` key, for example) or crashes answers with
-`RequestFailed` and clang-format's first error line, such as
-`clang-format failed (exit code 1): <command-line>:1:22: error: unknown key 'BogusKey'`.
-Formatting runs only when requested, on the server's one thread:
-diagnostics for edits that arrive meanwhile are published after it.
+With `MC_FMT_ENGINE=clang-format` in the server's environment, it pipes the
+buffer into clang-format instead (`--assume-filename=<path>`, `--lines` for
+a range, the same resolved style). clang-format is then found once, at
+startup, the way `mc fmt` finds it (on `PATH`, then `.tools/` or
+`vendor/tools/` next to `mc` or up to four directories above it); without
+it, the formatting capabilities are left out and a request sent anyway gets
+`RequestFailed`. A clang-format run is killed after 5 s; a run that fails
+answers with `RequestFailed` and clang-format's first error line.
 
 `textDocument/onTypeFormatting` is not implemented.
 
