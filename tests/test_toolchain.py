@@ -134,7 +134,7 @@ def smoke_test():
         lsp_test(tmp)
         lsp_navigation_test(tmp)
         lsp_format_test(tmp)
-        lsp_clangd_test(tmp)
+        lsp_args_test(tmp)
         project_mode_lib_test(tmp)
         project_run_test(tmp)
         init_test(tmp)
@@ -1327,51 +1327,19 @@ def lsp_format_test(tmp):
             client.proc.kill()
 
 
-def lsp_clangd_test(tmp):
-    """Test `mc lsp --clangd` compile_commands.json generation and clangd bridge startup."""
-    import json
-    import time
-
+def lsp_args_test(tmp):
+    """`mc lsp --help` prints usage; unknown arguments (the removed
+    `--clangd` bridge included) are rejected before the server starts."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
-    lsp_dir = tmp / "lsp_clangd_test"
-    lsp_dir.mkdir(parents=True, exist_ok=True)
+    res = subprocess.run([str(mc_bin), "lsp", "--help"], cwd=tmp, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, f"mc lsp --help failed: rc={res.returncode} {res.stderr!r}"
+    assert "Usage: mc lsp" in res.stdout, f"mc lsp --help printed no usage: {res.stdout!r}"
 
-    (lsp_dir / "include").mkdir()
-    (lsp_dir / "include" / "hdr.h").write_text("#define VAL 42\n")
-    (lsp_dir / "src").mkdir()
-    (lsp_dir / "src" / "main.c").write_text('#include "hdr.h"\nint main(void) { return VAL; }\n')
-
-    (lsp_dir / "mc.toml").write_text(
-        '[project]\nname = "lsptest"\n\n[build]\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
+    res = subprocess.run(
+        [str(mc_bin), "lsp", "--clangd"], cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
     )
-
-    proc = subprocess.Popen(
-        [str(mc_bin), "lsp", "--clangd"],
-        cwd=lsp_dir,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        cc_json = lsp_dir / ".mccache" / "compile_commands.json"
-        for _ in range(20):
-            if cc_json.exists():
-                break
-            time.sleep(0.1)
-
-        assert cc_json.exists(), "mc lsp failed to generate .mccache/compile_commands.json"
-        data = json.loads(cc_json.read_text())
-        assert len(data) > 0, "compile_commands.json is empty"
-        cmd = data[0].get("command", "")
-        assert "-std=c99" in cmd, f"-std=c99 missing in compile_commands.json: {cmd!r}"
-        assert "-Iinclude" in cmd, f"-Iinclude missing in compile_commands.json: {cmd!r}"
-        assert "-DAPP_VER=1" in cmd, f"-DAPP_VER=1 missing in compile_commands.json: {cmd!r}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    assert res.returncode == 2, f"mc lsp --clangd: expected rc=2, got {res.returncode}"
+    assert "unknown argument '--clangd'" in res.stderr, f"mc lsp --clangd error: {res.stderr!r}"
 
 
 def project_run_test(tmp):

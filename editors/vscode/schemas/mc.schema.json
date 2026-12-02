@@ -148,17 +148,6 @@
         }
       }
     },
-    "lsp": {
-      "type": "object",
-      "description": "`mc lsp` settings.",
-      "additionalProperties": false,
-      "properties": {
-        "clangd_args": {
-          "$ref": "#/definitions/stringArray",
-          "description": "Extra arguments passed to clangd by the clangd-bridge implementation of `mc lsp`."
-        }
-      }
-    },
     "fmt": {
       "type": "object",
       "description": "clang-format style options for `mc fmt` (e.g. ColumnLimit = 120). BasedOnStyle defaults to LLVM. Values must be strings or integers; write booleans as strings (\"true\").",

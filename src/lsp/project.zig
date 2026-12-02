@@ -1,7 +1,6 @@
 //! Project discovery for `mc lsp`: locates the `mc.toml` root and reads the
 //! compile configuration (include dirs, defines, sources) plus the
-//! exported include roots and sources of locked URL packages. Shared by the
-//! native server and the clangd bridge so both see the same project.
+//! exported include roots and sources of locked URL packages.
 
 const std = @import("std");
 const uri_mod = @import("uri.zig");
@@ -39,7 +38,6 @@ pub const BuildConfig = struct {
     defines: []const []const u8,
     sources: []const []const u8,
     package_sources: []const []const u8,
-    clangd_args: []const []const u8,
 
     pub fn deinit(self: *const BuildConfig, allocator: std.mem.Allocator) void {
         for (self.include_dirs) |d| allocator.free(d);
@@ -50,8 +48,6 @@ pub const BuildConfig = struct {
         allocator.free(self.sources);
         for (self.package_sources) |s| allocator.free(s);
         allocator.free(self.package_sources);
-        for (self.clangd_args) |a| allocator.free(a);
-        allocator.free(self.clangd_args);
     }
 };
 
@@ -74,19 +70,16 @@ pub fn loadBuildConfig(io: std.Io, project_root: []const u8, allocator: std.mem.
             defer @constCast(doc).deinit();
 
             const build_sec = doc.section("build");
-            const lsp_sec = doc.section("lsp");
 
             const inc_val = if (build_sec) |s| s.getArray("include_dirs") else null;
             const def_val = if (build_sec) |s| s.getArray("defines") else null;
             const src_val = if (build_sec) |s| s.getArray("sources") else null;
-            const lsp_val = if (lsp_sec) |s| s.getArray("clangd_args") else null;
 
             var cfg = BuildConfig{
                 .include_dirs = try dupeStringArray(allocator, inc_val),
                 .defines = try dupeStringArray(allocator, def_val),
                 .sources = try dupeStringArray(allocator, src_val),
                 .package_sources = try allocator.alloc([]const u8, 0),
-                .clangd_args = try dupeStringArray(allocator, lsp_val),
             };
             errdefer cfg.deinit(allocator);
             const graph = packages.resolveLockedGraph(io, allocator, env, project_root, false) catch |err| switch (err) {
@@ -112,7 +105,6 @@ pub fn loadBuildConfig(io: std.Io, project_root: []const u8, allocator: std.mem.
         .defines = try allocator.alloc([]const u8, 0),
         .sources = try allocator.alloc([]const u8, 0),
         .package_sources = try allocator.alloc([]const u8, 0),
-        .clangd_args = try allocator.alloc([]const u8, 0),
     };
 }
 

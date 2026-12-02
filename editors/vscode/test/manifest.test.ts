@@ -33,7 +33,6 @@ describe("mc.toml schema", () => {
       "dependencies",
       "fmt",
       "lint",
-      "lsp",
       "package",
       "project",
       "test",

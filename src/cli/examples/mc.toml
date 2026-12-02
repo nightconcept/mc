@@ -53,6 +53,3 @@ authors = []
 # checks             = "-*, bugprone-*, clang-analyzer-*, readability-*, -bugprone-easily-swappable-parameters, -readability-identifier-length"
 # warnings_as_errors = ""
 # header_filter      = ".*"
-
-[lsp]
-# clangd_args = []   # Extra arguments forwarded verbatim to clangd

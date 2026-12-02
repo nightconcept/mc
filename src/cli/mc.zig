@@ -33,7 +33,7 @@ const usage =
     \\  mc test [-w] [-j N] [filter]  Run *.test.c files and inline TESTs (<mc/test.h>)
     \\  mc lint [--syntax-only] file  Lint (syntax gate + clang-tidy)
     \\  mc fmt [--check] [files|.]    Format with clang-format
-    \\  mc lsp [--clangd]             Language server (native; --clangd: clangd bridge)
+    \\  mc lsp                        Language server (stdio)
     \\  mc init                       Scaffold mc.toml in current directory
     \\  mc tcc [args]                 Raw tcc interface
     \\  mc --version, -V              Print mc and tcc versions
@@ -82,7 +82,7 @@ fn run(init: std.process.Init) !u8 {
 
     if (eql(sub, "lsp")) {
         const cache = try prepareRuntime(arena, init.io, init.environ_map);
-        return lsp_pkg.run(init.io, arena, init.environ_map, .{ .args = args[2..], .runtime_dir = cache });
+        return lsp_pkg.run(init.io, init.environ_map, .{ .args = args[2..], .runtime_dir = cache });
     }
 
     if (eql(sub, "init")) {

@@ -1,12 +1,9 @@
-//! mc lsp — the language server. By default runs the native server
-//! (server.zig) over stdio, with diagnostics from the libtcc linked into mc;
-//! `mc lsp --clangd` runs the legacy clangd bridge (clangd.zig) instead.
-//! See docs/lsp.md.
+//! mc lsp — the language server (server.zig) over stdio, with diagnostics
+//! from the libtcc linked into mc. See docs/lsp.md.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const project = @import("project.zig");
-const clangd = @import("clangd.zig");
 const server_mod = @import("server.zig");
 const diagnostics = @import("diagnostics.zig");
 const fmt_pkg = @import("fmt");
@@ -19,18 +16,22 @@ pub const Options = struct {
 };
 
 pub const usage =
-    \\Usage: mc lsp [--clangd]
-    \\  (default)  native language server on stdio (diagnostics via libtcc)
-    \\  --clangd   legacy bridge: generate .mccache/compile_commands.json and proxy clangd
+    \\Usage: mc lsp
+    \\  Language server on stdio (diagnostics via libtcc).
+    \\  --stdio      accepted and ignored; stdio is the only transport
+    \\  -h, --help   print this help
     \\
 ;
 
 /// Entry point called by mc.zig for `mc lsp`.
-pub fn run(io: std.Io, allocator: std.mem.Allocator, env: *const std.process.Environ.Map, opts: Options) !u8 {
-    var use_clangd = false;
+pub fn run(io: std.Io, env: *const std.process.Environ.Map, opts: Options) !u8 {
     for (opts.args) |arg| {
-        if (std.mem.eql(u8, arg, "--clangd")) {
-            use_clangd = true;
+        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+            var buffer: [512]u8 = undefined;
+            var stdout = std.Io.File.stdout().writer(io, &buffer);
+            try stdout.interface.writeAll(usage);
+            try stdout.interface.flush();
+            return 0;
         } else if (std.mem.eql(u8, arg, "--stdio")) {
             // Accepted for clients that always pass it; stdio is the only transport.
         } else {
@@ -41,7 +42,6 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, env: *const std.process.Env
             return 2;
         }
     }
-    if (use_clangd) return clangd.run(io, allocator, env);
     return runNative(io, env, opts.runtime_dir);
 }
 
