@@ -656,7 +656,8 @@ def lsp_test(tmp):
 
 
 def lsp_navigation_test(tmp):
-    """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol, completion."""
+    """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol, completion,
+    references, documentHighlight, rename and signatureHelp."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     proj = tmp / "lsp_nav_test"
     (proj / "include").mkdir(parents=True)
@@ -704,8 +705,11 @@ def lsp_navigation_test(tmp):
     try:
         init = client.request("initialize", {"processId": None, "rootUri": proj.resolve().as_uri(), "capabilities": {}})
         caps = init["result"]["capabilities"]
-        for cap in ("documentSymbolProvider", "workspaceSymbolProvider", "definitionProvider", "hoverProvider"):
+        for cap in ("documentSymbolProvider", "workspaceSymbolProvider", "definitionProvider", "hoverProvider",
+                    "referencesProvider", "documentHighlightProvider"):
             assert caps.get(cap) is True, caps
+        assert caps["renameProvider"] == {"prepareProvider": True}, caps
+        assert caps["signatureHelpProvider"]["triggerCharacters"] == ["(", ","], caps
         assert set(caps["completionProvider"]["triggerCharacters"]) == {".", ">", '"', "<", "/"}, caps
         client.notify("initialized", {})
         client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": main_text}})
@@ -817,6 +821,70 @@ def lsp_navigation_test(tmp):
         result, items = complete(1, 10, '"')
         lib = items.get("lib.h")
         assert lib and lib["kind"] == 17 and lib["textEdit"]["newText"] == 'lib.h"', result
+
+        # References, highlights, rename and signature help on a new buffer.
+        calls = (
+            "#include <stdio.h>\n"
+            '#include "lib.h"\n'
+            "\n"
+            "int main(void) {\n"
+            "    int sum = add(1, 2);\n"
+            '    printf("%d\\n", add(sum, 3));\n'
+            "    return 0;\n"
+            "}\n"
+        )
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": calls}]})
+        at_add = {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 15}}
+
+        def where(locs):
+            out = set()
+            for loc in locs:
+                name = "main.c" if loc["uri"] == uri else next(
+                    n for n, f in (("lib.h", proj / "include" / "lib.h"), ("lib.c", proj / "src" / "lib.c")) if same_file(loc["uri"], f)
+                )
+                out.add((name, loc["range"]["start"]["line"], loc["range"]["start"]["character"]))
+            return out
+
+        # The header prototype and the definition in lib.c count as declarations.
+        locs = client.request("textDocument/references", {**at_add, "context": {"includeDeclaration": True}})["result"]
+        assert where(locs) == {("lib.h", 10, 4), ("lib.c", 2, 4), ("main.c", 4, 14), ("main.c", 5, 19)}, locs
+        locs = client.request("textDocument/references", {**at_add, "context": {"includeDeclaration": False}})["result"]
+        assert where(locs) == {("main.c", 4, 14), ("main.c", 5, 19)}, locs
+
+        # The local `sum`, highlighted in the current document.
+        hl = client.request("textDocument/documentHighlight", {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 24}})["result"]
+        assert sorted((h["range"]["start"]["line"], h["range"]["start"]["character"]) for h in hl) == [(4, 8), (5, 23)], hl
+
+        # Rename edits the open buffer, the header and lib.c (`changes` form:
+        # this client didn't advertise documentChanges).
+        prep = client.request("textDocument/prepareRename", at_add)["result"]
+        assert prep["placeholder"] == "add" and prep["range"]["start"] == {"line": 4, "character": 14}, prep
+        edit = client.request("textDocument/rename", {**at_add, "newName": "plus"})["result"]
+        edits = [(u, e) for u, es in edit["changes"].items() for e in es]
+        assert all(e["newText"] == "plus" for _, e in edits), edit
+        assert where([{"uri": u, "range": e["range"]} for u, e in edits]) == {
+            ("lib.h", 10, 4), ("lib.c", 2, 4), ("main.c", 4, 14), ("main.c", 5, 19)
+        }, edit
+        bad = client.request("textDocument/rename", {**at_add, "newName": "3d"})
+        assert bad["error"]["code"] == -32803 and "not a valid C identifier" in bad["error"]["message"], bad
+
+        # printf comes from a system header: refused.
+        refused = client.request("textDocument/prepareRename", {"textDocument": {"uri": uri}, "position": {"line": 5, "character": 6}})
+        assert refused["error"]["code"] == -32803, refused
+        message = refused["error"]["message"]
+        if "outside the project" not in message:
+            # No stdio.h to resolve (the system headers aren't installed).
+            assert not IS_WINDOWS and "no declaration found" in message, message
+
+        # Signature help on the second argument of add(1, 2).
+        help_ = client.request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": {"line": 4, "character": 21}})["result"]
+        sig = help_["signatures"][0]
+        assert sig["label"] == "int add(int a, int b)", help_
+        assert help_["activeParameter"] == 1 and [p["label"] for p in sig["parameters"]] == [[8, 13], [15, 20]], help_
+        assert "Add two integers" in sig["documentation"]["value"], help_
+        # Outside any call: nothing.
+        none = client.request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 12}})
+        assert none["result"] is None, none
 
         assert client.request("shutdown")["result"] is None
         client.notify("exit")

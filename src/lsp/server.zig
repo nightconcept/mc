@@ -823,3 +823,47 @@ test "completion request: members and snippets" {
         \\{"jsonrpc":"2.0","id":4,"result":{"isIncomplete":false,"items":[]}}
     , gt);
 }
+
+test "references, rename and signature help requests" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try h.send(
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":true}}}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, init_resp,
+        \\"referencesProvider":true,"documentHighlightProvider":true,"renameProvider":{"prepareProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]}
+    ) != null);
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":7,
+        \\"text":"// Adds.\nint add(int a, int b);\nint main(void) { return add(1, 2); }\n"}}}
+    );
+    const found = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":25},"context":{"includeDeclaration":false}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":2,"result":[{"uri":"untitled:1","range":{"start":{"line":2,"character":24},"end":{"line":2,"character":27}}}]}
+    , found);
+    const renamed = try h.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":25},"newName":"sum"}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":3,"result":{"documentChanges":[{"textDocument":{"uri":"untitled:1","version":7},"edits":[{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":7}},"newText":"sum"},{"range":{"start":{"line":2,"character":24},"end":{"line":2,"character":27}},"newText":"sum"}]}]}}
+    , renamed);
+    const bad = try h.send(
+        \\{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":25},"newName":"return"}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":4,"error":{"code":-32803,"message":"'return' is a C keyword"}}
+    , bad);
+    const keyword = try h.send(
+        \\{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":1,"character":1}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, keyword, "cannot rename the keyword 'int'") != null);
+    const sig = try h.send(
+        \\{"jsonrpc":"2.0","id":6,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":31}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":6,"result":{"signatures":[{"label":"int add(int a, int b)","documentation":{"kind":"markdown","value":"Adds."},"parameters":[{"label":[8,13]},{"label":[15,20]}],"activeParameter":1}],"activeSignature":0,"activeParameter":1}}
+    , sig);
+}
