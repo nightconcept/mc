@@ -141,6 +141,7 @@ def smoke_test():
         project_run_test(tmp)
         init_test(tmp)
         test_command_test(tmp)
+        attribute_test(tmp)
         package_kind_test(tmp)
         package_init_test(tmp)
         package_dependency_test(tmp)
@@ -730,6 +731,67 @@ def watch_smoke_test(mc_bin, proj):
     finally:
         proc.kill()
         proc.wait(10)
+
+
+def attribute_test(tmp):
+    """`__attribute__` keeps working after system headers. glibc before 2.43
+    defines it to nothing for compilers other than GCC/clang (tcc included),
+    which silently dropped packed/aligned/constructor in programs and left
+    `mc test` finding no tests; mc's <sys/cdefs.h> shim undoes that."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "attributes"
+    (proj / "src").mkdir(parents=True)
+    (proj / "mc.toml").write_text('[project]\nname = "attrs"\n')
+    cdefs = "" if IS_WINDOWS else "#include <sys/cdefs.h>\n"
+    (proj / "src" / "main.c").write_text(
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" + cdefs +
+        "#include <mc/test.h>\n"
+        "struct __attribute__((packed)) packed { char c; int i; };\n"
+        "struct over { char c __attribute__((aligned(16))); };\n"
+        "static int ran;\n"
+        "static void init(void) __attribute__((constructor));\n"
+        "static void init(void) { ran = 1; }\n"
+        "int main(void) {\n"
+        '    printf("packed=%d over=%d ctor=%d\\n", (int)sizeof(struct packed), (int)sizeof(struct over), ran);\n'
+        "    return 0;\n"
+        "}\n"
+        "TEST(after_system_headers) { EXPECT_EQ(sizeof(struct packed), 5); EXPECT_EQ(ran, 1); }\n"
+    )
+    # Code that defines __attribute__ away itself (a common portability
+    # fallback) still gets its TESTs registered.
+    (proj / "src" / "own.test.c").write_text(
+        "#include <stdio.h>\n#define __attribute__(x)\n#include <mc/test.h>\n"
+        "TEST(attribute_defined_away) { EXPECT_TRUE(1); }\n"
+    )
+
+    def mc(*a):
+        return subprocess.run([str(mc_bin), *a], cwd=proj, capture_output=True, text=True)
+
+    want = "packed=5 over=16 ctor=1"
+    res = mc("run")
+    assert res.returncode == 0 and res.stdout.strip() == want, f"mc run: {res.stdout}{res.stderr}"
+    res = mc("build")
+    assert res.returncode == 0, f"mc build: {res.stderr}"
+    out = subprocess.run([str(proj / "bin" / f"attrs{EXE}")], capture_output=True, text=True).stdout
+    assert out.strip() == want, f"built binary: {out!r}"
+
+    res = mc("test")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ok   after_system_headers (" in res.stdout, res.stdout
+    assert "ok   attribute_defined_away (" in res.stdout, res.stdout
+    assert "2 passed, 0 failed (2 files, " in res.stdout, res.stdout
+
+    if not IS_WINDOWS:
+        # The shim only undoes the C library's definition, not the program's.
+        own = proj / "own_define.c"
+        own.write_text(
+            "#define __attribute__(x)\n#include <stdio.h>\n"
+            "#ifndef __attribute__\n#error the program's __attribute__ macro was dropped\n#endif\n"
+            "struct __attribute__((packed)) p { char c; int i; };\n"
+            'int main(void) { printf("%d\\n", (int)sizeof(struct p)); return 0; }\n'
+        )
+        res = mc("run", str(own))
+        assert res.returncode == 0 and res.stdout.strip() == "8", f"own __attribute__: {res.stdout}{res.stderr}"
 
 
 def fmt_test(tmp):
