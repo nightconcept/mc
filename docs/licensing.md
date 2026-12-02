@@ -19,15 +19,57 @@ Audited against TinyCC commit `da44b601fa08646b3dd06a0b7aff03dcbb958de2`
 (nightconcept/tinycc `mc` branch, `build.zig.zon` hash
 `N-V-__8AAO09RgB1lnVFXGTlWdy_VkdQiv0BL2Tw733FsEqg`, VERSION `0.9.28rc`),
 zig-toml `8685923e`, and Zig 0.16.0. The current pin, commit
-`12e6851ffe0629436af1b40dbb7eac956c209d68` (fork branch `dev/0.1.0`), adds one
-change on top: `src/tccelf.c` emits a `PT_GNU_STACK` header, marked in the
-file as an mc fork change (LGPL-2.1 §2(a)); no licensing impact. Paths in the TinyCC rows are relative to
+`743da68ad1bdba0bb11f58ef7a5a389a2771bdbd` (fork branch `dev/0.1.0`, hash
+`N-V-__8AAC1GRgB9G2l-44WGy2StmLVyzhcitF0plwENpVm4`), adds two changes on top:
+`src/tccelf.c` emits a `PT_GNU_STACK` header, and the fork's modified files
+carry LGPL-2.1 §2(a) change notices (see [Fork changes](#fork-changes)); no
+licensing impact. Paths in the TinyCC rows are relative to
 the TinyCC repository root. A file is listed as "no header" when it has no
 license notice of its own. Those files fall under the project-wide license
 in `src/COPYING` (LGPL-2.1). The TinyCC file headers say "version 2 of the
 License, or (at your option) any later version" and ship the 2.1 text, so
 this page writes LGPL-2.1-or-later. Re-check these rows after
 `just update-tinycc`.
+
+### Fork changes
+
+nightconcept/tinycc moves the upstream tree under `src/` and changes the
+files below relative to upstream `mob` (merge-base `2be0218b`, checked
+against the pinned commit). LGPL-2.1 §2(a) asks a modified file to carry a
+prominent notice that it was changed and when. Each file has a short comment
+right after its license header (for the Makefiles and `configure`, at the
+end of the opening comment block) of the form:
+
+```c
+/* Modified for mc (ModC) by nightconcept; see git history.
+   Changes: <one line>.
+   Dates: <YYYY-MM-DD or range>. */
+```
+
+| File (fork path) | Change recorded in the notice | Dates |
+| --- | --- | --- |
+| `src/libtcc.c` | macOS SDK paths are added before the object/preprocess early returns in `tcc_set_output_type()` | 2026-07-19 |
+| `src/tcc.c` | `main()` can be renamed with `-DTCC_MAIN=<name>` so tcc can be linked into another program | 2026-07-19 |
+| `src/tccelf.c` | always emit a non-executable `PT_GNU_STACK` header (also marked inline) | 2026-12-02 |
+| `src/tccmacho.c` | `tcc_add_macos_sdkpath()` finds the SDK via `$SDKROOT` or `xcrun` and adds its include and lib paths | 2026-07-19 |
+| `src/win32/include/_mingw.h` | `__LONG32` and `__MSABI_LONG()` as in mingw-w64 | 2026-08-04 |
+| `src/win32/include/winapi/shellapi.h` | `HDROP` and the `DragQueryFile`/`DragAcceptFiles` API | 2026-08-04 |
+| `src/win32/include/winapi/winnt.h` | `_WIN32_WINNT_*` version constants | 2026-08-04 |
+| `src/win32/include/winapi/winuser.h` | `MAPVK_*` and flattened `MONITORINFOEXA/W` as in mingw-w64 | 2026-08-04 |
+| `src/Makefile` | `ztcc` build targets; `$(TOPSRC)/tcc.c` in the coverage/sanitizer targets | 2026-07-19 to 2026-07-22 |
+| `src/tests/Makefile` | `VPATH` adjusted for the move under `src/` | 2026-07-19 |
+| `src/configure` | on macOS, only auto-detect `cc` when `--cc`/`CC` was not given | 2026-07-19 |
+
+The four `win32/include` headers are public domain (mingw-w64 / "not
+copyrighted"), not LGPL; they carry the notice anyway. Other upstream files
+the fork touches but that are not part of the library get no notice:
+`src/RELICENSING` (adds the fork author to the relicensing list),
+`.gitignore` and `.github/workflows/build.yml` (paths moved under `src/`),
+and `COPYING`, moved verbatim to `LICENSE` and copied to `src/COPYING`.
+Files the fork adds (`ztcc.zig`, `scripts/*.py`, `bench/**`, `justfile`,
+`mise.toml`, `lefthook.yml`, docs and CI) are not compiled into the tcc that
+mc builds and have no license headers of their own. The fork's `README.md`
+puts the whole repository under LGPL-2.1 (`LICENSE`).
 
 ### (a) Inside the shipped `mc` binary
 
@@ -188,9 +230,10 @@ binary:
 
 - **Review:** the plain-LGPL runtime objects linked into user programs (above).
 - **Review:** the §6(a)+(d) source-offer approach for the `mc` binary (above).
-- **Review:** the nightconcept/tinycc fork modifies upstream LGPL files.
-  LGPL-2.1 §2(a) asks modified files to carry prominent notices of the
-  change and its date. Check the fork's diff against upstream.
+- **Review:** files the TinyCC fork adds (`ztcc.zig`, `scripts/*.py`,
+  `bench/**`) have no license header. The fork's README puts the repository
+  under LGPL-2.1. Decide whether that build glue should say so per file or
+  be MIT OR Apache-2.0 like mc. None of it is compiled into mc.
 - **Review:** `.vsix` third-party notices (section (c)).
 - glibc's `LICENSES` notices file is not included in `THIRD_PARTY_NOTICES`.
   The glibc pieces Zig links into the Linux `mc` (start files) are LGPL with
