@@ -613,3 +613,467 @@ test "labels and goto" {
         \\
     );
 }
+
+test "multi-line macro bodies, escaped newlines right" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#define SWAP(a, b) \
+        \\  do { \
+        \\    int t = a; \
+        \\  a = b; b = t; \
+        \\  } while (0)
+        \\int x;
+        \\
+    ,
+        \\#define SWAP(a, b)                                                             \
+        \\  do {                                                                         \
+        \\    int t = a;                                                                 \
+        \\    a = b;                                                                     \
+        \\    b = t;                                                                     \
+        \\  } while (0)
+        \\int x;
+        \\
+    );
+}
+
+test "escaped newlines left" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignEscapedNewlines: Left}",
+        \\#define SWAP(a, b) \
+        \\  do { \
+        \\    int t = a; \
+        \\  a = b; b = t; \
+        \\  } while (0)
+        \\#define ONE(x) \
+        \\  f(x)
+        \\
+    ,
+        \\#define SWAP(a, b) \
+        \\  do {             \
+        \\    int t = a;     \
+        \\    a = b;         \
+        \\    b = t;         \
+        \\  } while (0)
+        \\#define ONE(x) f(x)
+        \\
+    );
+}
+
+test "escaped newlines dont align" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignEscapedNewlines: DontAlign}",
+        \\#define SWAP(a, b) \
+        \\  do { \
+        \\    int t = a; \
+        \\  a = b; b = t; \
+        \\  } while (0)
+        \\
+    ,
+        \\#define SWAP(a, b) \
+        \\  do { \
+        \\    int t = a; \
+        \\    a = b; \
+        \\    b = t; \
+        \\  } while (0)
+        \\
+    );
+}
+
+test "macro body that fits is joined" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#define MAX(a, b) \
+        \\  ((a) > (b) ? (a) : (b))
+        \\#if defined(A) && \
+        \\    defined(B)
+        \\int y;
+        \\#endif
+        \\
+    ,
+        \\#define MAX(a, b) ((a) > (b) ? (a) : (b))
+        \\#if defined(A) && defined(B)
+        \\int y;
+        \\#endif
+        \\
+    );
+}
+
+test "if 0 regions stay verbatim" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int a;
+        \\#if 0
+        \\this   is    not C {{
+        \\#else
+        \\int   b;
+        \\#endif
+        \\
+    ,
+        \\int a;
+        \\#if 0
+        \\this   is    not C {{
+        \\#else
+        \\int b;
+        \\#endif
+        \\
+    );
+}
+
+test "block comment decoration follows the indent" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\        /*
+        \\         * one
+        \\         * two
+        \\         */
+        \\        g();
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  /*
+        \\   * one
+        \\   * two
+        \\   */
+        \\  g();
+        \\}
+        \\
+    );
+}
+
+test "has_include header names" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#if __has_include(<stdio.h>)
+        \\int a;
+        \\#endif
+        \\
+    ,
+        \\#if __has_include(<stdio.h>)
+        \\int a;
+        \\#endif
+        \\
+    );
+}
+
+test "extern C with AfterExternBlock" {
+    try expectFormat("{BasedOnStyle: Microsoft}",
+        \\#ifdef __cplusplus
+        \\extern "C" {
+        \\#endif
+        \\/* c1 */
+        \\#if X
+        \\int b;
+        \\#endif
+        \\/* c3 */
+        \\int d;
+        \\#ifdef __cplusplus
+        \\}
+        \\#endif
+        \\
+    ,
+        \\#ifdef __cplusplus
+        \\extern "C"
+        \\{
+        \\#endif
+        \\/* c1 */
+        \\#if X
+        \\    int b;
+        \\#endif
+        \\    /* c3 */
+        \\    int d;
+        \\#ifdef __cplusplus
+        \\}
+        \\#endif
+        \\
+    );
+}
+
+test "short function with a wrapped brace" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakBeforeBraces: Allman, AllowShortFunctionsOnASingleLine: All}",
+        \\int f(void)
+        \\{
+        \\  return 1;
+        \\}
+        \\void g(void)
+        \\{
+        \\}
+        \\
+    ,
+        \\int f(void) { return 1; }
+        \\void g(void) {}
+        \\
+    );
+}
+
+test "empty line inside a statement keeps its break" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  if (a) {
+        \\    b();
+        \\  }
+        \\
+        \\  else {
+        \\    c();
+        \\  }
+        \\  g(1,
+        \\
+        \\    2);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  if (a) {
+        \\    b();
+        \\  }
+        \\
+        \\  else {
+        \\    c();
+        \\  }
+        \\  g(1,
+        \\
+        \\    2);
+        \\}
+        \\
+    );
+}
+
+test "case blocks and break" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(int x) {
+        \\  switch (x) {
+        \\  case 1: {
+        \\    y();
+        \\  } break;
+        \\  default:
+        \\    break;
+        \\  }
+        \\}
+        \\
+    ,
+        \\void f(int x) {
+        \\  switch (x) {
+        \\  case 1: {
+        \\    y();
+        \\  } break;
+        \\  default:
+        \\    break;
+        \\  }
+        \\}
+        \\
+    );
+}
+
+test "case blocks with AfterCaseLabel" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakBeforeBraces: Allman, IndentCaseLabels: true}",
+        \\void f(int x) {
+        \\  switch (x) {
+        \\  case 1: {
+        \\    y();
+        \\  } break;
+        \\  }
+        \\}
+        \\
+    ,
+        \\void f(int x)
+        \\{
+        \\  switch (x)
+        \\  {
+        \\    case 1:
+        \\    {
+        \\      y();
+        \\    }
+        \\    break;
+        \\  }
+        \\}
+        \\
+    );
+}
+
+test "function pointer casts, label addresses, asm operands" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  ((void (*)(int, void *))rt[n])(ret, x);
+        \\  static void *t[] = {&&l1};
+        \\  goto *p;
+        \\  __asm__ volatile("nop" ::: "memory");
+        \\  __asm__ volatile("nop" : : : "memory");
+        \\l1:;
+        \\}
+        \\LUA_API int(lua_close)(lua_State *L);
+        \\
+    ,
+        \\void f(void) {
+        \\  ((void (*)(int, void *))rt[n])(ret, x);
+        \\  static void *t[] = {&&l1};
+        \\  goto *p;
+        \\  __asm__ volatile("nop" ::: "memory");
+        \\  __asm__ volatile("nop" : : : "memory");
+        \\l1:;
+        \\}
+        \\LUA_API int(lua_close)(lua_State *L);
+        \\
+    );
+}
+
+test "stringizing after a comma" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#define CHECK(S, t) check(S, sizeof(t),#t)
+        \\#define PR(fmt, ...) printk(fmt,##__VA_ARGS__)
+        \\
+    ,
+        \\#define CHECK(S, t) check(S, sizeof(t), #t)
+        \\#define PR(fmt, ...) printk(fmt, ##__VA_ARGS__)
+        \\
+    );
+}
+
+test "braced list with a trailing comma" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int a[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,};
+        \\int b[] = {100, 2, 3, 4,};
+        \\struct s t = {1, "abc", 3,};
+        \\int c[] = {1, 2, 3};
+        \\
+    ,
+        \\int a[] = {
+        \\    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        \\};
+        \\int b[] = {
+        \\    100,
+        \\    2,
+        \\    3,
+        \\    4,
+        \\};
+        \\struct s t = {
+        \\    1,
+        \\    "abc",
+        \\    3,
+        \\};
+        \\int c[] = {1, 2, 3};
+        \\
+    );
+}
+
+test "comment line levels" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(int x) {
+        \\  switch (x) {
+        \\  // at the label
+        \\  case 1:
+        \\      // deeper
+        \\  case 2:
+        \\    break;
+        \\  }
+        \\// before a directive
+        \\#if X
+        \\  g();
+        \\#endif
+        \\}
+        \\
+    ,
+        \\void f(int x) {
+        \\  switch (x) {
+        \\  // at the label
+        \\  case 1:
+        \\    // deeper
+        \\  case 2:
+        \\    break;
+        \\  }
+        \\// before a directive
+        \\#if X
+        \\  g();
+        \\#endif
+        \\}
+        \\
+    );
+}
+
+test "argument after a broken string literal chain" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  printf("a %s "
+        \\         "b", x, y);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  printf("a %s "
+        \\         "b",
+        \\         x, y);
+        \\}
+        \\
+    );
+}
+
+test "align consecutive assignments" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignConsecutiveAssignments: Consecutive}",
+        \\void f(void) {
+        \\  int i = 0;
+        \\  double dd = 1.0;
+        \\  *p = 2;
+        \\  a = b = 3;
+        \\  x = 1;
+        \\  longer = 2;
+        \\
+        \\  y = 3;
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  int i     = 0;
+        \\  double dd = 1.0;
+        \\  *p        = 2;
+        \\  a = b  = 3;
+        \\  x      = 1;
+        \\  longer = 2;
+        \\
+        \\  y = 3;
+        \\}
+        \\
+    );
+}
+
+test "align consecutive declarations" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignConsecutiveDeclarations: Consecutive}",
+        \\static int a = 1;
+        \\unsigned long bb = 2;
+        \\char *ccc = "x";
+        \\typedef unsigned int u32;
+        \\float **f(int a);
+        \\int arr[3];
+        \\
+    ,
+        \\static int           a = 1;
+        \\unsigned long        bb = 2;
+        \\char                *ccc = "x";
+        \\typedef unsigned int u32;
+        \\float              **f(int a);
+        \\int                  arr[3];
+        \\
+    );
+}
+
+test "align across empty lines and comments" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignConsecutiveAssignments: AcrossEmptyLinesAndComments, AlignConsecutiveDeclarations: AcrossEmptyLinesAndComments}",
+        \\int a = 1;
+        \\
+        \\// c
+        \\long bbb = 2;
+        \\
+    ,
+        \\int  a   = 1;
+        \\
+        \\// c
+        \\long bbb = 2;
+        \\
+    );
+}
+
+test "pointer alignment left with aligned declarations" {
+    try expectFormat("{BasedOnStyle: LLVM, PointerAlignment: Left, AlignConsecutiveDeclarations: Consecutive}",
+        \\int *a;
+        \\unsigned long **bb;
+        \\char c;
+        \\
+    ,
+        \\int*            a;
+        \\unsigned long** bb;
+        \\char            c;
+        \\
+    );
+}

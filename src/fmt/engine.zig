@@ -173,6 +173,8 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     e.lineGaps();
     e.computeColumns();
     if (e.style.align_consecutive_macros.enabled) e.alignMacros();
+    if (e.style.align_consecutive_declarations.enabled) e.alignConsecutive(.declarations);
+    if (e.style.align_consecutive_assignments.enabled) e.alignConsecutive(.assignments);
     if (e.style.align_trailing_comments != .never) e.alignTrailingComments();
     e.alignEscapedNewlines();
     return e.print();
@@ -1651,6 +1653,9 @@ const Engine = struct {
         // A braced list with a trailing comma always breaks.
         for (e.lines.items[a].first..e.lines.items[b].end) |k| {
             if (e.toks[k].role == .braced_rbrace) if (e.prevCode(e.lines.items[a].first, @intCast(k))) |pc| if (e.isP(pc, ",")) return false;
+            // So does a kept break between adjacent string literals.
+            if (k > e.lines.items[a].first and e.toks[k].t.kind == .string and e.toks[k - 1].t.kind == .string and
+                e.toks[k].t.nl_before > 0 and e.style.break_adjacent_string_literals) return false;
         }
         const limit = e.style.column_limit;
         return limit == 0 or e.indentOf(e.lines.items[a]) + w <= limit;
@@ -2157,6 +2162,166 @@ const Engine = struct {
         }
     }
 
+    const AlignKind = enum { assignments, declarations };
+
+    /// AlignConsecutiveAssignments / AlignConsecutiveDeclarations: line up
+    /// the `=` (or the declared names) of consecutive one-row statements at
+    /// the same level, as clang-format's AlignTokens does. A sequence ends
+    /// at a line without a match, a change of level, an empty line or a
+    /// comment line (unless AcrossEmptyLines / AcrossComments), and before a
+    /// line the alignment would push past the column limit.
+    fn alignConsecutive(e: *Engine, what: AlignKind) void {
+        const a = switch (what) {
+            .assignments => e.style.align_consecutive_assignments,
+            .declarations => e.style.align_consecutive_declarations,
+        };
+        var seq: std.ArrayList(u32) = .empty; // matched tokens
+        defer seq.deinit(e.arena);
+        var level: u32 = 0;
+        var col: u32 = 0; // the sequence's column
+        var widest: u32 = 0; // the most any row reaches past its match
+        for (e.lines.items, 0..) |l, li| {
+            if (l.joined) continue;
+            const g = e.lineGroupEnd(@intCast(li));
+            const first_nl = e.toks[l.first].nl;
+            if (first_nl > 1 and !a.across_empty_lines) e.alignTokens(&seq, col);
+            if (l.kind == .comment) {
+                if (!a.across_comments) e.alignTokens(&seq, col);
+                continue;
+            }
+            const m = if (l.kind == .code and !l.verbatim and !l.in_macro) e.alignMatch(what, g) else null;
+            if (m == null or (seq.items.len > 0 and l.level != level)) {
+                e.alignTokens(&seq, col);
+                if (m == null) continue;
+            }
+            const k = m.?;
+            // A line with several `=`: the sequence so far ends, its last
+            // `=` starts the next one (clang-format's AlignTokens).
+            if (what == .assignments and e.moreThanOne(g, k)) e.alignTokens(&seq, col);
+            // The width from the match to the end of its row.
+            var rest: u32 = 0;
+            var j = k;
+            while (j < g.end and e.kind(j) != .eod) : (j += 1) {
+                if (j > k and e.toks[j].nl > 0) break;
+                rest += (if (j > k) e.toks[j].sp else 0) + e.firstLineWidth(j);
+            }
+            const c = e.toks[k].col;
+            const new_col = @max(col, c);
+            const new_widest = @max(widest, rest);
+            if (seq.items.len > 0 and e.style.column_limit != 0 and new_col + new_widest > e.style.column_limit) {
+                e.alignTokens(&seq, col);
+            }
+            if (seq.items.len == 0) {
+                col = c;
+                widest = rest;
+            } else {
+                col = new_col;
+                widest = new_widest;
+            }
+            level = l.level;
+            seq.append(e.arena, k) catch return;
+        }
+        e.alignTokens(&seq, col);
+    }
+
+    /// Whether a top-level `=` comes before `k` on its line.
+    fn moreThanOne(e: *const Engine, l: Line, k: u32) bool {
+        var depth: u32 = 0;
+        var j = l.first;
+        while (j < k) : (j += 1) {
+            if (e.isP(j, "(") or e.isP(j, "[") or e.isP(j, "{")) depth += 1;
+            if (e.isP(j, ")") or e.isP(j, "]") or e.isP(j, "}")) depth -|= 1;
+            if (depth == 0 and e.isP(j, "=")) return true;
+        }
+        return false;
+    }
+
+    fn alignTokens(e: *Engine, seq: *std.ArrayList(u32), col: u32) void {
+        if (seq.items.len > 1) {
+            for (seq.items) |k| if (e.toks[k].col < col) {
+                // A declared name's `*`s move with it.
+                const l = e.lines.items[e.toks[k].line];
+                e.shift(e.declStart(l.first, k), col - e.toks[k].col);
+            };
+        }
+        seq.clearRetainingCapacity();
+    }
+
+    /// The token AlignConsecutive* lines up in a one-row line: its first
+    /// top-level `=`, or the first declared name (the `*`s before it hang
+    /// to its left).
+    fn alignMatch(e: *const Engine, what: AlignKind, l: Line) ?u32 {
+        var depth: u32 = 0;
+        var k = l.first;
+        // One row only.
+        while (k < l.end) : (k += 1) {
+            if (k > l.first and e.toks[k].nl > 0 and e.kind(k) != .eod) return null;
+            if (std.mem.indexOfScalar(u8, e.text(k), '\n') != null) return null;
+        }
+        if (e.kind(l.first) != .ident and !(what == .assignments and (e.isP(l.first, "*") or e.isP(l.first, "(")))) return null;
+        const w0 = e.text(l.first);
+        for ([_][]const u8{ "return", "if", "for", "while", "switch", "case", "default", "do", "else", "goto" }) |kw| {
+            if (std.mem.eql(u8, w0, kw)) return null;
+        }
+        // `typedef int T;` lines up `T`.
+        const decl_first = if (e.isW(l.first, "typedef")) e.nextCode(l.first + 1) else l.first;
+        var found: ?u32 = null;
+        k = l.first;
+        while (k < l.end) : (k += 1) {
+            if (e.isComment(k)) continue;
+            if (e.isP(k, "(") or e.isP(k, "[") or e.isP(k, "{")) {
+                if (what == .declarations and depth == 0 and (e.isP(k, "(") or e.isP(k, "[")) and k > decl_first and e.kind(k - 1) == .ident and
+                    e.declName(decl_first, k - 1)) return k - 1;
+                depth += 1;
+                continue;
+            }
+            if (e.isP(k, ")") or e.isP(k, "]") or e.isP(k, "}")) {
+                if (depth == 0) return null;
+                depth -= 1;
+                continue;
+            }
+            if (depth > 0) continue;
+            switch (what) {
+                // With more `=` on the line (`a = b = 0;`) the last one
+                // starts a new sequence (see alignConsecutive).
+                .assignments => if (e.isP(k, "=")) {
+                    if (k == l.first) return null;
+                    found = k;
+                } else if (found != null and e.kind(k) == .punct and isCompoundAssign(e.text(k))) return null,
+                .declarations => if (e.isP(k, "=") or e.isP(k, ";") or e.isP(k, ",") or e.isP(k, ":")) {
+                    if (k == decl_first or e.kind(k - 1) != .ident) return null;
+                    if (!e.declName(decl_first, k - 1)) return null;
+                    return k - 1;
+                },
+            }
+        }
+        return found;
+    }
+
+    /// Whether `name` is a declared name: types before it, at least one.
+    fn declName(e: *const Engine, first: u32, name: u32) bool {
+        if (name == first) return false;
+        const w = e.text(name);
+        if (isKeyword(w) and !std.mem.eql(u8, w, "__restrict")) return false;
+        var words: u32 = 0;
+        var j = first;
+        while (j < name) : (j += 1) {
+            if (e.kind(j) == .ident) {
+                const t = e.text(j);
+                if (std.mem.eql(u8, t, "return") or std.mem.eql(u8, t, "goto")) return false;
+                words += 1;
+            }
+        }
+        return words > 0 and e.looksLikeDeclaration(first, name);
+    }
+
+    /// The first token of a declared name with its pointer `*`s.
+    fn declStart(e: *const Engine, first: u32, name: u32) u32 {
+        var k = name;
+        while (k > first and (e.isP(k - 1, "*") or e.isP(k - 1, "&")) and e.toks[k].sp == 0) k -= 1;
+        return k;
+    }
+
     /// AlignConsecutiveMacros: line up the bodies of consecutive `#define`s.
     fn alignMacros(e: *Engine) void {
         const a = e.style.align_consecutive_macros;
@@ -2602,6 +2767,12 @@ fn appendNoCr(arena: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) 
 
 fn isAssignOp(p: []const u8) bool {
     const ops = [_][]const u8{ "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=" };
+    for (ops) |o| if (std.mem.eql(u8, p, o)) return true;
+    return false;
+}
+
+fn isCompoundAssign(p: []const u8) bool {
+    const ops = [_][]const u8{ "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=" };
     for (ops) |o| if (std.mem.eql(u8, p, o)) return true;
     return false;
 }

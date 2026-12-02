@@ -63,6 +63,8 @@ CONFIGS = {
     "llvm-allman-4": {"BasedOnStyle": "LLVM", "IndentWidth": "4", "BreakBeforeBraces": "Allman",
                       "ColumnLimit": "100", "PointerAlignment": "Left", "IndentCaseLabels": "true"},
     "microsoft": {"BasedOnStyle": "Microsoft"},
+    "llvm-align": {"BasedOnStyle": "LLVM", "AlignConsecutiveAssignments": "Consecutive",
+                   "AlignConsecutiveDeclarations": "Consecutive"},
 }
 
 
