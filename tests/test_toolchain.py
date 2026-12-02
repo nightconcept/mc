@@ -124,6 +124,7 @@ def smoke_test():
         lint_test(tmp)
         lsp_test(tmp)
         lsp_navigation_test(tmp)
+        lsp_format_test(tmp)
         lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
         project_run_test(tmp)
@@ -1152,6 +1153,136 @@ def lsp_navigation_test(tmp):
         assert client.request("shutdown")["result"] is None
         client.notify("exit")
         assert client.proc.wait(timeout=10) == 0, "mc lsp did not exit 0 after shutdown+exit"
+    finally:
+        if client.proc.poll() is None:
+            client.proc.kill()
+
+
+def apply_lsp_edits(text, edits):
+    """Apply LSP TextEdits (positions in UTF-16 units) to `text`."""
+
+    def offset(pos):
+        lines = text.splitlines(keepends=True)
+        start = sum(len(l) for l in lines[: pos["line"]])
+        line = lines[pos["line"]] if pos["line"] < len(lines) else ""
+        units = 0
+        for i, ch in enumerate(line):
+            if units >= pos["character"] or ch in "\r\n":
+                return start + i
+            units += 2 if ord(ch) > 0xFFFF else 1
+        return start + len(line)
+
+    spans = sorted(((offset(e["range"]["start"]), offset(e["range"]["end"]), e["newText"]) for e in edits), reverse=True)
+    for start, end, new in spans:
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def lsp_format_test(tmp):
+    """Native `mc lsp` formatting (clang-format on the open buffer) and quick-fix code actions."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "lsp_fmt_test"
+    (proj / "include").mkdir(parents=True)
+    (proj / "src").mkdir()
+    (proj / "mc.toml").write_text('[project]\nname = "lspfmt"\n\n[build]\ninclude_dirs = ["include"]\n')
+    (proj / "include" / "util.h").write_text(
+        "#ifndef UTIL_H\n#define UTIL_H\n/* Doubles x. */\nint helper(int x);\n#define LIMIT 10\n#endif\n"
+    )
+    (proj / "src" / "util.c").write_text('#include "util.h"\nint helper(int x) { return x * 2; }\n')
+    main_c = proj / "src" / "main.c"
+    on_disk = "int main(void) { return 0; }\n"
+    main_c.write_text(on_disk)
+    uri = main_c.resolve().as_uri()
+    # The server looks for clang-format as `mc fmt` does (PATH, then .tools/
+    # next to mc); smoke_test's ensure_tools_available puts it on PATH.
+    has_formatter = shutil.which("clang-format") is not None
+
+    client = LspClient([str(mc_bin), "lsp"], cwd=proj)
+    try:
+        caps = client.request("initialize", {"processId": None, "rootUri": proj.resolve().as_uri(), "capabilities": {}})["result"]["capabilities"]
+        assert caps["codeActionProvider"] == {"codeActionKinds": ["quickfix"]}, caps
+        client.notify("initialized", {})
+
+        messy = "#include <stdio.h>\nint main(void){\nint x=1;\n      if(x){\nreturn x;}\n  return 0;\n}\n"
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": messy}})
+        client.diagnostics_for(uri)
+        if has_formatter:
+            assert caps.get("documentFormattingProvider") is True and caps.get("documentRangeFormattingProvider") is True, caps
+            # The buffer is formatted, not the file on disk, with mc fmt's
+            # default style (4 spaces, attached braces).
+            edits = client.request("textDocument/formatting", {
+                "textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": True},
+            })["result"]
+            assert edits and all(e["range"]["start"]["character"] == 0 for e in edits), edits
+            assert edits[0]["range"]["start"]["line"] == 1, edits  # the #include line is untouched
+            formatted = apply_lsp_edits(messy, edits)
+            assert formatted == (
+                "#include <stdio.h>\nint main(void) {\n    int x = 1;\n    if (x) {\n        return x;\n    }\n    return 0;\n}\n"
+            ), formatted
+            assert main_c.read_text() == on_disk
+
+            # Formatted text needs no more edits.
+            client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": formatted}]})
+            again = client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}})
+            assert again["result"] == [], again
+
+            # Range formatting: only the `if` statement (lines 3-4) changes.
+            client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": messy}]})
+            ranged = client.request("textDocument/rangeFormatting", {
+                "textDocument": {"uri": uri},
+                "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 10}},
+                "options": {"tabSize": 4, "insertSpaces": True},
+            })["result"]
+            lines = apply_lsp_edits(messy, ranged).splitlines()
+            assert lines[1:3] == ["int main(void){", "int x=1;"] and "if (x) {" in lines[3] and lines[-2] == "  return 0;", lines
+
+            # [fmt] in mc.toml applies, read per request.
+            (proj / "mc.toml").write_text(
+                '[project]\nname = "lspfmt"\n\n[build]\ninclude_dirs = ["include"]\n\n[fmt]\nIndentWidth = 2\n'
+            )
+            two = apply_lsp_edits(messy, client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})["result"])
+            assert "\n  int x = 1;\n" in two, two
+        else:
+            print("clang-format not found: skipping the mc lsp formatting checks")
+            assert "documentFormattingProvider" not in caps, caps
+            failed = client.request("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {}})
+            assert failed["error"]["code"] == -32803 and "clang-format" in failed["error"]["message"], failed
+
+        # Quick fix: helper() and LIMIT are declared in include/util.h, which
+        # main.c doesn't include yet.
+        text = '#include <stdio.h>\n\nint main(void) {\n    int r = helper(2);\n    return r + LIMIT;\n}\n'
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": text}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        assert any("implicit declaration of function 'helper'" in d["message"] for d in diags), diags
+        assert any("'LIMIT' undeclared" in d["message"] for d in diags), diags
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 0}},
+            "context": {"diagnostics": diags},
+        })["result"]
+        assert [a["title"] for a in actions] == ['Add #include "util.h"'], actions
+        fix = actions[0]
+        assert fix["kind"] == "quickfix" and fix["isPreferred"] is True and len(fix["diagnostics"]) == 2, fix
+        fixed = apply_lsp_edits(text, fix["edit"]["changes"][uri])
+        assert fixed.startswith('#include <stdio.h>\n#include "util.h"\n\nint main'), fixed
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": fixed}]})
+        assert client.diagnostics_for(uri)["diagnostics"] == []
+
+        # Quick fix: a missing ';', reported by tcc at the next token.
+        broken = "int main(void) {\n    return 1 + 2\n}\n"
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 6}, "contentChanges": [{"text": broken}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": diags[0]["range"],
+            "context": {"diagnostics": diags, "only": ["quickfix"]},
+        })["result"]
+        assert [a["title"] for a in actions] == ["Insert missing ';'"], actions
+        assert apply_lsp_edits(broken, actions[0]["edit"]["changes"][uri]) == "int main(void) {\n    return 1 + 2;\n}\n", actions
+
+        assert client.request("shutdown")["result"] is None
+        client.notify("exit")
+        assert client.proc.wait(timeout=10) == 0
     finally:
         if client.proc.poll() is None:
             client.proc.kill()
