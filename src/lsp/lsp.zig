@@ -108,6 +108,7 @@ test {
     _ = @import("index.zig");
     _ = @import("complete.zig");
     _ = @import("refs.zig");
+    _ = @import("signature.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

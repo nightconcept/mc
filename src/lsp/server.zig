@@ -4,8 +4,9 @@
 //! burst has been read (see `run`).
 //!
 //! Navigation (documentSymbol, workspace/symbol, definition, hover),
-//! completion (complete.zig), and references, highlights and rename
-//! (refs.zig) run on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
+//! completion (complete.zig), references, highlights and rename (refs.zig)
+//! and signature help (signature.zig) run on the symbol index in
+//! index.zig. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -17,6 +18,7 @@ const index_mod = @import("index.zig");
 const csyntax = @import("csyntax.zig");
 const complete = @import("complete.zig");
 const refs = @import("refs.zig");
+const signature = @import("signature.zig");
 
 const Value = std.json.Value;
 
@@ -144,6 +146,7 @@ pub const Server = struct {
             .{ "textDocument/documentHighlight", documentHighlight },
             .{ "textDocument/prepareRename", prepareRename },
             .{ "textDocument/rename", rename },
+            .{ "textDocument/signatureHelp", signatureHelp },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -387,6 +390,45 @@ pub const Server = struct {
         return jsonrpc.writeResult(self.out, arena, id, .{ .changes = changes });
     }
 
+    fn signatureHelp(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const f = at.view.file;
+        const call = signature.callAt(f, at.offset) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const callee = f.tokens[call.callee];
+        const name = callee.text(f.text);
+        const found = try self.index.lookup(arena, &self.docs, at.view, callee.start) orelse
+            return jsonrpc.writeResult(self.out, arena, id, null);
+        for ([_][]const index_mod.Target{ found.targets, found.all }) |list| {
+            for (list) |t| {
+                const sig = (if (t.local) |local|
+                    try signature.parse(arena, local.signature, name, false)
+                else if (t.symbol.?.kind == .macro)
+                    try signature.parse(arena, t.view.file.text[t.symbol.?.start..t.symbol.?.end], name, true)
+                else
+                    try signature.parse(arena, t.symbol.?.signature, name, false)) orelse continue;
+                const param_info = try arena.alloc(ParameterInformation, sig.params.len);
+                for (sig.params, param_info) |p, *o| o.* = .{ .label = .{
+                    signature.utf16Len(sig.label[0..p[0]]),
+                    signature.utf16Len(sig.label[0..p[1]]),
+                } };
+                const doc = try hoverDoc(arena, t, found.all);
+                const active = sig.activeParam(call.active);
+                const info = [_]SignatureInformation{.{
+                    .label = sig.label,
+                    .documentation = if (doc) |d| .{ .kind = "markdown", .value = d } else null,
+                    .parameters = param_info,
+                    .activeParameter = active,
+                }};
+                return jsonrpc.writeResultWith(self.out, arena, id, .{
+                    .signatures = &info,
+                    .activeSignature = @as(u32, 0),
+                    .activeParameter = active,
+                }, .{ .emit_null_optional_fields = false });
+            }
+        }
+        return jsonrpc.writeResult(self.out, arena, id, null);
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -454,6 +496,15 @@ const TextEdit = struct { range: Range, newText: []const u8 };
 const TextDocumentEdit = struct {
     textDocument: struct { uri: []const u8, version: ?i64 },
     edits: []const TextEdit,
+};
+
+const ParameterInformation = struct { label: [2]u32 };
+
+const SignatureInformation = struct {
+    label: []const u8,
+    documentation: ?struct { kind: []const u8, value: []const u8 },
+    parameters: []const ParameterInformation,
+    activeParameter: u32,
 };
 
 const SymbolInformation = struct {
@@ -552,6 +603,10 @@ const InitializeResult = struct {
         referencesProvider: bool = true,
         documentHighlightProvider: bool = true,
         renameProvider: struct { prepareProvider: bool = true } = .{},
+        signatureHelpProvider: struct {
+            triggerCharacters: []const []const u8 = &.{ "(", "," },
+            retriggerCharacters: []const []const u8 = &.{")"},
+        } = .{},
         completionProvider: struct {
             /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
