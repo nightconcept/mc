@@ -23,6 +23,14 @@ mc fmt [--check] [files|.]
   used by `just gate`/`gate-fast` and CI.
 - `.` formats all `.c`/`.h` files under the current directory.
 
+## In the editor
+
+`mc lsp` answers `textDocument/formatting` and `rangeFormatting` with the
+same clang-format and the same style resolution (`resolveStyle`), applied
+to the unsaved buffer instead of the file. It looks for clang-format once
+at startup and leaves formatting out of its capabilities when it isn't
+found. See [Language server](lsp.md#formatting).
+
 ## Zig source formatting
 
 This is separate from `mc fmt` (which formats target C/H files). The
