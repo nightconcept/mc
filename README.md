@@ -30,6 +30,7 @@ mc run [output] [-- args]     # build the mc.toml project in memory and run it
 mc build                      # build the mc.toml project (reads [build])
 mc build [args]               # build artifact (-c/-S/-o, ...)
 mc test [-w] [-j N] [filter]  # run *.test.c files and inline TEST()s (<mc/test.h>)
+mc test --timeout <seconds>   # per-test time limit (default 10; 0: none)
 mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
 mc fmt [--check] [files|.]    # format with clang-format
 mc lsp                        # language server on stdio (libtcc diagnostics, symbols, definition, hover)

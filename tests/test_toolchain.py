@@ -415,6 +415,39 @@ def test_command_test(tmp):
     assert '<testcase name="after_crash" classname="tests/fail.test.c"' in xml, xml
     (proj / "tests" / "fail.test.c").unlink()
 
+    # A test that hangs is killed after the timeout and reported as TIMEOUT;
+    # the runner is relaunched, so later tests in the same file still run.
+    (proj / "tests" / "hang.test.c").write_text(
+        '#include <mc/test.h>\n#include <stdio.h>\n'
+        'TEST(before_hang) { EXPECT_TRUE(1); }\n'
+        'TEST(hangs) {\n    printf("spinning\\n");\n    for (volatile int i = 0;; i++) {\n    }\n}\n'
+        'TEST(after_hang) { EXPECT_TRUE(1); }\n'
+    )
+    started = time.monotonic()
+    res = mc_test("--timeout", "1", "-j", "4", "--reporter", "junit", "--output", "out/hang.xml")
+    elapsed = time.monotonic() - started
+    assert res.returncode == 1, res.stdout + res.stderr
+    out = res.stdout
+    assert "tests/hang.test.c\n  ok   before_hang (" in out, out
+    assert "  TIMEOUT hangs (timed out after 1 s)\n    spinning\n  ok   after_hang (" in out, out
+    assert "  tests/hang.test.c:4: hangs (timed out after 1 s)\n" in out[out.index("\nFailures:\n"):], out
+    assert "7 passed, 0 failed, 1 timed out (5 files, " in out, out
+    assert elapsed < 9, f"--timeout 1 took {elapsed:.1f} s"
+    xml = (proj / "out" / "hang.xml").read_text()
+    assert '<testsuite name="tests/hang.test.c" tests="3" failures="0" errors="1"' in xml, xml
+    assert '<error type="timeout" message="timed out after 1 s">' in xml, xml
+    # [test] timeout, overridden by --timeout (0: none).
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n\n[test]\ntimeout = 1\n')
+    res = mc_test("hang.test.c")
+    assert "TIMEOUT hangs (timed out after 1 s)" in res.stdout and "ok   after_hang" in res.stdout, res.stdout
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n\n[test]\ntimeout = "soon"\n')
+    res = mc_test("hang.test.c")
+    assert res.returncode == 1 and "[test] timeout must be a whole number" in res.stderr, res.stderr
+    res = mc_test("--timeout", "2", "hang.test.c")
+    assert "TIMEOUT hangs (timed out after 2 s)" in res.stdout, res.stdout
+    (proj / "mc.toml").write_text('[project]\nname = "calc"\n')
+    (proj / "tests" / "hang.test.c").unlink()
+
     # A test file that does not compile is reported, and the others still run.
     (proj / "tests" / "broken.test.c").write_text('#include <mc/test.h>\nTEST(broken) { EXPECT_EQ(1, 1) }\n')
     res = mc_test()

@@ -18,8 +18,9 @@
 //!
 //! Each runner frames every test with `@@mc:` marker lines (see
 //! test_main.c), which this file parses into results. A runner that dies
-//! inside a test is relaunched with `--start-after <index>`, so a crash only
-//! costs that one test.
+//! inside a test, or is killed because one test ran past the timeout, is
+//! relaunched with `--start-after <index>`, so a crash or a hang only costs
+//! that one test.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -34,6 +35,7 @@ const usage =
     \\  filter               test-name substring, or a path (src/calc.test.c, src/)
     \\  -w, --watch          rerun when sources, headers, or tests change
     \\  -j, --jobs N         runners to run at once (default: CPU count)
+    \\  --timeout SECONDS    per-test time limit (default: 10; 0: none)
     \\  --reporter junit --output FILE
     \\                       also write a JUnit XML report
     \\
@@ -45,7 +47,13 @@ pub const Options = struct {
     jobs: usize = 0,
     watch: bool = false,
     junit: ?[]const u8 = null,
+    /// `--timeout` in seconds (0: none); null defers to `[test] timeout`.
+    timeout: ?u32 = null,
 };
+
+/// Seconds one test may run before its runner is killed, unless
+/// `--timeout` or `[test] timeout` says otherwise.
+pub const default_timeout_s: u32 = 10;
 
 pub fn run(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
     var stderr_buf: [1024]u8 = undefined;
@@ -115,6 +123,12 @@ pub fn parseArgs(arena: std.mem.Allocator, args: []const [:0]const u8) !Options 
             opts.jobs = try parseJobs(a["--jobs=".len..]);
         } else if (std.mem.startsWith(u8, a, "-j")) {
             opts.jobs = try parseJobs(a[2..]);
+        } else if (eql(a, "--timeout")) {
+            i += 1;
+            if (i >= args.len) return error.Usage;
+            opts.timeout = try parseTimeout(args[i]);
+        } else if (std.mem.startsWith(u8, a, "--timeout=")) {
+            opts.timeout = try parseTimeout(a["--timeout=".len..]);
         } else if (eql(a, "--reporter")) {
             i += 1;
             if (i >= args.len or !eql(args[i], "junit")) return error.Usage;
@@ -141,6 +155,10 @@ fn parseJobs(text: []const u8) !usize {
     const n = std.fmt.parseInt(usize, text, 10) catch return error.Usage;
     if (n == 0) return error.Usage;
     return n;
+}
+
+fn parseTimeout(text: []const u8) !u32 {
+    return std.fmt.parseInt(u32, text, 10) catch error.Usage;
 }
 
 fn isPathFilter(arg: []const u8) bool {
@@ -187,6 +205,8 @@ const Job = struct {
 const Plan = struct {
     root: []const u8,
     jobs: []*Job,
+    /// Per-test limit in seconds; 0 for none.
+    timeout_s: u32,
 };
 
 const inline_label = "inline tests";
@@ -215,6 +235,10 @@ fn buildPlan(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.M
     };
     const graph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, false) catch |err| {
         _ = try cli.packageError(io, "mc test", err);
+        return null;
+    };
+    const timeout_s = opts.timeout orelse configuredTimeout(test_sec) orelse {
+        try err_w.writeAll("mc test: [test] timeout must be a whole number of seconds (0: none)\n");
         return null;
     };
 
@@ -293,7 +317,15 @@ fn buildPlan(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.M
     for (selected_files.items) |f| {
         try jobs.append(arena, try newJob(arena, f, self_exe, common.items, f, libs.items, runner, &.{f}, opts.names));
     }
-    return .{ .root = project_root, .jobs = jobs.items };
+    return .{ .root = project_root, .jobs = jobs.items, .timeout_s = timeout_s };
+}
+
+/// `[test] timeout` in seconds, `default_timeout_s` when unset, or null when
+/// it is not a non-negative integer.
+fn configuredTimeout(test_sec: ?*const toml_pkg.Table) ?u32 {
+    const value = (if (test_sec) |t| t.get("timeout") else null) orelse return default_timeout_s;
+    const n = value.asInteger() orelse return null;
+    return std.math.cast(u32, n);
 }
 
 fn newJob(
@@ -346,7 +378,7 @@ fn runOnce(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
 
     const cpus = std.Thread.getCpuCount() catch 1;
     const workers = @max(1, @min(if (opts.jobs > 0) opts.jobs else cpus, plan.jobs.len));
-    var pool: Pool = .{ .io = io, .cwd = plan.root, .jobs = plan.jobs };
+    var pool: Pool = .{ .io = io, .cwd = plan.root, .jobs = plan.jobs, .timeout_s = plan.timeout_s };
     const threads = try arena.alloc(std.Thread, workers);
     var spawned: usize = 0;
     defer for (threads[0..spawned]) |t| t.join();
@@ -379,13 +411,14 @@ fn runOnce(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
         try err_w.flush();
         return 1;
     }
-    return if (report.failed > 0 or report.crashed > 0 or report.broken > 0) 1 else 0;
+    return if (report.failed > 0 or report.crashed > 0 or report.timed_out > 0 or report.broken > 0) 1 else 0;
 }
 
 const Pool = struct {
     io: Io,
     cwd: []const u8,
     jobs: []*Job,
+    timeout_s: u32,
     next: std.atomic.Value(usize) = .init(0),
 
     fn work(pool: *Pool) void {
@@ -393,7 +426,7 @@ const Pool = struct {
             const i = pool.next.fetchAdd(1, .monotonic);
             if (i >= pool.jobs.len) return;
             const job = pool.jobs[i];
-            runJob(pool.io, pool.cwd, job) catch |err| {
+            runJob(pool.io, pool.cwd, pool.timeout_s, job) catch |err| {
                 job.result.broken = @errorName(err);
             };
             job.done.store(true, .release);
@@ -402,15 +435,15 @@ const Pool = struct {
 };
 
 /// Run one runner to completion, relaunching it past any test that kills
-/// the process.
-fn runJob(io: Io, cwd: []const u8, job: *Job) !void {
+/// the process or runs longer than `timeout_s` (0: no limit).
+fn runJob(io: Io, cwd: []const u8, timeout_s: u32, job: *Job) !void {
     const a = job.arena.allocator();
     var start_after: ?usize = null;
     while (true) {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(a, job.argv);
         if (start_after) |n| try argv.appendSlice(a, &.{ "--start-after", try std.fmt.allocPrint(a, "{d}", .{n}) });
-        const res = try std.process.run(a, io, .{ .argv = argv.items, .cwd = .{ .path = cwd } });
+        const res = try runRunner(a, io, argv.items, cwd, timeout_s);
         switch (try job.result.consume(a, res.stdout)) {
             .done => {
                 try job.result.output.appendSlice(a, res.stderr);
@@ -418,7 +451,13 @@ fn runJob(io: Io, cwd: []const u8, job: *Job) !void {
             },
             .crashed => |i| {
                 const t = &job.result.tests.items[i];
-                t.crash = try describeTerm(a, res.term);
+                if (res.timed_out) {
+                    t.status = .timeout;
+                    t.micros = @as(u64, timeout_s) * std.time.us_per_s;
+                    t.crash = try std.fmt.allocPrint(a, "timed out after {d} s", .{timeout_s});
+                } else {
+                    t.crash = try describeTerm(a, res.term);
+                }
                 try t.output.appendSlice(a, res.stderr);
                 start_after = t.index;
             },
@@ -428,6 +467,90 @@ fn runJob(io: Io, cwd: []const u8, job: *Job) !void {
                 return;
             },
         }
+    }
+}
+
+const RunnerResult = struct {
+    term: std.process.Child.Term,
+    stdout: []const u8,
+    stderr: []const u8,
+    /// The runner was killed because a test ran past the timeout.
+    timed_out: bool,
+};
+
+/// `std.process.run` for one runner process, except that it watches the
+/// `@@mc:start`/`@@mc:end` markers as they arrive and kills the process when
+/// one test has been running for `timeout_s` seconds (0: never). Compiling
+/// the runner does not count: the clock starts at each test's start marker.
+fn runRunner(a: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u8, timeout_s: u32) !RunnerResult {
+    var child = try std.process.spawn(io, .{
+        .argv = argv,
+        .cwd = .{ .path = cwd },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .create_no_window = true,
+    });
+    defer child.kill(io);
+
+    var streams: Io.File.MultiReader.Buffer(2) = undefined;
+    var multi: Io.File.MultiReader = undefined;
+    multi.init(a, io, streams.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    // Cancels any read still pending before `wait` closes the pipes.
+    var multi_live = true;
+    defer if (multi_live) multi.deinit();
+    const stdout = multi.reader(0);
+
+    const limit: ?Io.Clock.Duration = if (timeout_s == 0) null else .{
+        .raw = .fromSeconds(timeout_s),
+        .clock = .awake,
+    };
+    var deadline: ?Io.Clock.Timestamp = null;
+    var scanned: usize = 0;
+    var timed_out = false;
+    while (true) {
+        // After a kill, give the pipes a moment to close; a process the test
+        // started may still hold them open.
+        const wait: Io.Timeout = if (timed_out)
+            .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } }
+        else if (deadline) |d| .{ .deadline = d } else .none;
+        multi.fill(256, wait) catch |err| switch (err) {
+            error.EndOfStream => break,
+            error.Timeout => {
+                if (timed_out) break;
+                timed_out = true;
+                terminate(&child);
+                continue;
+            },
+            else => |e| return e,
+        };
+        // The runner's stdout is unbuffered and never consumed here, so
+        // complete lines accumulate from offset 0 of the buffer.
+        const out = stdout.buffered();
+        while (std.mem.indexOfScalarPos(u8, out, scanned, '\n')) |nl| : (scanned = nl + 1) {
+            const line = out[scanned..nl];
+            if (std.mem.indexOf(u8, line, "@@mc:start ") != null) {
+                deadline = if (limit) |l| .fromNow(io, l) else null;
+            } else if (std.mem.indexOf(u8, line, "@@mc:end ") != null) {
+                deadline = null;
+            }
+        }
+    }
+    const out = try a.dupe(u8, stdout.buffered());
+    const err = try a.dupe(u8, multi.reader(1).buffered());
+    multi.deinit();
+    multi_live = false;
+    return .{ .term = try child.wait(io), .stdout = out, .stderr = err, .timed_out = timed_out };
+}
+
+/// Kill a runner without closing its pipes, so the rest of its output is
+/// still read and `wait` reaps it.
+fn terminate(child: *std.process.Child) void {
+    const id = child.id orelse return;
+    if (builtin.os.tag == .windows) {
+        _ = std.os.windows.ntdll.NtTerminateProcess(id, @enumFromInt(1));
+    } else {
+        std.posix.kill(id, .KILL) catch {};
     }
 }
 
@@ -445,7 +568,7 @@ fn describeTerm(a: std.mem.Allocator, term: std.process.Child.Term) ![]const u8 
 
 // ---------------------------------------------------------------- results
 
-const Status = enum { pass, fail, crash };
+const Status = enum { pass, fail, crash, timeout };
 
 const TestResult = struct {
     index: usize,
@@ -457,7 +580,7 @@ const TestResult = struct {
     /// Location of the first failed check.
     fail_file: ?[]const u8 = null,
     fail_line: usize = 0,
-    /// How the process died, for a crashed test.
+    /// How the process died, for a crashed or timed-out test.
     crash: ?[]const u8 = null,
     output: std.ArrayList(u8) = .empty,
 };
@@ -547,6 +670,7 @@ const Report = struct {
     passed: usize = 0,
     failed: usize = 0,
     crashed: usize = 0,
+    timed_out: usize = 0,
     filtered: usize = 0,
     broken: usize = 0,
     ran: usize = 0,
@@ -601,6 +725,12 @@ const Report = struct {
                     try w.print("  {s}CRASH{s} {s} ({s})\n", .{ self.style(red), self.style(reset), t.name, why });
                     try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}:{d}: {s} (crashed: {s})", .{ t.file, t.line, t.name, why }));
                 },
+                .timeout => {
+                    self.timed_out += 1;
+                    const why = t.crash orelse "timed out";
+                    try w.print("  {s}TIMEOUT{s} {s} ({s})\n", .{ self.style(red), self.style(reset), t.name, why });
+                    try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}:{d}: {s} ({s})", .{ t.file, t.line, t.name, why }));
+                },
             }
             try writeTrimmed(w, t.output.items, "    ");
         }
@@ -620,6 +750,7 @@ const Report = struct {
             if (self.failed > 0) self.style(red) else "",   self.failed, self.style(reset),
         });
         if (self.crashed > 0) try w.print(", {s}{d} crashed{s}", .{ self.style(red), self.crashed, self.style(reset) });
+        if (self.timed_out > 0) try w.print(", {s}{d} timed out{s}", .{ self.style(red), self.timed_out, self.style(reset) });
         if (self.filtered > 0) try w.print(", {d} filtered out", .{self.filtered});
         if (self.broken > 0) try w.print(", {s}{d} file{s} did not run{s}", .{ self.style(red), self.broken, if (self.broken == 1) "" else "s", self.style(reset) });
         const n = self.files.count();
@@ -671,7 +802,7 @@ fn writeJunit(w: *Io.Writer, jobs: []const *Job, elapsed_us: u64) !void {
             switch (t.status) {
                 .pass => {},
                 .fail => failures += 1,
-                .crash => errors += 1,
+                .crash, .timeout => errors += 1,
             }
         }
     }
@@ -687,7 +818,7 @@ fn writeJunit(w: *Io.Writer, jobs: []const *Job, elapsed_us: u64) !void {
             switch (t.status) {
                 .pass => {},
                 .fail => f += 1,
-                .crash => e += 1,
+                .crash, .timeout => e += 1,
             }
         }
         if (r.tests.items.len == 0 and r.broken == null) continue;
@@ -701,6 +832,7 @@ fn writeJunit(w: *Io.Writer, jobs: []const *Job, elapsed_us: u64) !void {
                 .pass => try w.writeAll("/>\n"),
                 .fail => try w.print(">\n      <failure message=\"{f}:{d}\">{f}</failure>\n    </testcase>\n", .{ xmlText(t.fail_file orelse t.file), t.fail_line, xmlText(t.output.items) }),
                 .crash => try w.print(">\n      <error message=\"crashed: {f}\">{f}</error>\n    </testcase>\n", .{ xmlText(t.crash orelse "crashed"), xmlText(t.output.items) }),
+                .timeout => try w.print(">\n      <error type=\"timeout\" message=\"{f}\">{f}</error>\n    </testcase>\n", .{ xmlText(t.crash orelse "timed out"), xmlText(t.output.items) }),
             }
         }
         try w.writeAll("  </testsuite>\n");
@@ -820,6 +952,69 @@ test "parseArgs splits name and path filters and reads options" {
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--bogus"}));
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--reporter", "junit" }));
     try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--reporter", "tap", "--output", "x" }));
+
+    try std.testing.expectEqual(@as(?u32, null), (try parseArgs(arena, &.{})).timeout);
+    try std.testing.expectEqual(@as(?u32, 3), (try parseArgs(arena, &.{ "--timeout", "3" })).timeout);
+    try std.testing.expectEqual(@as(?u32, 0), (try parseArgs(arena, &.{"--timeout=0"})).timeout);
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--timeout"}));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{ "--timeout", "-1" }));
+    try std.testing.expectError(error.Usage, parseArgs(arena, &.{"--timeout=1.5"}));
+}
+
+test "configuredTimeout reads [test] timeout" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expectEqual(@as(?u32, default_timeout_s), configuredTimeout(null));
+    var doc = try toml_pkg.parse("[test]\ntimeout = 30\n", arena);
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(?u32, 30), configuredTimeout(doc.section("test")));
+    var none = try toml_pkg.parse("[test]\ntimeout = 0\n", arena);
+    defer none.deinit();
+    try std.testing.expectEqual(@as(?u32, 0), configuredTimeout(none.section("test")));
+    var bad = try toml_pkg.parse("[test]\ntimeout = -2\n", arena);
+    defer bad.deinit();
+    try std.testing.expectEqual(@as(?u32, null), configuredTimeout(bad.section("test")));
+    var text = try toml_pkg.parse("[test]\ntimeout = \"10s\"\n", arena);
+    defer text.deinit();
+    try std.testing.expectEqual(@as(?u32, null), configuredTimeout(text.section("test")));
+}
+
+test "a timed-out test is reported, listed, and counted" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    var job: Job = .{ .label = "t.test.c", .argv = &.{}, .arena = .init(std.testing.allocator) };
+    defer job.arena.deinit();
+    const consumed = try job.result.consume(a, "@@mc:plan 2 0\n@@mc:start 0 3 spins t.test.c\nwaiting\n");
+    const t = &job.result.tests.items[consumed.crashed];
+    t.status = .timeout;
+    t.crash = "timed out after 1 s";
+    _ = try job.result.consume(a, "@@mc:plan 1 0\n@@mc:start 1 5 after t.test.c\n\n@@mc:end 1 pass 10\n@@mc:done\n");
+
+    var out: Io.Writer.Allocating = .init(a);
+    var report: Report = .{ .arena = a, .color = false };
+    try report.renderJob(&out.writer, &job);
+    try report.renderSummary(&out.writer, 1_000_000);
+    try std.testing.expectEqualStrings(
+        \\t.test.c
+        \\  TIMEOUT spins (timed out after 1 s)
+        \\    waiting
+        \\  ok   after (0.0 ms)
+        \\
+        \\Failures:
+        \\  t.test.c:3: spins (timed out after 1 s)
+        \\
+        \\1 passed, 0 failed, 1 timed out (1 file, 1.00 s)
+        \\
+    , out.written());
+
+    var xml: Io.Writer.Allocating = .init(a);
+    try writeJunit(&xml.writer, &.{&job}, 1_000_000);
+    try std.testing.expect(std.mem.indexOf(u8, xml.written(), "tests=\"2\" failures=\"0\" errors=\"1\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml.written(), "<error type=\"timeout\" message=\"timed out after 1 s\">waiting\n</error>") != null);
 }
 
 test "pathMatches selects files, basenames, and directories" {

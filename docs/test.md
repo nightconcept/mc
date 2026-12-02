@@ -65,8 +65,10 @@ Failures:
 ```
 
 A crash (segfault, `abort()`, `exit()`) only costs the test that caused it:
-the remaining tests in that file still run. `mc test` exits non-zero if any
-test fails or crashes, or a test file does not compile. Colour is used only
+the remaining tests in that file still run. So does a hang: a test that runs
+longer than the timeout (10 s by default, see below) is killed and reported
+as `TIMEOUT`. `mc test` exits non-zero if any test fails, crashes, or times
+out, or a test file does not compile. Colour is used only
 when stdout is a terminal and `NO_COLOR` is unset.
 
 ## Usage
@@ -80,6 +82,7 @@ mc test src/parser/      # every test under a directory
 mc test src/calc.c       # the inline tests of one source file
 mc test -j 4             # at most 4 runners at once (default: CPU count)
 mc test --watch          # rerun on every change; Ctrl+C to stop (also -w)
+mc test --timeout 30     # per-test time limit in seconds (default 10; 0: none)
 mc test --reporter junit --output out/junit.xml   # also write JUnit XML
 ```
 
@@ -159,6 +162,31 @@ after that test. Discovery skips hidden directories (`.git`, `.mccache`,
 `mc.toml`/`mc.lock`, waits for writes to settle, clears the screen (on a
 terminal), and reruns.
 
+## Timeouts
+
+Each test gets 10 seconds by default. The clock starts when the test does,
+so compiling the runner never counts against it. When a test runs past the
+limit, `mc test` kills its runner, reports the test as `TIMEOUT` (with
+whatever it printed), lists it under Failures, and relaunches the runner
+after it, the same way a crash is handled:
+
+```text
+tests/net.test.c
+  ok   connects (0.2 ms)
+  TIMEOUT waits_forever (timed out after 10 s)
+  ok   closes (0.1 ms)
+
+Failures:
+  tests/net.test.c:12: waits_forever (timed out after 10 s)
+
+2 passed, 0 failed, 1 timed out (1 file, 10.04 s)
+```
+
+The JUnit report marks a timed-out test as an `<error type="timeout">`.
+Set the limit with `--timeout <seconds>` or `[test] timeout` (whole
+seconds; `0` turns it off). The command-line flag wins. A limit applies to
+each test, also with `-j` and `--watch`.
+
 ## Configuration
 
 None is needed. To use another set of test files instead of `*.test.c`:
@@ -167,11 +195,13 @@ None is needed. To use another set of test files instead of `*.test.c`:
 [test]
 sources = ["tests/unit/*.c"]   # every matched .c is a test file
 defines = ["TESTING=1"]         # optional; replaces [build] defines
+timeout = 30                    # optional; seconds per test (default 10, 0: none)
 ```
 
 ## Limitations
 
-- A test that hangs blocks its runner; there is no per-test timeout.
+- The timeout clock only runs while a test does: a runner that hangs in a
+  constructor, before its first test starts, is not timed out.
 - Inline tests are found by the text `TEST(`; a false positive only costs
   runner 0 a compile.
 - Each runner recompiles the project's sources, which tcc makes cheap.
