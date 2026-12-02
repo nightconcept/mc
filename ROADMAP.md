@@ -31,11 +31,10 @@ write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
       and vendored libraries. Single-file `mc run file.c` unchanged.
 - [x] `mc run --watch` (restart on change, kills long-running programs).
 
-### Native language server (replaces the clangd bridge)
-`mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
-inside `mc`, uses the embedded libtcc for real-compiler diagnostics, and
-needs no external tools. The clangd bridge stays available behind
-`mc lsp --clangd` until the native server reaches parity, then is removed.
+### Native language server (replaced the clangd bridge)
+`mc lsp` is a Zig LSP server that runs inside `mc`, uses the embedded libtcc
+for real-compiler diagnostics, and needs no external tools. The old clangd
+bridge (`mc lsp --clangd`) has been removed.
 
 - [x] Phase 1 — protocol core: JSON-RPC framing over stdio, lifecycle
       (`initialize`/`shutdown`/`exit`), full-text document sync, project
@@ -45,8 +44,8 @@ needs no external tools. The clangd bridge stays available behind
       as `textDocument/publishDiagnostics` on open/change (coalesced).
       Limits: tcc stops at the first error and reports no columns; see
       [docs/lsp.md](docs/lsp.md).
-- [ ] `mc lsp --clangd` bridge hangs on Windows (clangd never receives
-      `initialize`); fix or retire it once the native server has parity.
+- [x] Removed the `mc lsp --clangd` bridge (it hung on Windows); `mc lint`
+      now writes the compile database clang-tidy reads.
 - [x] Phase 3 — navigation: a Zig C indexer (tokenizer + top-level
       declaration recognizer, all `#if` branches) serving `documentSymbol`,
       `workspace/symbol`, `definition` (prefers definitions over prototypes,

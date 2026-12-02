@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Removed the `mc lsp --clangd` bridge; `mc lint` now generates `.mccache/compile_commands.json` itself (and a freed `-p` argument bug is fixed).
 - [x] Added LGPL change notices to the tinycc fork's modified files (re-pinned) and generated, CI-checked third-party notices in the `.vsix`.
 - [x] Added native `mc lsp` document/range formatting and quick fixes (add missing project #include, insert missing ';').
 - [x] Embedded a Windows manifest in `mc.exe`: long-path aware (>260-char sources compile when LongPathsEnabled=1) and UTF-8 active code page for non-ASCII paths.
