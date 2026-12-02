@@ -257,8 +257,11 @@ def build(cpu=DEFAULT_CPU):
     driver_renamed = BUILD_DIR / f"tcc-driver{OBJ}"
     compile_obj(compiler_dir / "tcc.c", driver_renamed, [*driver_defines, "-Dmain=tcc_main"])
 
-    # Build mc frontend linking Zig packages
+    # Build mc frontend linking Zig packages. On Windows, zig embeds a
+    # positional .manifest file as the exe's RT_MANIFEST resource; ours marks
+    # mc long-path aware so tcc's C-runtime file calls work past MAX_PATH.
     toml_pkg = package_dir("toml") / "src" / "root.zig"
+    manifest = [str(CLI_SRC.parent / "mc.manifest")] if IS_WINDOWS else []
     run([
         ZIG, "build-exe", "-O", "ReleaseSafe", *cpu_flags, f"-femit-bin=build/mc{EXE}",
         "--dep", "fmt", "--dep", "lint", "--dep", "lsp", "--dep", "runtime", "--dep", "toml", "--dep", "packages",
@@ -270,7 +273,7 @@ def build(cpu=DEFAULT_CPU):
         f"-Mtoml_ext={toml_pkg}",
         "--dep", "toml", f"-Mpackages={ROOT / 'src' / 'packages' / 'packages.zig'}",
         f"-Mruntime={BUILD_DIR / 'runtime_embed.zig'}",
-        str(driver_renamed), *include_flags, "-lc", *TCC_LIBS,
+        str(driver_renamed), *manifest, *include_flags, "-lc", *TCC_LIBS,
     ])
 
 

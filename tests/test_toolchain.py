@@ -132,6 +132,7 @@ def smoke_test():
         package_kind_test(tmp)
         package_init_test(tmp)
         package_dependency_test(tmp)
+        long_path_test(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -315,6 +316,55 @@ def package_long_path_test(tmp, url, short_lock):
     # Python's rmtree may trip over the deep checkout; clean it up with the
     # extended-length prefix so the temp directory removal does not.
     shutil.rmtree("\\\\?\\" + str(base), ignore_errors=True)
+
+
+def long_paths_enabled():
+    """Windows' system-wide LongPathsEnabled switch (registry/group policy)."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
+
+
+def long_path_test(tmp):
+    """Windows: mc.exe carries a longPathAware manifest, so `mc build`/`mc run`
+    compile sources and headers whose full path is over MAX_PATH (260). The
+    compile itself needs LongPathsEnabled=1, so it is skipped without it."""
+    if not IS_WINDOWS:
+        return
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    assert b"<longPathAware" in mc_bin.read_bytes(), "mc.exe has no longPathAware manifest"
+    if not long_paths_enabled():
+        print("skip: long-path compile test (LongPathsEnabled is not 1)")
+        return
+    # The project root stays short (a process cwd cannot pass MAX_PATH);
+    # only the files inside it are deep.
+    proj = tmp / "long-path"
+    deep = Path("d" * 100) / ("e" * 100)
+    src, inc = proj / "src" / deep, proj / "include" / deep
+    src.mkdir(parents=True)
+    inc.mkdir(parents=True)
+    (proj / "mc.toml").write_text(f'[project]\nname = "deep"\n\n[build]\ninclude_dirs = ["include/{deep.as_posix()}"]\n')
+    (inc / "answer.h").write_text("#define ANSWER 40\n")
+    (src / "local.h").write_text("#define EXTRA 2\n")
+    main_c = src / "main.c"
+    main_c.write_text('#include "answer.h"\n#include "local.h"\nint main(void) { return ANSWER + EXTRA; }\n')
+    assert len(str(main_c)) > 260 and len(str(inc / "answer.h")) > 260, len(str(main_c))
+
+    def mc(*a):
+        return subprocess.run([str(mc_bin), *a], cwd=proj, capture_output=True, text=True)
+
+    res = mc("build")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert subprocess.run([str(proj / "bin" / "deep.exe")]).returncode == 42
+    res = mc("run")
+    assert res.returncode == 42, res.stdout + res.stderr
+    # Passthrough mode hands the deep paths straight to tcc.
+    res = mc("build", "-I", str(inc), str(main_c), "-o", str(proj / "direct.exe"))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert subprocess.run([str(proj / "direct.exe")]).returncode == 42
 
 
 def test_command_test(tmp):
