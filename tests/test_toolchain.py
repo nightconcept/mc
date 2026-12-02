@@ -142,6 +142,8 @@ def smoke_test():
         lint_test(tmp)
         lint_compile_db_test(tmp)
         lsp_test(tmp)
+        tcc_keywords_test()
+        lsp_tcc_upstream_test(tmp)
         lsp_navigation_test(tmp)
         lsp_format_test(tmp)
         lsp_args_test(tmp)
@@ -1126,6 +1128,140 @@ def lsp_test(tmp):
     finally:
         if client.proc.poll() is None:
             client.proc.kill()
+
+
+def tcc_keywords_test():
+    """The LSP's keyword list (csyntax.tcc_keywords) is exactly the keyword
+    section of the pinned tcc's tcctok.h, plus `_Noreturn`."""
+    tcctok = (package_dir("tinycc") / "src" / "tcctok.h").read_text()
+    section = tcctok.split("/* keywords */", 1)[1].split("/* the following are not keywords", 1)[0]
+    tcc = set(re.findall(r'DEF\(\w+, "(\w+)"\)', section)) | {"_Noreturn"}
+    csyntax = (ROOT / "src" / "lsp" / "csyntax.zig").read_text()
+    block = csyntax.split("pub const tcc_keywords = [_][]const u8{", 1)[1].split("};", 1)[0]
+    lsp = set(re.findall(r'"(\w+)"', block))
+    assert lsp == tcc, f"keywords only in tcc: {sorted(tcc - lsp)}; only in the LSP: {sorted(lsp - tcc)}"
+    assert "typeof_unqual" in lsp and "__typeof_unqual__" in lsp and "_Optional" not in lsp
+
+
+def lsp_tcc_upstream_test(tmp):
+    """`mc lsp` and `mc run`/`mc test` on what the upstream tcc merge changed: typeof_unqual,
+    the new assignment/conversion diagnostics, and thread-local storage under -run."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "lsp_tcc_upstream"
+    (proj / "src").mkdir(parents=True)
+    (proj / "mc.toml").write_text('[project]\nname = "upstream"\n')
+    main_c = proj / "src" / "main.c"
+    text = (
+        "const int limit = 10;\n"  # 0
+        "typeof_unqual(limit) counter;\n"  # 1
+        "_Thread_local int tls_counter = 5;\n"  # 2
+        "__thread int tls_zero;\n"  # 3
+        "struct P { const int x; int y; };\n"  # 4
+        "int pick(typeof_unqual(limit) a, __typeof_unqual__(limit) b) { return a + b; }\n"  # 5
+        "int main(void) {\n"  # 6
+        "    __typeof_unqual__(limit) local = 1;\n"  # 7
+        "    struct P p = {1, 2}, q = {3, 4};\n"  # 8
+        "    p = q;\n"  # 9
+        "    counter = local + pick(1, 2) + tls_counter + tls_zero + p.y;\n"  # 10
+        "    return counter;\n"  # 11
+        "}\n"  # 12
+        "double scale(void) {\n"  # 13
+        "    char buf[4];\n"  # 14
+        "    double d = buf;\n"  # 15
+        "    return d;\n"  # 16
+        "}\n"  # 17
+    )
+    main_c.write_text(text)
+    lines = text.split("\n")
+    uri = main_c.resolve().as_uri()
+
+    def span(r):
+        assert r["start"]["line"] == r["end"]["line"], r
+        return r["start"]["line"], lines[r["start"]["line"]][r["start"]["character"]:r["end"]["character"]]
+
+    client = LspClient([str(mc_bin), "lsp"], cwd=proj)
+    try:
+        init = client.request("initialize", {"processId": None, "rootUri": proj.resolve().as_uri(), "capabilities": {}})
+        legend = init["result"]["capabilities"]["semanticTokensProvider"]["legend"]
+        client.notify("initialized", {})
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": text}})
+
+        # The read-only warning underlines the struct written; the
+        # pointer->double error (in another function: the second pass finds
+        # it) the value, not the quoted 'char [4]'; thread-local variables
+        # compile as an object file without complaint.
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        got = sorted((d["severity"], *span(d["range"]), d["message"]) for d in diags)
+        assert got == [
+            (1, 15, "buf", "cannot convert 'char [4]' to 'double'"),
+            (2, 9, "p", "assignment of read-only location"),
+        ], diags
+
+        # typeof_unqual is a keyword (both spellings); the names it declares are indexed.
+        data = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["result"]["data"]
+        tokens, line, col = {}, 0, 0
+        for i in range(0, len(data), 5):
+            line += data[i]
+            col = col + data[i + 1] if data[i] == 0 else data[i + 1]
+            tokens[(line, col)] = (lines[line][col:col + data[i + 2]], legend["tokenTypes"][data[i + 3]])
+        assert tokens[(1, 0)] == ("typeof_unqual", "keyword"), tokens
+        assert tokens[(1, 21)] == ("counter", "variable"), tokens
+        assert tokens[(7, 4)] == ("__typeof_unqual__", "keyword"), tokens
+        assert tokens[(7, 29)] == ("local", "variable"), tokens
+        assert tokens[(10, 14)] == ("local", "variable"), tokens
+        assert tokens[(5, 30)] == ("a", "parameter"), tokens
+
+        symbols = client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})["result"]
+        counter = next(s for s in symbols if s["name"] == "counter")
+        assert counter["detail"] == "typeof_unqual(limit) counter", counter
+        at = lambda line, ch: {"textDocument": {"uri": uri}, "position": {"line": line, "character": ch}}
+        definition = client.request("textDocument/definition", at(10, 6))["result"]
+        assert [(d["range"]["start"]["line"], d["range"]["start"]["character"]) for d in definition] == [(1, 21)], definition
+        local = client.request("textDocument/definition", at(10, 16))["result"]
+        assert [(d["range"]["start"]["line"], d["range"]["start"]["character"]) for d in local] == [(7, 29)], local
+        hover = client.request("textDocument/hover", at(10, 16))["result"]
+        assert "__typeof_unqual__(limit) local" in hover["contents"]["value"], hover
+
+        # Completion offers both spellings; inlay hints name typeof_unqual parameters.
+        items = client.request("textDocument/completion", at(11, 4))["result"]["items"]
+        assert {"typeof_unqual", "__typeof_unqual__"} <= {i["label"] for i in items if i["kind"] == 14}, items
+        hints = client.request("textDocument/inlayHint", {
+            "textDocument": {"uri": uri}, "range": {"start": {"line": 10, "character": 0}, "end": {"line": 11, "character": 0}},
+        })["result"]
+        assert [(h["position"]["character"], h["label"]) for h in hints] == [(27, "a:"), (30, "b:")], hints
+
+        assert client.request("shutdown")["result"] is None
+        client.notify("exit")
+        assert client.proc.wait(timeout=10) == 0
+    finally:
+        if client.proc.poll() is None:
+            client.proc.kill()
+
+    # The thread-local variables are fine for `mc build`, but tcc's -run
+    # can't load them: `mc run` and `mc test` add a note to tcc's error.
+    main_c.write_text(
+        "#include <stdio.h>\n#include <mc/test.h>\n"
+        "static _Thread_local int calls;\n"
+        "int bump(void) { return ++calls; }\n"
+        "int main(void) { printf(\"%d\\n\", bump()); return 0; }\n"
+        "TEST(bumps) { EXPECT_EQ(bump(), 1); }\n"
+    )
+    subprocess.run([str(mc_bin), "build"], cwd=proj, check=True, capture_output=True)
+    res = subprocess.run([str(proj / "bin" / f"upstream{EXE}")], capture_output=True, text=True)
+    assert res.returncode == 0 and res.stdout.strip() == "1", res
+    res = subprocess.run([str(mc_bin), "run"], cwd=proj, capture_output=True, text=True)
+    assert res.returncode == 1, res
+    assert "thread-local storage not supported with -run" in res.stderr, res.stderr
+    assert "mc run: note: thread-local variables can't run in memory (tcc -run); build with `mc build` and run the binary" in res.stderr, res.stderr
+    single = subprocess.run([str(mc_bin), "run", str(main_c)], cwd=proj, capture_output=True, text=True)
+    assert single.returncode == 1 and f"build with `mc build {main_c}`" in single.stderr, single.stderr
+    res = subprocess.run([str(mc_bin), "test"], cwd=proj, capture_output=True, text=True)
+    assert res.returncode == 1, res
+    assert "note: mc test runs tests in memory (tcc -run), which can't load thread-local variables" in res.stdout, res.stdout
+    # No note when the program merely exits 1 (no thread-local variables).
+    main_c.write_text("int main(void) { return 1; }\n")
+    res = subprocess.run([str(mc_bin), "run"], cwd=proj, capture_output=True, text=True)
+    assert res.returncode == 1 and "note" not in res.stderr, res
 
 
 def lsp_navigation_test(tmp):
