@@ -16,7 +16,10 @@ distinct from the `mc build`/`mc run` CLI commands, which compile a
   `just ci` uses for the published release artifacts.
 - `just clean` — removes `build/`, `dist/`, `.mccache`, `.zig-cache`,
   `zig-out`
-- `just package` — runs `scripts/package.py`, copies `build/mc` into `dist/`.
+- `just package` — runs `scripts/package.py`, copies `build/mc` into `dist/`
+  together with `LICENSE-MIT`, `LICENSE-APACHE` and a generated
+  `THIRD_PARTY_NOTICES` (`scripts/notices.py`). `package.py --source` also
+  writes `dist/tinycc-src-<commit>.tar.gz` (see `docs/licensing.md`).
   Refuses a `-mcpu=native` build; override with `MC_PACKAGE_ALLOW_NATIVE=1`
   if you deliberately want a host-only binary in `dist/`.
 - `just fetch-tools [version]` — installs the Zig toolchain via
