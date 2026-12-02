@@ -6,6 +6,7 @@
 const std = @import("std");
 const toml = @import("toml");
 const fmt_pkg = @import("fmt"); // for findTool
+pub const compdb = @import("compdb.zig");
 
 const DEFAULT_CHECKS =
     "-*, bugprone-*, clang-analyzer-*, readability-*, " ++
@@ -18,6 +19,9 @@ pub const RunArgs = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     environ_map: ?*const std.process.Environ.Map = null,
+    /// The project's compile flags. When set, `run` writes
+    /// `.mccache/compile_commands.json` from it before running clang-tidy.
+    compile_db: ?compdb.CompileDb = null,
 };
 
 /// Entry point called by mc.zig for the clang-tidy semantic pass.
@@ -46,12 +50,9 @@ pub fn run(ra: RunArgs) !u8 {
     };
     defer alloc.free(clang_tidy);
 
-    const db_arg: ?[]const u8 = blk: {
-        const db = try std.fs.path.join(alloc, &.{ ra.project_root, ".mccache", "compile_commands.json" });
-        defer alloc.free(db);
-        std.Io.Dir.cwd().access(ra.io, db, .{}) catch break :blk null;
-        break :blk try std.fs.path.join(alloc, &.{ ra.project_root, ".mccache" });
-    };
+    // clang-tidy reads the project's flags from `-p <dir>`; without a
+    // project it gets `--` (no flags).
+    const db_arg: ?[]const u8 = if (ra.compile_db) |db| try compdb.write(ra.io, alloc, ra.project_root, db) else null;
     defer if (db_arg) |d| alloc.free(d);
 
     var exit_code: u8 = 0;
@@ -293,4 +294,8 @@ fn levelColor(level: []const u8) []const u8 {
     if (std.mem.eql(u8, level, "warning"))
         return "\x1b[1;33m";
     return "\x1b[2m";
+}
+
+test {
+    _ = compdb;
 }

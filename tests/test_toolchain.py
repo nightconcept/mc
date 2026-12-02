@@ -31,7 +31,15 @@ def zig_unit_tests():
         f"-Mruntime={BUILD_DIR / 'runtime_embed.zig'}",
         "-lc",
     ])
-    # Tests only run for the root module, so the lsp package gets its own run.
+    # Tests only run for the root module, so the lint and lsp packages get
+    # their own runs.
+    run([
+        ZIG, "test",
+        "--dep", "toml", "--dep", "fmt", f"-Mroot={ROOT / 'src' / 'lint' / 'lint.zig'}",
+        "--dep", "toml", f"-Mfmt={ROOT / 'src' / 'fmt' / 'format.zig'}",
+        "--dep", "toml=toml_ext", f"-Mtoml={ROOT / 'src' / 'toml' / 'toml.zig'}",
+        f"-Mtoml_ext={toml_pkg}",
+    ])
     run([
         ZIG, "test",
         "--dep", "toml", "--dep", "fmt", "--dep", "packages", f"-Mroot={ROOT / 'src' / 'lsp' / 'lsp.zig'}",
@@ -122,6 +130,7 @@ def smoke_test():
 
         fmt_test(tmp)
         lint_test(tmp)
+        lint_compile_db_test(tmp)
         lsp_test(tmp)
         lsp_navigation_test(tmp)
         lsp_format_test(tmp)
@@ -691,6 +700,36 @@ def lint_test(tmp):
     (lint_dir / "mc.toml").write_text('[project]\nname = "lint_test"\n\n[lint]\nchecks = "readability-magic-numbers"\n')
     res = subprocess.run([str(mc_bin), "lint", str(bad_lint_c)], cwd=lint_dir, capture_output=True, text=True)
     assert "readability-magic-numbers" in res.stderr, f"mc lint with mc.toml [lint] checks failed: {res.stderr!r}"
+
+
+def lint_compile_db_test(tmp):
+    """`mc lint` in a project writes .mccache/compile_commands.json with the
+    mc.toml include dirs and defines, and points clang-tidy at it."""
+    import json
+
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "lint_compile_db_test"
+    (proj / "include").mkdir(parents=True)
+    (proj / "include" / "hdr.h").write_text("#define VAL 42\n")
+    (proj / "src").mkdir()
+    (proj / "src" / "util.c").write_text("int util(void) { return 1; }\n")
+    (proj / "tools").mkdir()
+    (proj / "tools" / "gen.c").write_text("int main(void) { return 0; }\n")
+    (proj / "mc.toml").write_text(
+        '[project]\nname = "lintdb"\n\n[build]\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
+        '\n[lint]\nchecks = "-*,bugprone-*"\n'
+    )
+
+    subprocess.run([str(mc_bin), "lint", str(Path("tools") / "gen.c")], cwd=proj, check=True)
+
+    cc_json = proj / ".mccache" / "compile_commands.json"
+    assert cc_json.exists(), "mc lint did not write .mccache/compile_commands.json"
+    data = json.loads(cc_json.read_text())
+    files = sorted(Path(entry["file"]).name for entry in data)
+    assert files == ["gen.c", "util.c"], f"compile_commands.json files: {files!r}"
+    cmd = data[0]["command"]
+    for flag in ("-std=c99", "-Iinclude", "-DAPP_VER=1"):
+        assert flag in cmd, f"{flag} missing in compile_commands.json: {cmd!r}"
 
 
 class LspClient:

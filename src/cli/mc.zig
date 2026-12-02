@@ -149,6 +149,7 @@ fn run(init: std.process.Init) !u8 {
             .allocator = arena,
             .io = init.io,
             .environ_map = init.environ_map,
+            .compile_db = try lintCompileDb(arena, init.io, init.environ_map, project_root, plain_files.items),
         });
     }
 
@@ -672,6 +673,47 @@ pub fn dllSearchPath(arena: std.mem.Allocator, env: *const std.process.Environ.M
 }
 
 extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) c_int;
+
+/// The compile database `mc lint` writes for clang-tidy: the linted files
+/// plus the project's `[build]` sources and locked package sources, with
+/// `[build]` include dirs and defines and package include roots. Null outside
+/// a project (no readable `mc.toml`): clang-tidy then runs without flags.
+fn lintCompileDb(
+    arena: std.mem.Allocator,
+    io: Io,
+    env: *const std.process.Environ.Map,
+    project_root: []const u8,
+    files: []const []const u8,
+) !?lint_pkg.compdb.CompileDb {
+    const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
+    const toml_src = Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited) catch return null;
+    // Arena-owned and returned to the caller, so never deinit'ed here.
+    const doc = toml_pkg.parse(toml_src, arena) catch return null;
+    const view: BuildView = .{ .child = doc.section("build"), .parent = null };
+    // Lint is advisory: an unresolvable lock just drops the package flags.
+    const graph: ?packages_pkg.ResolvedGraph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, false) catch null;
+
+    const cwd = try std.process.currentPathAlloc(io, arena);
+    var sources: std.ArrayList([]const u8) = .empty;
+    for (files) |f| try sources.append(arena, try std.fs.path.resolve(arena, &.{ cwd, f }));
+    var project_sources: std.ArrayList([]const u8) = .empty;
+    try collectSources(arena, io, project_root, view, &project_sources);
+    if (graph) |g| try project_sources.appendSlice(arena, g.sources);
+    next: for (project_sources.items) |src| {
+        const abs = try std.fs.path.resolve(arena, &.{src});
+        for (sources.items) |have| if (std.mem.eql(u8, have, abs)) continue :next;
+        try sources.append(arena, abs);
+    }
+
+    var include_dirs: std.ArrayList([]const u8) = .empty;
+    if (view.getArray("include_dirs")) |dirs| try include_dirs.appendSlice(arena, dirs);
+    if (graph) |g| try include_dirs.appendSlice(arena, g.include_dirs);
+    return .{
+        .sources = sources.items,
+        .include_dirs = include_dirs.items,
+        .defines = view.getArray("defines") orelse &.{},
+    };
+}
 
 /// Resolve `sources` patterns from `view` (default: `src/**/*.c`). Test
 /// sources (`*.test.c`) are never part of a build, even when a pattern or

@@ -24,6 +24,16 @@ mc lint [--syntax-only] file.c
 - `--syntax-only` skips the clang-tidy pass and only runs the syntax gate.
 - Via `just`: `just lint <file>` (requires `just build` first).
 
+## Compile database
+
+Inside a project (an `mc.toml` above the current directory), `mc lint`
+writes `.mccache/compile_commands.json` (`src/lint/compdb.zig`) before the
+clang-tidy pass and runs clang-tidy with `-p .mccache`, so it parses each
+file with the project's flags: `-std=c99`, `[build]` `include_dirs` and
+`defines`, and the include roots of locked packages. The database lists the
+linted files plus the `[build]` sources and locked package sources. Outside
+a project clang-tidy runs with no flags (`--`).
+
 ## Notes
 
 - Diagnostic formatting is adapted from DonIsaac/zlint's `src/Error.zig`
