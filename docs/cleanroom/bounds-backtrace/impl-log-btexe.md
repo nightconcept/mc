@@ -230,3 +230,34 @@ Makefile, which I may not read; `linux_btexe_shared_test` and
 | Windows 11 x64 | ok | 23/23 ok | 120/120 (25 skipped) | ok |
 | Linux x86_64 (WSL Debian, fresh clone) | ok | all ok (incl. `linux_btexe_shared_test`) | 127/127 (18 skipped) | ok |
 | macOS arm64/x86_64, Linux arm64 | not run (clang syntax/compile check only) | | | |
+
+## Follow-up: macOS arm64 CI failure (worktree `D:/git/mc-wt/btexe-mac`, branch `wip/btexe-mac` from `dev/0.1.0` fe60c02)
+
+Symptom (CI log relayed by the orchestrator): `btexe_robust_test` printed
+the two expected lines for modes 0 and 1, then the process ended with
+status 255, no third report and no "survived". Diagnosis from the output
+alone: status 255 with stdout lost is the engine's own nested-fault guard
+(`_exit(255)` while holding the lock). So the walk of mode 1 (saved frame
+pointer `0x7ffffffff000`) read the junk record. On macOS arm64 the stack
+sits low (around 0x16f000000), so that pointer is aligned and above the
+current frame, and `mincore` evidently did not reject the unmapped page the
+way Linux does (ENOMEM).
+
+Change (`src/runtime/lib/bt/posix.c`, `mcbt_frame_readable`): on macOS a
+frame record is accepted only inside the current thread's stack,
+`[top - size, top - 16]` with `top = pthread_get_stackaddr_np(self)`,
+`size = pthread_get_stacksize_np(self)` (Apple `<pthread.h>`; plain field
+reads, no allocation, fine in a signal handler). Every frame the walk
+follows is on that stack (the handler runs on the faulting thread and walks
+the interrupted frames, not the alternate stack). Linux keeps the `mincore`
+probe: the orchestrator's suggestion `pthread_getattr_np` reads
+`/proc/self/maps` through stdio for the main thread, which is not safe in a
+signal handler and could allocate under the bounds checker. Known
+limitation: on macOS, code running on a custom stack (coroutines, fibers)
+gets its walk cut at the first frame record outside the pthread stack.
+
+Verification: compiled for aarch64/x86_64 macOS and Linux with `zig cc`
+(`-Wall -Wextra`, clean). Run: Windows `test_runtime.py` 23/23; Linux
+(fresh WSL clone) `test_runtime.py` all ok (21 tests). macOS still not run here.
+Access: same rules; nothing outside my own sources, tests and the CI text
+quoted by the orchestrator was consulted.
