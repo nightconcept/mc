@@ -186,6 +186,8 @@ const Engine = struct {
     macros: std.ArrayList(Macro) = .empty,
     /// Parsing a macro body: its `eod` ends the input.
     in_macro: bool = false,
+    /// Directly inside an `extern "C" {` block: the level of its line.
+    extern_outer: ?u32 = null,
     /// Comment lines waiting for the level of the next code line.
     pending: std.ArrayList(u32) = .empty,
     /// Parser cursor.
@@ -452,7 +454,10 @@ const Engine = struct {
         const inner: u32 = if (bk == .extern_c and !indent_extern) level else level + 1;
         const bidx = e.blocks.items.len;
         try e.blocks.append(e.arena, .{ .kind = bk, .open_line = open_line, .header_line = header_line });
+        const saved_extern = e.extern_outer;
+        e.extern_outer = if (bk == .extern_c) level else null;
         try e.blockBody(inner, ctx);
+        e.extern_outer = saved_extern;
         e.flushPending(inner);
         if (e.isP(e.i, "}")) {
             e.toks[e.i].role = .block_rbrace;
@@ -544,6 +549,9 @@ const Engine = struct {
 
     fn directive(e: *Engine, level: u32) Error!void {
         const start = e.i;
+        // In an `extern "C"` block, comments right before a directive keep
+        // the block's own level (clang-format does not indent them).
+        if (e.extern_outer) |outer| e.flushPending(outer);
         const word = if (e.kind(start + 1) == .ident) e.text(start + 1) else "";
         if (!e.in_macro and std.mem.eql(u8, word, "define") and try e.defineDirective(start, level)) return;
         const is_if = std.mem.startsWith(u8, word, "if");
@@ -1608,6 +1616,10 @@ const Engine = struct {
             if (l.verbatim or l.kind != .code or l.joined) return false;
         }
         const w = e.joinedWidth(a, b) orelse return false;
+        // A braced list with a trailing comma always breaks.
+        for (e.lines.items[a].first..e.lines.items[b].end) |k| {
+            if (e.toks[k].role == .braced_rbrace) if (e.prevCode(e.lines.items[a].first, @intCast(k))) |pc| if (e.isP(pc, ",")) return false;
+        }
         const limit = e.style.column_limit;
         return limit == 0 or e.indentOf(e.lines.items[a]) + w <= limit;
     }
@@ -1794,6 +1806,7 @@ const Engine = struct {
             if (t.t.isComment() and std.mem.indexOfScalar(u8, e.text(k), '\n') != null) multi_line = true;
         }
         if (e.kind(first) == .block_comment and end > first + 1 and std.mem.indexOfScalar(u8, e.text(first), '\n') != null) multi_line = true;
+        if (last == li and !multi_line and l.kind == .code and e.layoutTrailingCommaList(first, end, indent)) return;
         const width = e.joinedWidth(li, last);
         const fits = width != null and (e.style.column_limit == 0 or indent + width.? <= e.style.column_limit);
         if (!must_break and !multi_line and fits) return;
@@ -1833,6 +1846,116 @@ const Engine = struct {
             cur += textWidth(e.text(k));
         }
         if (over) e.overflow += 1;
+    }
+
+    /// A braced list ending in a trailing comma (`{a, b, c,}`) breaks after
+    /// its `{` and before its `}`: its items go one per line, or in columns
+    /// when there are at least five simple ones (clang-format's
+    /// CommaSeparatedList). Returns false, changing nothing, for a line this
+    /// does not handle.
+    fn layoutTrailingCommaList(e: *Engine, first: u32, end: u32, indent: u32) bool {
+        const s = e.style;
+        if (!s.cpp11_braced_list_style) return false;
+        // The first braced list at the top of the statement.
+        var open: ?u32 = null;
+        var depth: u32 = 0;
+        var k = first;
+        while (k < end) : (k += 1) {
+            if (e.isP(k, "(") or e.isP(k, "[")) depth += 1;
+            if (e.isP(k, ")") or e.isP(k, "]")) depth -|= 1;
+            if (depth == 0 and e.toks[k].role == .braced_lbrace) {
+                open = k;
+                break;
+            }
+        }
+        const b = open orelse return false;
+        var close: ?u32 = null;
+        depth = 0;
+        k = b;
+        while (k < end) : (k += 1) {
+            if (e.toks[k].t.kind == .line_comment) return false;
+            if (std.mem.indexOfScalar(u8, e.text(k), '\n') != null) return false;
+            if (e.isP(k, "{")) depth += 1;
+            if (e.isP(k, "}")) {
+                depth -= 1;
+                if (depth == 0) {
+                    close = k;
+                    break;
+                }
+            }
+        }
+        const c = close orelse return false;
+        const last_item = e.prevCode(b, c) orelse return false;
+        if (!e.isP(last_item, ",") or last_item == b) return false;
+        for (first..b) |j| if (e.toks[j].t.kind == .line_comment or std.mem.indexOfScalar(u8, e.text(@intCast(j)), '\n') != null) return false;
+        for (c + 1..end) |j| if (e.toks[j].t.kind == .line_comment and j + 1 < end and e.kind(@intCast(j + 1)) != .eod) return false;
+
+        // Items: [start, comma] at the list's top level.
+        var starts: std.ArrayList(u32) = .empty;
+        var widths: std.ArrayList(u32) = .empty;
+        var plain_items = true;
+        depth = 0;
+        var item_start = b + 1;
+        var w: u32 = 0;
+        k = b + 1;
+        while (k < c) : (k += 1) {
+            if (e.isComment(k) or e.isP(k, "{")) plain_items = false;
+            if (e.isP(k, "(") or e.isP(k, "[") or e.isP(k, "{")) depth += 1;
+            if (e.isP(k, ")") or e.isP(k, "]") or e.isP(k, "}")) depth -|= 1;
+            if (k > item_start) w += e.toks[k].sp;
+            w += textWidth(e.text(k));
+            if (depth == 0 and e.isP(k, ",")) {
+                starts.append(e.arena, item_start) catch return false;
+                widths.append(e.arena, w) catch return false;
+                item_start = k + 1;
+                w = 0;
+            }
+        }
+        const n = starts.items.len;
+        const row_indent = indent + s.continuation_indent_width;
+        const limit = if (s.column_limit == 0) std.math.maxInt(u32) else s.column_limit;
+        // Columns: from the most that fit down, the fewest that need no
+        // more rows (clang-format's getColumnFormat).
+        var columns: usize = 1;
+        if (plain_items and n >= 5) {
+            const max_cols = @max(1, @min(n, limit / 3));
+            var best_rows: usize = std.math.maxInt(usize);
+            var cols = max_cols;
+            while (cols > 1) : (cols -= 1) {
+                var total: u32 = @intCast(cols - 1);
+                for (0..cols) |col| {
+                    var cw: u32 = 0;
+                    var i = col;
+                    while (i < n) : (i += cols) cw = @max(cw, widths.items[i]);
+                    total += cw;
+                }
+                if (total > limit or row_indent + total > limit) continue;
+                const rows = (n + cols - 1) / cols;
+                if (rows > best_rows) break;
+                best_rows = rows;
+                columns = cols;
+            }
+        }
+        var col_width: std.ArrayList(u32) = .empty;
+        for (0..columns) |col| {
+            var cw: u32 = 0;
+            var i = col;
+            while (i < n) : (i += columns) cw = @max(cw, widths.items[i]);
+            col_width.append(e.arena, cw) catch return false;
+        }
+        for (starts.items, 0..) |st, i| {
+            const t = &e.toks[st];
+            if (i % columns == 0) {
+                t.nl = @max(1, @min(t.t.nl_before, s.max_empty_lines_to_keep + 1));
+                t.sp = row_indent;
+            } else {
+                t.nl = 0;
+                t.sp = 1 + col_width.items[(i - 1) % columns] - widths.items[i - 1];
+            }
+        }
+        e.toks[c].nl = 1;
+        e.toks[c].sp = indent;
+        return true;
     }
 
     /// A line break before `k` that formatting keeps even when the line
