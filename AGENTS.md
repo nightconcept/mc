@@ -75,12 +75,12 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Fixed mc output overwriting earlier text when stdout/stderr is redirected to a file: all terminal I/O goes through the new streaming `stdio` module, enforced by a source check.
 - Brought `mc lsp` and the CLI along with the TinyCC update: one keyword list checked against tcctok.h (typeof_unqual, typeof/_Atomic locals), narrowed read-only/conversion diagnostics, and a thread-local note for `mc run`/`mc test`.
 - Merged 48 upstream TinyCC commits into the fork (upstream PT_GNU_STACK replaces ours; typeof_unqual, stricter qualifier checks, Windows TLS and linker-symbol fixes); legacy suite now 120 (Windows) / 127 (Linux).
 - Added the native `mc fmt` engine (phase 1): reads `.clang-format` with `[fmt]` overriding per key, token-equivalence safety check, also used by `mc lsp`.
 - Fixed attributes being dropped after glibc < 2.43 system headers (sys/cdefs.h shim), aarch64 strong CAS running relaxed (fork atomic.S), and macOS SDK headers shadowing tcc's (fork include order).
 - Replaced TinyCC's unlicensed runtime objects and standard headers with clean-room MIT code (spec, isolated implementer, independent similarity review; record in docs/cleanroom/runtime).
-- Polished the CLI: one shared help format for every command, grouped `mc --help`, `mc help <cmd>`, usage errors exit 2 with a hint, and "did you mean" for misspelled commands.
 
 ## Engineering Standards
 

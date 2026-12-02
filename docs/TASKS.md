@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Fixed mc output overwriting earlier text when stdout/stderr is redirected to a file: all terminal I/O goes through the new streaming `stdio` module, enforced by a source check.
 - [x] Brought `mc lsp` and the CLI along with the TinyCC update: one keyword list checked against tcctok.h (typeof_unqual, typeof/_Atomic locals), narrowed read-only/conversion diagnostics, and a thread-local note for `mc run`/`mc test`.
 - [x] Merged 48 upstream TinyCC commits into the fork (upstream PT_GNU_STACK replaces ours; typeof_unqual, stricter qualifier checks, Windows TLS and linker-symbol fixes); legacy suite now 120 (Windows) / 127 (Linux).
 - [x] Added the native `mc fmt` engine (phase 1): reads `.clang-format` with `[fmt]` overriding per key, token-equivalence safety check, also used by `mc lsp`.
