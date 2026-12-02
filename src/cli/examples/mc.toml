@@ -48,8 +48,11 @@ authors = []
 # IncludeBlocks                    = "Preserve"
 
 [lint]
-# Delete this entire [lint] block to use mc defaults (shown commented below).
+# Each key set here replaces the same key of the nearest .clang-tidy (see docs/lint.md).
+# Delete this entire [lint] block to use mc defaults.
 #
-# checks             = "-*, bugprone-*, clang-analyzer-*, readability-*, -bugprone-easily-swappable-parameters, -readability-identifier-length"
-# warnings_as_errors = ""
-# header_filter      = ".*"
+# checks             = "-*, clang-diagnostic-*, bugprone-*, cert-err33-c"  # globs, appended to mc's defaults
+# warnings_as_errors = true                                              # true, false, or globs
+#
+# [lint.check_options]
+# "readability-braces-around-statements.ShortStatementLines" = 2

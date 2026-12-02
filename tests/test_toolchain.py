@@ -1014,46 +1014,131 @@ def fmt_test(tmp):
 
 
 def lint_test(tmp):
-    """Test `mc lint` syntax gate, full clang-tidy pass, diagnostic formatting, and `mc.toml` [lint]."""
+    """`mc lint`: native checks, clang-tidy's output format, exit codes,
+    `.clang-tidy` and `[lint]` precedence, NOLINT, whole-project runs and
+    the MC_LINT_ENGINE=clang-tidy escape hatch."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     lint_dir = tmp / "lint_test"
-    lint_dir.mkdir(parents=True, exist_ok=True)
+    (lint_dir / "src").mkdir(parents=True, exist_ok=True)
+
+    def lint(*args, cwd=lint_dir, env=None):
+        full_env = None
+        if env:
+            full_env = os.environ.copy()
+            full_env.update(env)
+        return subprocess.run([str(mc_bin), "lint", *args], cwd=cwd, capture_output=True, text=True, env=full_env)
 
     clean_c = lint_dir / "clean.c"
     clean_c.write_text("int main(void) { return 0; }\n")
-
     invalid_c = lint_dir / "invalid.c"
     invalid_c.write_text("int main(void) { return 0 }\n")
-
-    bad_lint_c = lint_dir / "bad_lint.c"
-    bad_lint_c.write_text("int main(void) { char a[5]; a[10] = 0; return 0; }\n")
-
-    # --syntax-only checks
-    subprocess.run([str(mc_bin), "lint", "--syntax-only", str(clean_c)], cwd=lint_dir, check=True)
-    res = subprocess.run([str(mc_bin), "lint", "--syntax-only", str(invalid_c)], cwd=lint_dir, capture_output=True)
-    assert res.returncode != 0, "mc lint --syntax-only accepted invalid C syntax"
-
-    # Full clang-tidy pass on clean file
-    subprocess.run([str(mc_bin), "lint", str(clean_c)], cwd=lint_dir, check=True)
-
-    # Full clang-tidy pass on file with lint issues & verify diagnostic formatting
-    res = subprocess.run([str(mc_bin), "lint", str(bad_lint_c)], cwd=lint_dir, capture_output=True, text=True)
-    stderr = res.stderr
-    assert "warning[readability-magic-numbers]" in stderr or "warning[clang-analyzer-security.ArrayBound]" in stderr, (
-        f"mc lint output missing expected clang-tidy warnings: {stderr!r}"
+    bad_c = lint_dir / "bad.c"
+    bad_c.write_text(
+        "#define SQ(x) (x * x)\n"
+        "static int unused_fn(void) { return 1; }\n"
+        "int main(void) {\n"
+        "    int a = 2;\n"
+        "    if (a = 3) a++;\n"
+        "    if (a = 4) return SQ(a); // NOLINT(clang-diagnostic-parentheses)\n"
+        "    return 0;\n"
+        "}\n"
     )
-    assert "-->" in stderr, f"mc lint output missing diagnostic line pointer: {stderr!r}"
-    assert "|" in stderr, f"mc lint output missing snippet line formatting: {stderr!r}"
 
-    # Test mc.toml [lint] configuration
-    (lint_dir / "mc.toml").write_text('[project]\nname = "lint_test"\n\n[lint]\nchecks = "readability-magic-numbers"\n')
-    res = subprocess.run([str(mc_bin), "lint", str(bad_lint_c)], cwd=lint_dir, capture_output=True, text=True)
-    assert "readability-magic-numbers" in res.stderr, f"mc lint with mc.toml [lint] checks failed: {res.stderr!r}"
+    res = lint(str(clean_c))
+    assert res.returncode == 0 and res.stdout == "" and res.stderr == "", res
+
+    # A compile error is a clang-diagnostic-error finding, and fails.
+    res = lint("--syntax-only", str(invalid_c))
+    assert res.returncode == 1, res
+    assert "invalid.c:1:" in res.stdout and "error:" in res.stdout and "[clang-diagnostic-error]" in res.stdout, res
+
+    # Default checks: clang-tidy's format on stdout, the summary on stderr,
+    # warnings exit 0.
+    res = lint(str(bad_c))
+    assert res.returncode == 0, res
+    out = res.stdout.replace("\r\n", "\n")
+    assert f"{bad_c.name}:1:16: warning: macro argument should be enclosed in parentheses [bugprone-macro-parentheses]" in out, out
+    assert ":2:12: warning: unused function 'unused_fn' [clang-diagnostic-unused-function]" in out, out
+    assert ":5:11: warning: using the result of an assignment as a condition without parentheses [clang-diagnostic-parentheses]" in out, out
+    assert "    5 |     if (a = 3) a++;\n      |           ^\n" in out, out
+    assert ":6:" not in out, f"NOLINT(check) did not suppress: {out}"
+    assert "warnings generated." in res.stderr and "Suppressed 1 warnings (1 NOLINT)." in res.stderr, res.stderr
+
+    # .clang-tidy: Checks append to mc's defaults; WarningsAsErrors fails
+    # the run and marks the finding.
+    (lint_dir / "mc.toml").write_text('[project]\nname = "lint_test"\n')
+    (lint_dir / ".clang-tidy").write_text(
+        "Checks: '-clang-diagnostic-unused-function,readability-braces-around-statements'\n"
+        "WarningsAsErrors: 'clang-diagnostic-parentheses'\n"
+    )
+    res = lint(str(bad_c))
+    assert res.returncode == 1, res
+    assert "unused_fn" not in res.stdout, res.stdout
+    assert ":5:15: warning: statement should be inside braces [readability-braces-around-statements]" in res.stdout, res.stdout
+    assert ("error: using the result of an assignment as a condition without parentheses "
+            "[clang-diagnostic-parentheses,-warnings-as-errors]") in res.stdout, res.stdout
+    assert "and 1 error generated." in res.stderr, res.stderr
+
+    # [lint] in mc.toml overrides .clang-tidy key by key: its checks replace
+    # the file's Checks, its WarningsAsErrors is kept from .clang-tidy.
+    (lint_dir / "mc.toml").write_text('[project]\nname = "lint_test"\n\n[lint]\nchecks = ["-*", "clang-diagnostic-parentheses"]\n')
+    res = lint(str(bad_c))
+    assert res.returncode == 1, res
+    lines = [ln for ln in res.stdout.splitlines() if ": warning: " in ln or ": error: " in ln]
+    assert len(lines) == 1 and "[clang-diagnostic-parentheses,-warnings-as-errors]" in lines[0], res.stdout
+    (lint_dir / "mc.toml").write_text(
+        '[project]\nname = "lint_test"\n\n[lint]\nchecks = "-*,clang-diagnostic-parentheses,cert-err33-c,no-such-check"\n'
+        "warnings_as_errors = false\n"
+    )
+    res = lint(str(bad_c))
+    assert res.returncode == 0, res
+    assert "check 'no-such-check' is not implemented natively" in res.stderr, res.stderr
+    res = lint("--list-checks")
+    assert res.returncode == 0, res
+    assert "    cert-err33-c\n" in res.stdout.replace("\r\n", "\n") and "unused-function" not in res.stdout, res.stdout
+
+    # An unmatched NOLINTBEGIN is an error, as in clang-tidy.
+    nolint_c = lint_dir / "nolint.c"
+    nolint_c.write_text("// NOLINTBEGIN(clang-diagnostic-parentheses)\nint main(void) { return 0; }\n")
+    res = lint(str(nolint_c))
+    assert res.returncode == 1 and "[clang-tidy-nolint]" in res.stdout, res
+
+    # No files: the project's own sources (build sources, tests, headers).
+    (lint_dir / ".clang-tidy").unlink()
+    for f in (clean_c, invalid_c, bad_c, nolint_c):
+        f.unlink()
+    (lint_dir / "src" / "main.c").write_text("int main(void) { int x; if (x = 1) return 1; return 0; }\n")
+    (lint_dir / "src" / "util.h").write_text("#define TWICE(v) v + v\n")
+    (lint_dir / "mc.toml").write_text('[project]\nname = "lint_test"\n\n[build]\nsources = ["src/main.c"]\n')
+    res = lint()
+    assert res.returncode == 0, res
+    assert "main.c:1:" in res.stdout and "util.h:1:" in res.stdout, res.stdout
+    sub = lint(cwd=lint_dir / "src")
+    assert sub.returncode == 0 and "main.c:1:" in sub.stdout, sub
+
+    outside = tmp / "lint_no_project"
+    outside.mkdir(exist_ok=True)
+    res = lint(cwd=outside)
+    assert res.returncode == 1 and "no mc.toml found" in res.stderr, res
+    res = lint("--no-such-flag", cwd=outside)
+    assert res.returncode == 2, res
+
+    # The escape hatch runs clang-tidy with the same configuration.
+    if shutil.which("clang-tidy"):
+        (lint_dir / "mc.toml").write_text(
+            '[project]\nname = "lint_test"\n\n[build]\nsources = ["src/main.c"]\n\n'
+            '[lint]\nchecks = "-*,bugprone-assignment-in-if-condition"\nwarnings_as_errors = true\n'
+        )
+        res = lint(str(Path("src") / "main.c"), env={"MC_LINT_ENGINE": "clang-tidy"})
+        assert res.returncode == 1, res
+        assert "[bugprone-assignment-in-if-condition" in res.stdout + res.stderr, res
 
 
 def lint_compile_db_test(tmp):
-    """`mc lint` in a project writes .mccache/compile_commands.json with the
-    mc.toml include dirs and defines, and points clang-tidy at it."""
+    """With MC_LINT_ENGINE=clang-tidy in a project, `mc lint` writes
+    .mccache/compile_commands.json with the mc.toml include dirs and
+    defines, and points clang-tidy at it. The native engine compiles with
+    the same flags."""
     import json
 
     mc_bin = BUILD_DIR / f"mc{EXE}"
@@ -1061,7 +1146,7 @@ def lint_compile_db_test(tmp):
     (proj / "include").mkdir(parents=True)
     (proj / "include" / "hdr.h").write_text("#define VAL 42\n")
     (proj / "src").mkdir()
-    (proj / "src" / "util.c").write_text("int util(void) { return 1; }\n")
+    (proj / "src" / "util.c").write_text('#include "hdr.h"\nint util(void) { return VAL + APP_VER; }\n')
     (proj / "tools").mkdir()
     (proj / "tools" / "gen.c").write_text("int main(void) { return 0; }\n")
     (proj / "mc.toml").write_text(
@@ -1069,7 +1154,16 @@ def lint_compile_db_test(tmp):
         '\n[lint]\nchecks = "-*,bugprone-*"\n'
     )
 
-    subprocess.run([str(mc_bin), "lint", str(Path("tools") / "gen.c")], cwd=proj, check=True)
+    # Native: the include dir and define resolve (no clang-diagnostic-error).
+    res = subprocess.run([str(mc_bin), "lint", str(Path("src") / "util.c")], cwd=proj, capture_output=True, text=True)
+    assert res.returncode == 0 and "error" not in res.stdout, res
+    assert not (proj / ".mccache" / "compile_commands.json").exists(), "the native engine wrote a compile database"
+
+    if not shutil.which("clang-tidy"):
+        return
+    env = os.environ.copy()
+    env["MC_LINT_ENGINE"] = "clang-tidy"
+    subprocess.run([str(mc_bin), "lint", str(Path("tools") / "gen.c")], cwd=proj, check=True, env=env)
 
     cc_json = proj / ".mccache" / "compile_commands.json"
     assert cc_json.exists(), "mc lint did not write .mccache/compile_commands.json"

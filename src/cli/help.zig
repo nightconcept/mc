@@ -179,15 +179,22 @@ pub const commands = [_]Command{
     .{
         .name = "lint",
         .group = .quality,
-        .summary = "Check C files (syntax gate + clang-tidy)",
-        .usage = &.{"mc lint [--syntax-only] <file...>"},
-        .description = "Check C files: a tcc syntax gate, then clang-tidy with the project's flags.",
+        .summary = "Check C files (reads .clang-tidy)",
+        .usage = &.{ "mc lint [--syntax-only] [file...]", "mc lint --list-checks [file]" },
+        .description = "Compile each file with tcc (-Wall, the project's flags) and run mc's built-in checks, " ++
+            "configured by mc.toml [lint] laid over the nearest .clang-tidy. Findings print as " ++
+            "file:line:col: warning: message [check]; exits 1 when one is an error (WarningsAsErrors) " ++
+            "or a file does not compile. With no files, lints the project's sources, tests and headers. " ++
+            "// NOLINT, NOLINTNEXTLINE and NOLINTBEGIN/END silence findings. " ++
+            "MC_LINT_ENGINE=clang-tidy runs clang-tidy instead.",
         .options = &.{
-            .{ .flags = "--syntax-only", .text = "Run only the tcc syntax gate" },
+            .{ .flags = "--syntax-only", .text = "Only compile: report tcc's errors and warnings" },
+            .{ .flags = "--list-checks", .text = "Print the checks enabled for a file, and the configuration" },
         },
         .examples = &.{
-            "mc lint src/main.c",
-            "mc lint --syntax-only src/main.c src/util.c",
+            "mc lint",
+            "mc lint src/main.c src/util.c",
+            "mc lint --list-checks",
         },
     },
     .{

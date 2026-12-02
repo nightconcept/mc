@@ -120,47 +120,55 @@ fn run(init: std.process.Init) !u8 {
     }
 
     if (eql(sub, "lint")) {
-        if (unknownFlag(rest, &.{"--syntax-only"})) |a| return help.usageError(io, "lint", "unknown flag '{s}'", .{a});
+        if (unknownFlag(rest, &.{ "--syntax-only", "--list-checks" })) |a| return help.usageError(io, "lint", "unknown flag '{s}'", .{a});
         var syntax_only = false;
-        var files: std.ArrayList([:0]const u8) = .empty;
+        var list_checks = false;
+        var files: std.ArrayList([]const u8) = .empty;
         for (rest) |arg| {
             if (eql(arg, "--syntax-only")) {
                 syntax_only = true;
+            } else if (eql(arg, "--list-checks")) {
+                list_checks = true;
             } else {
                 try files.append(arena, arg);
             }
         }
-        if (files.items.len == 0) return help.usageError(io, "lint", "no files given", .{});
-
-        // tcc has no -fsyntax-only; -c -o <discard> parses and generates
-        // code without linking, which is the same gate intent.
-        const discard_obj = if (builtin.os.tag == .windows) "NUL" else "/dev/null";
-        const cache = try prepareRuntime(arena, io, init.environ_map);
-
-        var tcc_argv: std.ArrayList([:0]const u8) = .empty;
-        try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-B{s}", .{cache}, 0));
-        try tcc_argv.append(arena, "-c");
-        try tcc_argv.append(arena, "-o");
-        try tcc_argv.append(arena, discard_obj);
-        try tcc_argv.appendSlice(arena, files.items);
-
-        var argv_buf = try arena.alloc([*c]u8, tcc_argv.items.len + 1);
-        argv_buf[0] = @constCast(args[0].ptr);
-        for (tcc_argv.items, 1..) |arg, i| argv_buf[i] = @constCast(arg.ptr);
-        const syntax_rc = tcc_main(@intCast(argv_buf.len), argv_buf.ptr);
-        if (syntax_rc != 0) return @intCast(syntax_rc);
-        if (syntax_only) return 0;
-
         const project_root = try findProjectRoot(io, arena);
-        var plain_files: std.ArrayList([]const u8) = .empty;
-        for (files.items) |f| try plain_files.append(arena, f);
+        if (list_checks) {
+            if (files.items.len > 1) return help.usageError(io, "lint", "--list-checks takes at most one file", .{});
+            return lint_pkg.listChecks(io, arena, project_root, if (files.items.len == 1) files.items[0] else null);
+        }
+        const project = try lintProject(arena, io, init.environ_map, project_root);
+        if (files.items.len == 0) {
+            // The project's own sources: build sources, tests and headers.
+            if (project == null) {
+                _ = try requireManifest(io, arena, "lint");
+                return 1;
+            }
+            try lintProjectFiles(arena, io, project_root, &files);
+            if (files.items.len == 0) return commandError(io, "mc lint: the project has no C sources\n");
+        }
+
+        const cache = try prepareRuntime(arena, io, init.environ_map);
+        var compiler: LintCompiler = .{ .opts = .{
+            .runtime_dir = cache,
+            .include_dirs = if (project) |p| p.include_dirs else &.{},
+            .defines = if (project) |p| p.defines else &.{},
+            .io = io,
+            .warn_all = true,
+        } };
         return lint_pkg.run(.{
-            .files = plain_files.items,
+            .files = files.items,
             .project_root = project_root,
             .allocator = arena,
             .io = io,
             .environ_map = init.environ_map,
-            .compile_db = try lintCompileDb(arena, io, init.environ_map, project_root, plain_files.items),
+            .compiler = .{ .ctx = &compiler, .compile = LintCompiler.compile },
+            .syntax_only = syntax_only,
+            .compile_db = if (lint_pkg.engineFromEnv(init.environ_map) == .clang_tidy)
+                try lintCompileDb(arena, io, init.environ_map, project_root, files.items)
+            else
+                null,
         });
     }
 
@@ -830,6 +838,96 @@ pub fn dllSearchPath(arena: std.mem.Allocator, env: *const std.process.Environ.M
 }
 
 extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) c_int;
+
+/// `mc lint`'s compile pass: the file through libtcc with `-Wall` and the
+/// project's flags (the language server's diagnostics code), as
+/// `clang-diagnostic-*` findings. Warnings from included headers are left
+/// out: each file reports its own.
+const LintCompiler = struct {
+    opts: lsp_pkg.diagnostics.CompileOptions,
+
+    fn compile(ctx: *anyopaque, arena: std.mem.Allocator, path: []const u8, text: []const u8) anyerror!lint_pkg.Compiled {
+        const self: *LintCompiler = @ptrCast(@alignCast(ctx));
+        // `check` also probes which preprocessor branches are taken, so the
+        // native checks skip inactive code as clang-tidy does.
+        const result = try lsp_pkg.diagnostics.check(arena, self.opts, path, text, null);
+        const inactive = try arena.alloc(lint_pkg.LineRange, result.inactive.len);
+        for (result.inactive, inactive) |r, *o| o.* = .{ .first = r.start_line, .last = r.end_line };
+        var out: std.ArrayList(lint_pkg.CompileDiag) = .empty;
+        for (result.diagnostics) |d| {
+            if (d.severity == .warning and std.mem.startsWith(u8, d.message, "In included file ")) continue;
+            const span = try lsp_pkg.diagnostics.narrow(arena, text, d.line, d.message);
+            try out.append(arena, .{
+                .line = d.line,
+                .column = if (span) |s| s.start + 1 else null,
+                .severity = if (d.severity == .@"error") .@"error" else .warning,
+                .message = d.message,
+            });
+        }
+        return .{ .diags = out.items, .inactive = inactive };
+    }
+};
+
+const LintProject = struct {
+    /// Absolute, for tcc.
+    include_dirs: []const []const u8,
+    defines: []const []const u8,
+};
+
+/// The flags `mc lint` compiles with: `[build]` include dirs and defines
+/// plus locked package include roots. Null outside a project.
+fn lintProject(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, project_root: []const u8) !?LintProject {
+    const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
+    const toml_src = Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited) catch return null;
+    const doc = toml_pkg.parse(toml_src, arena) catch return null;
+    const view: BuildView = .{ .child = doc.section("build"), .parent = null };
+    // Lint is advisory: an unresolvable lock just drops the package flags.
+    const graph: ?packages_pkg.ResolvedGraph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, false) catch null;
+    var include_dirs: std.ArrayList([]const u8) = .empty;
+    if (view.getArray("include_dirs")) |dirs| for (dirs) |d| {
+        try include_dirs.append(arena, try std.fs.path.resolve(arena, &.{ project_root, d }));
+    };
+    if (graph) |g| for (g.include_dirs) |d| {
+        try include_dirs.append(arena, try std.fs.path.resolve(arena, &.{ project_root, d }));
+    };
+    return .{ .include_dirs = include_dirs.items, .defines = view.getArray("defines") orelse &.{} };
+}
+
+/// What `mc lint` with no files lints: the project's build sources, its
+/// tests (`[test] sources`, else every `*.test.c`) and every `*.h` in it,
+/// skipping hidden directories, `node_modules` and the root `bin/`.
+/// Paths are relative to the current directory, sorted.
+fn lintProjectFiles(arena: std.mem.Allocator, io: Io, project_root: []const u8, out: *std.ArrayList([]const u8)) !void {
+    const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
+    const toml_src = try Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited);
+    const doc = toml_pkg.parse(toml_src, arena) catch return;
+    const view: BuildView = .{ .child = doc.section("build"), .parent = null };
+    var found: std.ArrayList([]const u8) = .empty;
+    try collectSources(arena, io, project_root, view, &found);
+    const test_sec = doc.section("test");
+    if (if (test_sec) |t| t.getArray("sources") else null) |patterns| {
+        for (patterns) |pat| try resolveSourcePattern(arena, io, project_root, pat, .include_tests, &found);
+    } else {
+        try walkSources(arena, io, project_root, true, ".test.c", .include_tests, &found);
+    }
+    try walkSources(arena, io, project_root, true, ".h", .include_tests, &found);
+
+    const cwd = try std.process.currentPathAlloc(io, arena);
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    for (found.items) |f| {
+        const abs = try std.fs.path.resolve(arena, &.{ cwd, f });
+        if ((try seen.getOrPut(arena, abs)).found_existing) continue;
+        // Globs can name files that don't exist; skip those quietly.
+        Io.Dir.cwd().access(io, abs, .{}) catch continue;
+        const rel = try std.fs.path.relative(arena, cwd, null, cwd, abs);
+        try out.append(arena, if (rel.len == 0 or std.fs.path.isAbsolute(rel)) abs else rel);
+    }
+    std.mem.sort([]const u8, out.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+}
 
 /// The compile database `mc lint` writes for clang-tidy: the linted files
 /// plus the project's `[build]` sources and locked package sources, with

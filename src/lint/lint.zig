@@ -1,302 +1,304 @@
-//! mc lint (semantic pass) — Run clang-tidy and reformat diagnostics.
-//! Diagnostic output formatting inspired by DonIsaac/zlint (MIT License)
-//! https://github.com/DonIsaac/zlint
-//! Adapted for C/clang-tidy diagnostics. Original: src/Error.zig, MIT © Don Isaac.
+//! mc lint — C checks built into mc, configured like clang-tidy.
+//!
+//! Each file is compiled with tcc (`-Wall`; errors and warnings become
+//! `clang-diagnostic-*` findings) and run through the native checks
+//! (rules.zig), with the configuration of config.zig (`.clang-tidy`, then
+//! `[lint]` in mc.toml). Findings print in clang-tidy's format,
+//! `file:line:col: warning: message [check-name]`, to stdout.
+//!
+//! `MC_LINT_ENGINE=clang-tidy` runs the external clang-tidy instead, with
+//! the same resolved configuration, during the transition.
 
 const std = @import("std");
 const stdio = @import("stdio");
-const toml = @import("toml");
 const fmt_pkg = @import("fmt"); // for findTool
 pub const compdb = @import("compdb.zig");
+pub const config = @import("config.zig");
+pub const rules = @import("rules.zig");
+pub const engine = @import("engine.zig");
+pub const nolint = @import("nolint.zig");
+pub const source = @import("source.zig");
 
-const DEFAULT_CHECKS =
-    "-*, bugprone-*, clang-analyzer-*, readability-*, " ++
-    "-bugprone-easily-swappable-parameters, " ++
-    "-readability-identifier-length";
+pub const Finding = engine.Finding;
+pub const CompileDiag = engine.CompileDiag;
+pub const Compiled = engine.Compiled;
+pub const LineRange = engine.LineRange;
+
+/// Compiles one file for its diagnostics (tcc, provided by the CLI: the
+/// lint package does not link libtcc itself).
+pub const Compiler = struct {
+    ctx: *anyopaque,
+    compile: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, path: []const u8, text: []const u8) anyerror!Compiled,
+};
+
+pub const Engine = enum { native, clang_tidy };
+
+/// `MC_LINT_ENGINE=clang-tidy` selects the external clang-tidy; anything
+/// else (or nothing) the native checks.
+pub fn engineFromEnv(env: ?*const std.process.Environ.Map) Engine {
+    const e = env orelse return .native;
+    const v = e.get("MC_LINT_ENGINE") orelse return .native;
+    if (std.mem.eql(u8, v, "clang-tidy")) return .clang_tidy;
+    return .native;
+}
 
 pub const RunArgs = struct {
+    /// Files to lint, as given (or as found for a whole-project run).
     files: []const []const u8,
     project_root: []const u8,
     allocator: std.mem.Allocator,
     io: std.Io,
     environ_map: ?*const std.process.Environ.Map = null,
-    /// The project's compile flags. When set, `run` writes
-    /// `.mccache/compile_commands.json` from it before running clang-tidy.
+    compiler: ?Compiler = null,
+    /// Only compile (report `clang-diagnostic-*`), no native checks.
+    syntax_only: bool = false,
+    /// The project's compile flags, for clang-tidy (`MC_LINT_ENGINE`).
     compile_db: ?compdb.CompileDb = null,
 };
 
-/// Entry point called by mc.zig for the clang-tidy semantic pass.
-/// Returns exit code: 0 = clean, 1 = issues found or tool missing.
+/// Entry point called by mc.zig for `mc lint`. Returns the exit code: 0
+/// when no finding is an error, 1 otherwise (or when a file can't be read
+/// or clang-tidy is missing).
 pub fn run(ra: RunArgs) !u8 {
-    const alloc = ra.allocator;
+    if (engineFromEnv(ra.environ_map) == .clang_tidy and !ra.syntax_only) return runClangTidy(ra);
+    const arena = ra.allocator;
+    var out_buf: [8192]u8 = undefined;
+    var stdout = stdio.stdout(ra.io, &out_buf);
+    const out = &stdout.interface;
+    var err_buf: [1024]u8 = undefined;
+    var stderr = stdio.stderr(ra.io, &err_buf);
+    const err = &stderr.interface;
 
-    if (ra.files.len == 0) {
-        var buffer: [512]u8 = undefined;
-        var stderr = stdio.stderr(ra.io, &buffer);
-        try stderr.interface.writeAll("mc lint: no files specified\n");
-        try stderr.interface.flush();
-        return 1;
+    var msgs: config.Messages = .{ .arena = arena };
+    var warnings: u32 = 0;
+    var errors: u32 = 0;
+    var suppressed: u32 = 0;
+    var failed = false;
+    for (ra.files) |path| {
+        var file_arena: std.heap.ArenaAllocator = .init(arena);
+        defer file_arena.deinit();
+        const fa = file_arena.allocator();
+        const text = std.Io.Dir.cwd().readFileAlloc(ra.io, path, fa, .limited(64 << 20)) catch |e| {
+            try err.print("mc lint: cannot read {s}: {s}\n", .{ path, @errorName(e) });
+            failed = true;
+            continue;
+        };
+        var cfg = try config.resolve(ra.io, fa, rules.default_checks, ra.project_root, path, &msgs);
+        if (ra.syntax_only) cfg.checks = try config.GlobList.parse(fa, "-*,clang-diagnostic-*");
+        try noteUnknownChecks(&cfg, &msgs);
+        const compiled: Compiled = if (ra.compiler) |c| try c.compile(c.ctx, fa, path, text) else .{};
+        const r = try engine.lintTextWith(fa, path, text, &cfg, compiled, !ra.syntax_only);
+        for (r.findings) |f| {
+            try printFinding(out, path, r, f);
+            if (f.severity == .@"error") errors += 1 else warnings += 1;
+        }
+        suppressed += r.suppressed;
+        try out.flush();
     }
+    try out.flush();
+    for (msgs.notes.items) |n| try err.print("mc lint: note: {s}\n", .{n});
+    if (warnings + errors > 0) {
+        try err.print("{d} {s}", .{ warnings, if (warnings == 1) "warning" else "warnings" });
+        if (errors > 0) try err.print(" and {d} {s}", .{ errors, if (errors == 1) "error" else "errors" });
+        try err.writeAll(" generated.\n");
+    }
+    // clang-tidy says "warnings" even for one.
+    if (suppressed > 0) try err.print("Suppressed {d} warnings ({d} NOLINT).\n", .{ suppressed, suppressed });
+    try err.flush();
+    return if (errors > 0 or failed) 1 else 0;
+}
 
-    const cfg = try loadConfig(ra.io, ra.project_root, alloc);
-    defer alloc.free(cfg.checks);
-    defer alloc.free(cfg.header_filter);
+/// Checks named outright (no `*`) in the configuration that mc does not
+/// implement: one note each, so a `.clang-tidy` written for clang-tidy
+/// says what it is missing.
+fn noteUnknownChecks(cfg: *const config.Config, msgs: *config.Messages) !void {
+    for (cfg.checks.items) |g| {
+        if (!g.positive or std.mem.indexOfScalar(u8, g.pattern, '*') != null) continue;
+        if (rules.find(g.pattern) != null or std.mem.startsWith(u8, g.pattern, "clang-diagnostic-")) continue;
+        try msgs.add("check '{s}' is not implemented natively (MC_LINT_ENGINE=clang-tidy runs clang-tidy)", .{g.pattern});
+    }
+}
 
+/// `path:line:col: warning: message [check]`, then the source line and a
+/// caret under the column, as clang-tidy prints them.
+pub fn printFinding(w: *std.Io.Writer, path: []const u8, r: engine.Result, f: Finding) !void {
+    const lc = engine.lineCol(r, f.offset);
+    const check = if (f.severity == .@"error" and !std.mem.eql(u8, f.check, "clang-diagnostic-error") and !std.mem.eql(u8, f.check, "clang-tidy-nolint"))
+        try std.fmt.allocPrint(std.heap.page_allocator, "{s},-warnings-as-errors", .{f.check})
+    else
+        f.check;
+    defer if (check.ptr != f.check.ptr) std.heap.page_allocator.free(check);
+    try w.print("{s}:{d}:{d}: {s}: {s} [{s}]\n", .{ path, lc[0], lc[1], @tagName(f.severity), f.message, check });
+    const start = r.line_starts[lc[0] - 1];
+    var end = start;
+    while (end < r.text.len and r.text[end] != '\n') end += 1;
+    var line = r.text[start..end];
+    if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+    try w.print("{d:>5} | {s}\n      | ", .{ lc[0], line });
+    const col = @min(lc[1] - 1, line.len);
+    for (line[0..col]) |c| try w.writeByte(if (c == '\t') '\t' else ' ');
+    try w.writeAll("^\n");
+}
+
+/// `mc lint --list-checks [file]`: the native checks the configuration for
+/// `file` (default: a file in the current directory) enables, like
+/// clang-tidy's `--list-checks`.
+pub fn listChecks(io: std.Io, arena: std.mem.Allocator, project_root: []const u8, file: ?[]const u8) !u8 {
+    var msgs: config.Messages = .{ .arena = arena };
+    const p = file orelse try std.fs.path.join(arena, &.{ try std.process.currentPathAlloc(io, arena), "untitled.c" });
+    const cfg = try config.resolve(io, arena, rules.default_checks, project_root, p, &msgs);
+    try noteUnknownChecks(&cfg, &msgs);
+    var out_buf: [2048]u8 = undefined;
+    var stdout = stdio.stdout(io, &out_buf);
+    const out = &stdout.interface;
+    try out.writeAll("Enabled checks:\n");
+    for (rules.checks) |c| if (cfg.enabled(c.name)) try out.print("    {s}{s}\n", .{ c.name, if (cfg.isError(c.name)) " (error)" else "" });
+    if (cfg.enabled("clang-diagnostic-warning")) try out.writeAll("    clang-diagnostic-* (tcc's -Wall warnings)\n");
+    try out.writeAll("\nConfiguration:\n");
+    try out.print("    .clang-tidy: {s}\n", .{cfg.clang_tidy orelse "(none)"});
+    try out.print("    [lint] in mc.toml: {s}\n", .{if (cfg.has_lint_table) "yes" else "no"});
+    try out.print("    Checks: {s}\n", .{cfg.checks_text});
+    try out.print("    WarningsAsErrors: {s}\n", .{cfg.warnings_as_errors_text});
+    try out.flush();
+    if (msgs.notes.items.len > 0) {
+        var err_buf: [1024]u8 = undefined;
+        var stderr = stdio.stderr(io, &err_buf);
+        for (msgs.notes.items) |n| try stderr.interface.print("mc lint: note: {s}\n", .{n});
+        try stderr.interface.flush();
+    }
+    return 0;
+}
+
+/// Lint an editor buffer with the native checks only (the language server
+/// publishes tcc's diagnostics itself). `path` may be null for an unsaved
+/// buffer; the project's configuration applies then.
+pub fn lintBuffer(io: std.Io, arena: std.mem.Allocator, project_root: []const u8, path: ?[]const u8, text: []const u8, inactive: []const LineRange) !engine.Result {
+    var msgs: config.Messages = .{ .arena = arena };
+    const p = path orelse try std.fs.path.join(arena, &.{ project_root, "untitled.c" });
+    const cfg = try config.resolve(io, arena, rules.default_checks, project_root, p, &msgs);
+    return engine.lintText(arena, p, text, &cfg, .{ .inactive = inactive });
+}
+
+/// End offset of the token a finding points at (for editor ranges).
+pub fn findingEnd(text: []const u8, offset: u32) u32 {
+    var e = offset;
+    const isIdent = struct {
+        fn f(c: u8) bool {
+            return std.ascii.isAlphanumeric(c) or c == '_' or c == '$' or c >= 0x80;
+        }
+    }.f;
+    if (e < text.len and isIdent(text[e])) {
+        while (e < text.len and isIdent(text[e])) e += 1;
+        return e;
+    }
+    if (e < text.len and text[e] != '\n' and text[e] != '\r') e += 1;
+    return e;
+}
+
+// ── MC_LINT_ENGINE=clang-tidy ───────────────────────────────────────────────
+
+fn runClangTidy(ra: RunArgs) !u8 {
+    const alloc = ra.allocator;
+    var err_buf: [512]u8 = undefined;
+    var stderr = stdio.stderr(ra.io, &err_buf);
     const clang_tidy = fmt_pkg.findTool(ra.io, "clang-tidy", alloc, ra.environ_map) catch {
-        var buffer: [512]u8 = undefined;
-        var stderr = stdio.stderr(ra.io, &buffer);
-        try stderr.interface.writeAll("mc lint: clang-tidy not found on PATH or .tools/\nRun: just fetch-tools\n");
+        try stderr.interface.writeAll("mc lint: clang-tidy not found on PATH or .tools/ (MC_LINT_ENGINE=clang-tidy)\nRun: just fetch-tools\n");
         try stderr.interface.flush();
         return 1;
     };
-    defer alloc.free(clang_tidy);
-
     // clang-tidy reads the project's flags from `-p <dir>`; without a
     // project it gets `--` (no flags).
-    const db_arg: ?[]const u8 = if (ra.compile_db) |db| try compdb.write(ra.io, alloc, ra.project_root, db) else null;
-    defer if (db_arg) |d| alloc.free(d);
+    const db_dir: ?[]const u8 = if (ra.compile_db) |db| try compdb.write(ra.io, alloc, ra.project_root, db) else null;
 
+    var msgs: config.Messages = .{ .arena = alloc };
     var exit_code: u8 = 0;
     for (ra.files) |file| {
-        const code = try runOnFile(ra.io, file, clang_tidy, &cfg, db_arg, ra.project_root, alloc);
-        if (code != 0) exit_code = code;
+        const cfg = try config.resolve(ra.io, alloc, rules.default_checks, ra.project_root, file, &msgs);
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(alloc, clang_tidy);
+        try argv.append(alloc, file);
+        try argv.append(alloc, try std.fmt.allocPrint(alloc, "--config={s}", .{try clangTidyConfig(alloc, &cfg)}));
+        try argv.append(alloc, try std.fmt.allocPrint(alloc, "--header-filter={s}", .{cfg.header_filter_regex orelse ""}));
+        if (cfg.exclude_header_filter_regex) |x| try argv.append(alloc, try std.fmt.allocPrint(alloc, "--exclude-header-filter={s}", .{x}));
+        if (cfg.system_headers) try argv.append(alloc, "--system-headers");
+        if (db_dir) |d| try argv.append(alloc, try std.fmt.allocPrint(alloc, "-p={s}", .{d})) else try argv.append(alloc, "--");
+        var child = try std.process.spawn(ra.io, .{ .argv = argv.items, .stdout = .inherit, .stderr = .inherit });
+        const term = try child.wait(ra.io);
+        switch (term) {
+            .exited => |c| if (c != 0) {
+                exit_code = 1;
+            },
+            else => exit_code = 1,
+        }
     }
-    return exit_code;
-}
-
-const Config = struct {
-    checks: []const u8,
-    header_filter: []const u8,
-    warnings_as_errors: bool,
-};
-
-fn loadConfig(io: std.Io, project_root: []const u8, alloc: std.mem.Allocator) !Config {
-    const toml_path = try std.fs.path.join(alloc, &.{ project_root, "mc.toml" });
-    defer alloc.free(toml_path);
-
-    if (std.Io.Dir.cwd().readFileAlloc(io, toml_path, alloc, .unlimited)) |src| {
-        defer alloc.free(src);
-        if (toml.parse(src, alloc)) |*doc| {
-            defer @constCast(doc).deinit();
-            if (doc.section("lint")) |lint_sec| {
-                return .{
-                    .checks = try alloc.dupe(u8, lint_sec.getString("checks") orelse DEFAULT_CHECKS),
-                    .header_filter = try alloc.dupe(u8, lint_sec.getString("header_filter") orelse ".*"),
-                    .warnings_as_errors = std.mem.eql(u8, lint_sec.getString("warnings_as_errors") orelse "", "true"),
-                };
-            }
-        } else |_| {}
-    } else |_| {}
-
-    return .{
-        .checks = try alloc.dupe(u8, DEFAULT_CHECKS),
-        .header_filter = try alloc.dupe(u8, ".*"),
-        .warnings_as_errors = false,
-    };
-}
-
-fn runOnFile(
-    io: std.Io,
-    file: []const u8,
-    clang_tidy: []const u8,
-    cfg: *const Config,
-    db_dir: ?[]const u8,
-    project_root: []const u8,
-    alloc: std.mem.Allocator,
-) !u8 {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(alloc);
-
-    try argv.append(alloc, clang_tidy);
-    try argv.append(alloc, file);
-
-    const checks_arg = try std.fmt.allocPrint(alloc, "--checks={s}", .{cfg.checks});
-    defer alloc.free(checks_arg);
-    try argv.append(alloc, checks_arg);
-
-    const header_arg = try std.fmt.allocPrint(alloc, "--header-filter={s}", .{cfg.header_filter});
-    defer alloc.free(header_arg);
-    try argv.append(alloc, header_arg);
-
-    // Freed after the spawn below, which still reads it through argv.
-    const db_arg: ?[]const u8 = if (db_dir) |d| try std.fmt.allocPrint(alloc, "-p={s}", .{d}) else null;
-    defer if (db_arg) |a| alloc.free(a);
-    try argv.append(alloc, db_arg orelse "--");
-
-    var child = try std.process.spawn(io, .{
-        .argv = argv.items,
-        .stdout = .pipe,
-        .stderr = .pipe,
-    });
-
-    var out_buf: [4096]u8 = undefined;
-    var err_buf: [4096]u8 = undefined;
-    var r_out = child.stdout.?.reader(io, &out_buf);
-    var r_err = child.stderr.?.reader(io, &err_buf);
-
-    const raw_out = try r_out.interface.allocRemaining(alloc, .limited(4 * 1024 * 1024));
-    defer alloc.free(raw_out);
-    const raw_err = try r_err.interface.allocRemaining(alloc, .limited(1024 * 1024));
-    defer alloc.free(raw_err);
-
-    const term = try child.wait(io);
-    const exit_code: u8 = switch (term) {
-        .exited => |c| c,
-        else => 1,
-    };
-
-    var buffer: [1024]u8 = undefined;
-    var stderr = stdio.stderr(io, &buffer);
-    try reformatDiagnostics(&stderr.interface, raw_out, project_root, false, alloc);
-    if (raw_err.len > 0) try stderr.interface.writeAll(raw_err);
+    for (msgs.notes.items) |n| try stderr.interface.print("mc lint: note: {s}\n", .{n});
     try stderr.interface.flush();
-
     return exit_code;
 }
 
-fn getRelativePath(project_root: []const u8, file_path: []const u8) []const u8 {
-    if (std.mem.startsWith(u8, file_path, project_root)) {
-        var rest = file_path[project_root.len..];
-        if (rest.len > 0 and (rest[0] == '/' or rest[0] == '\\')) {
-            rest = rest[1..];
+/// The resolved configuration as clang-tidy's `--config` YAML.
+pub fn clangTidyConfig(arena: std.mem.Allocator, cfg: *const config.Config) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "{Checks: ");
+    try yamlQuote(arena, &out, cfg.checks_text);
+    try out.appendSlice(arena, ", WarningsAsErrors: ");
+    try yamlQuote(arena, &out, cfg.warnings_as_errors_text);
+    if (cfg.options.len > 0) {
+        try out.appendSlice(arena, ", CheckOptions: {");
+        for (cfg.options, 0..) |o, k| {
+            if (k > 0) try out.appendSlice(arena, ", ");
+            try out.appendSlice(arena, o.key);
+            try out.appendSlice(arena, ": ");
+            try yamlQuote(arena, &out, o.value);
         }
-        return rest;
+        try out.append(arena, '}');
     }
-    return file_path;
+    try out.append(arena, '}');
+    return out.items;
 }
 
-fn reformatDiagnostics(
-    writer: anytype,
-    input: []const u8,
-    project_root: []const u8,
-    use_color: bool,
-    alloc: std.mem.Allocator,
-) !void {
-    var lines = std.mem.splitScalar(u8, input, '\n');
-    while (lines.next()) |line| {
-        if (parseDiagnosticLine(line, alloc)) |*d| {
-            defer d.deinit(alloc);
-
-            const rel = getRelativePath(project_root, d.file);
-
-            if (use_color) {
-                const color = levelColor(d.level);
-                try writer.writeAll(color);
-                try writer.writeAll(d.level);
-                try writer.writeAll("\x1b[0m");
-            } else {
-                try writer.writeAll(d.level);
-            }
-
-            if (d.check.len > 0) {
-                try writer.print("[{s}]", .{d.check});
-            }
-            try writer.print(": {s}\n", .{d.message});
-            try writer.print("  --> {s}:{s}:{s}\n", .{ rel, d.line_num, d.col_num });
-
-            if (lines.next()) |src_line| {
-                if (std.mem.indexOfScalar(u8, src_line, '|')) |pipe_idx| {
-                    const code = src_line[pipe_idx + 1 ..];
-                    try writer.writeAll("   |\n");
-                    try writer.print("{s:>4} |{s}\n", .{ d.line_num, code });
-                    if (lines.next()) |caret_line| {
-                        if (std.mem.indexOfScalar(u8, caret_line, '|')) |c_pipe| {
-                            const caret_code = caret_line[c_pipe + 1 ..];
-                            try writer.print("     |{s}\n\n", .{caret_code});
-                        }
-                    }
-                }
-            }
-        }
+fn yamlQuote(arena: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    try out.append(arena, '\'');
+    for (s) |c| {
+        if (c == '\'') try out.append(arena, '\'');
+        try out.append(arena, if (c == '\n') ' ' else c);
     }
+    try out.append(arena, '\'');
 }
 
-const DiagnosticLine = struct {
-    file: []const u8,
-    line_num: []const u8,
-    col_num: []const u8,
-    level: []const u8,
-    message: []const u8,
-    check: []const u8,
+test "clang-tidy config text and finding output" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cfg = try config.merge(arena, "-*", &.{}, .{
+        .checks = "bugprone-unsafe-functions,clang-diagnostic-parentheses",
+        .warnings_as_errors = "bugprone-*",
+        .options = &.{.{ .key = "bugprone-x.Y", .value = "it's" }},
+    });
+    try std.testing.expectEqualStrings(
+        "{Checks: '-*,bugprone-unsafe-functions,clang-diagnostic-parentheses', WarningsAsErrors: 'bugprone-*', CheckOptions: {bugprone-x.Y: 'it''s'}}",
+        try clangTidyConfig(arena, &cfg),
+    );
 
-    fn deinit(self: *const DiagnosticLine, alloc: std.mem.Allocator) void {
-        _ = self;
-        _ = alloc;
-    }
-};
-
-fn parseDiagnosticLine(line: []const u8, alloc: std.mem.Allocator) ?DiagnosticLine {
-    _ = alloc;
-    var i: usize = 0;
-    var file_end: ?usize = null;
-    while (i < line.len) : (i += 1) {
-        if (line[i] != ':') continue;
-        if (i == 1 and std.ascii.isAlphabetic(line[0])) continue;
-        const rest = line[i + 1 ..];
-        var j: usize = 0;
-        while (j < rest.len and std.ascii.isDigit(rest[j])) : (j += 1) {}
-        if (j > 0 and j < rest.len and rest[j] == ':') {
-            file_end = i;
-            break;
-        }
-    }
-    const fe = file_end orelse return null;
-    const file = line[0..fe];
-    const after_file = line[fe + 1 ..];
-
-    var j: usize = 0;
-    while (j < after_file.len and std.ascii.isDigit(after_file[j])) : (j += 1) {}
-    if (j == 0 or j >= after_file.len or after_file[j] != ':') return null;
-    const line_num = after_file[0..j];
-    const after_line = after_file[j + 1 ..];
-
-    var k: usize = 0;
-    while (k < after_line.len and std.ascii.isDigit(after_line[k])) : (k += 1) {}
-    if (k == 0 or k >= after_line.len or after_line[k] != ':') return null;
-    const col_num = after_line[0..k];
-    const after_col = std.mem.trimStart(u8, after_line[k + 1 ..], " ");
-
-    const levels = [_][]const u8{ "error", "warning", "note", "fatal error" };
-    var level: []const u8 = "";
-    var after_level: []const u8 = "";
-    for (levels) |lv| {
-        if (std.mem.startsWith(u8, after_col, lv) and
-            after_col.len > lv.len and after_col[lv.len] == ':')
-        {
-            level = lv;
-            after_level = std.mem.trimStart(u8, after_col[lv.len + 1 ..], " ");
-            break;
-        }
-    }
-    if (level.len == 0) return null;
-
-    var message: []const u8 = after_level;
-    var check: []const u8 = "";
-    if (std.mem.lastIndexOfScalar(u8, after_level, '[')) |lb| {
-        if (after_level[after_level.len - 1] == ']') {
-            check = after_level[lb + 1 .. after_level.len - 1];
-            message = std.mem.trimEnd(u8, after_level[0..lb], " ");
-        }
-    }
-
-    return .{
-        .file = file,
-        .line_num = line_num,
-        .col_num = col_num,
-        .level = level,
-        .message = message,
-        .check = check,
-    };
-}
-
-fn levelColor(level: []const u8) []const u8 {
-    if (std.mem.eql(u8, level, "error") or std.mem.eql(u8, level, "fatal error"))
-        return "\x1b[1;31m";
-    if (std.mem.eql(u8, level, "warning"))
-        return "\x1b[1;33m";
-    return "\x1b[2m";
+    const r = try engine.lintText(arena, "a.c", "int f(int a) {\n\tif (a = 1) return 1;\n    if (a = 2) return 2; // x\n    return 0;\n}\n", &cfg, .{});
+    var buf: std.Io.Writer.Allocating = .init(arena);
+    for (r.findings) |f| try printFinding(&buf.writer, "src/a.c", r, f);
+    try std.testing.expectEqualStrings("src/a.c:2:8: warning: using the result of an assignment as a condition without parentheses [clang-diagnostic-parentheses]\n" ++
+        "    2 | \tif (a = 1) return 1;\n" ++
+        "      | \t      ^\n" ++
+        "src/a.c:3:11: warning: using the result of an assignment as a condition without parentheses [clang-diagnostic-parentheses]\n" ++
+        "    3 |     if (a = 2) return 2; // x\n" ++
+        "      |           ^\n", buf.written());
+    try std.testing.expectEqual(@as(u32, 9), findingEnd("int alpha;", 4));
+    try std.testing.expectEqual(@as(u32, 5), findingEnd("a == b", 4));
 }
 
 test {
     _ = compdb;
+    _ = config;
+    _ = rules;
+    _ = engine;
+    _ = nolint;
+    _ = source;
+    _ = @import("yaml.zig");
 }
