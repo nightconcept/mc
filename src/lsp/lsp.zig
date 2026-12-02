@@ -12,4 +12,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, env: *const std.process.Env
 
 test {
     _ = project;
+    _ = @import("jsonrpc.zig");
+    _ = @import("uri.zig");
+    _ = @import("documents.zig");
 }
