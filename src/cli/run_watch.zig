@@ -102,13 +102,10 @@ pub fn run(arena: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
         var waiter: Waiter = .{ .io = io, .child = &child, .id = child.id.?, .in_job = in_job };
         const thread = try std.Thread.spawn(.{}, Waiter.run, .{&waiter});
 
-        const changed = (try supervise(io, &watcher, &waiter, err_w)) orelse {
-            waiter.kill(&job);
-            thread.join();
-            return interrupted_exit;
-        };
+        const outcome = supervise(io, &watcher, &waiter, err_w);
         waiter.kill(&job);
         thread.join();
+        const changed = (try outcome) orelse return interrupted_exit;
 
         if (clear_screen) {
             var out_buf: [32]u8 = undefined;
