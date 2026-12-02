@@ -9,6 +9,7 @@ const project = @import("project.zig");
 const clangd = @import("clangd.zig");
 const server_mod = @import("server.zig");
 const diagnostics = @import("diagnostics.zig");
+const fmt_pkg = @import("fmt");
 
 pub const Options = struct {
     /// Arguments after `mc lsp`.
@@ -96,6 +97,11 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
         .package_sources = cfg.package_sources,
     });
     defer server.deinit();
+    // Formatting runs clang-format, found the way `mc fmt` finds it. Looked
+    // up once: the capability is advertised only when it is there.
+    const clang_format = fmt_pkg.findTool(io, "clang-format", gpa, env) catch null;
+    defer if (clang_format) |p| gpa.free(p);
+    if (clang_format) |p| server.formatter = .{ .clang_format = p };
     return server.run(&stdin.interface);
 }
 
@@ -113,6 +119,7 @@ test {
     _ = @import("inlay.zig");
     _ = @import("folding.zig");
     _ = @import("inactive.zig");
+    _ = @import("formatting.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

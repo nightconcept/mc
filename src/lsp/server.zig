@@ -7,7 +7,8 @@
 //! completion (complete.zig), references, highlights and rename (refs.zig),
 //! signature help (signature.zig), semantic tokens (semantic.zig), inlay
 //! hints (inlay.zig) and folding/selection ranges (folding.zig) run on the
-//! symbol index in index.zig. New features add a capability in `InitializeResult` and a
+//! symbol index in index.zig. Formatting (formatting.zig) runs an external
+//! formatter on the buffer. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -25,6 +26,8 @@ const semantic = @import("semantic.zig");
 const inlay = @import("inlay.zig");
 const folding = @import("folding.zig");
 const inactive = @import("inactive.zig");
+const formatting = @import("formatting.zig");
+const fmt_pkg = @import("fmt");
 
 const Value = std.json.Value;
 
@@ -57,6 +60,9 @@ pub const Server = struct {
     next_result_id: u64 = 0,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
+    /// The formatter behind textDocument/formatting, found at startup (see
+    /// lsp.zig); null leaves the formatting capabilities unadvertised.
+    formatter: ?formatting.Tool = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, compile_options: diagnostics.CompileOptions, index_cfg: index_mod.Config) Server {
         return .{
@@ -168,7 +174,7 @@ pub const Server = struct {
             const ws = field(field(params, "capabilities"), "workspace");
             self.semantic_refresh = boolField(field(ws, "semanticTokens"), "refreshSupport") orelse false;
             self.inlay_refresh = boolField(field(ws, "inlayHint"), "refreshSupport") orelse false;
-            return jsonrpc.writeResult(self.out, arena, id, initializeResult());
+            return jsonrpc.writeResultWith(self.out, arena, id, initializeResult(self.formatter != null), .{ .emit_null_optional_fields = false });
         }
         if (std.mem.eql(u8, method, "shutdown")) {
             self.state = .shutting_down;
@@ -191,6 +197,8 @@ pub const Server = struct {
             .{ "textDocument/inlayHint", inlayHint },
             .{ "textDocument/foldingRange", foldingRange },
             .{ "textDocument/selectionRange", selectionRange },
+            .{ "textDocument/formatting", documentFormatting },
+            .{ "textDocument/rangeFormatting", rangeFormatting },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -637,6 +645,54 @@ pub const Server = struct {
         return jsonrpc.writeResultWith(self.out, arena, id, out, .{ .emit_null_optional_fields = false });
     }
 
+    // ── formatting and code actions ────────────────────────────────────────
+
+    fn documentFormatting(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        return self.format(arena, id, params, false);
+    }
+
+    fn rangeFormatting(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        return self.format(arena, id, params, true);
+    }
+
+    /// Format the open buffer (not the file on disk) with the project's
+    /// `mc fmt` style and answer with line-based edits. `formattingOptions`
+    /// (tab size, spaces) are ignored: the project's style decides.
+    fn format(self: *Server, arena: std.mem.Allocator, id: Value, params: Value, ranged: bool) !void {
+        const tool = self.formatter orelse
+            return jsonrpc.writeError(self.out, arena, id, .request_failed, no_formatter_message);
+        const uri = stringField(field(params, "textDocument"), "uri") orelse
+            return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing textDocument.uri");
+        const doc = self.docs.get(uri) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        var lines: ?[2]u32 = null;
+        if (ranged) {
+            const range = field(params, "range");
+            const s = positionOf(field(range, "start")) orelse
+                return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing range");
+            const e = positionOf(field(range, "end")) orelse
+                return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing range");
+            lines = formatting.rangeLines(s, e);
+        }
+        const root = self.index.cfg.project_root;
+        const io = self.index.io;
+        const style = try fmt_pkg.resolveStyle(io, root, arena);
+        const path = doc.path orelse try std.fs.path.join(arena, &.{ root, "untitled.c" });
+        const outcome = try formatting.format(tool, arena, io, .{
+            .text = doc.text,
+            .path = path,
+            .style = style,
+            .lines = lines,
+            .cwd = if (fmt_pkg.fileExists(io, root)) root else null,
+        });
+        switch (outcome) {
+            .failed => |msg| return jsonrpc.writeError(self.out, arena, id, .request_failed, msg),
+            .formatted => |text| {
+                const edits = try formatting.lineEdits(arena, doc.text, text);
+                return jsonrpc.writeResult(self.out, arena, id, try formatting.toTextEdits(arena, doc.text, edits));
+            },
+        }
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -775,6 +831,9 @@ const PublishParams = struct {
 };
 
 const max_workspace_symbols = 500;
+
+const no_formatter_message = "formatting needs clang-format, which mc lsp did not find on PATH or in .tools/ " ++
+    "when it started (install clang-format or run `just fetch-tools` in an mc checkout, then restart the server)";
 
 const Location = struct { uri: []const u8, range: Range };
 
@@ -915,9 +974,15 @@ fn hoverDoc(arena: std.mem.Allocator, t: index_mod.Target, all: []const index_mo
     return null;
 }
 
-/// Capabilities advertised to the client: only what is implemented.
-fn initializeResult() InitializeResult {
-    return .{};
+/// Capabilities advertised to the client: only what is implemented, and
+/// formatting only when the formatter was found.
+fn initializeResult(can_format: bool) InitializeResult {
+    var r: InitializeResult = .{};
+    if (can_format) {
+        r.capabilities.documentFormattingProvider = true;
+        r.capabilities.documentRangeFormattingProvider = true;
+    }
+    return r;
 }
 
 const InitializeResult = struct {
@@ -952,6 +1017,9 @@ const InitializeResult = struct {
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
             resolveProvider: bool = false,
         } = .{},
+        /// Left out (null) when no formatter was found at startup.
+        documentFormattingProvider: ?bool = null,
+        documentRangeFormattingProvider: ?bool = null,
     } = .{},
     serverInfo: struct { name: []const u8 = "mc" } = .{},
 };
