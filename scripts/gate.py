@@ -13,7 +13,7 @@ ZIG_SOURCES = [
     "src/cli/mc.zig",
     "src/fmt/format.zig",
     "src/lint/lint.zig",
-    "src/lsp/lsp.zig",
+    "src/lsp",
     "build.zig",
 ]
 

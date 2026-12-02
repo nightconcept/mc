@@ -119,6 +119,7 @@ def smoke_test():
         fmt_test(tmp)
         lint_test(tmp)
         lsp_test(tmp)
+        lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
         init_test(tmp)
         package_kind_test(tmp)
@@ -294,13 +295,143 @@ def lint_test(tmp):
     assert "readability-magic-numbers" in res.stderr, f"mc lint with mc.toml [lint] checks failed: {res.stderr!r}"
 
 
+class LspClient:
+    """Minimal LSP client over a subprocess's stdio (Content-Length framing)."""
+
+    def __init__(self, argv, cwd, env=None):
+        import queue
+        import threading
+
+        self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.messages = queue.Queue()
+        self.next_id = 0
+        threading.Thread(target=self._read_loop, daemon=True).start()
+
+    def _read_loop(self):
+        import json
+
+        out = self.proc.stdout
+        while True:
+            length = None
+            while True:
+                line = out.readline()
+                if not line:
+                    self.messages.put(None)
+                    return
+                line = line.strip()
+                if not line:
+                    break
+                name, _, value = line.decode("ascii").partition(":")
+                if name.strip().lower() == "content-length":
+                    length = int(value.strip())
+            self.messages.put(json.loads(out.read(length)))
+
+    def send(self, payload):
+        import json
+
+        body = json.dumps(payload).encode("utf-8")
+        self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        self.proc.stdin.flush()
+
+    def request(self, method, params=None):
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
+        return self.wait(lambda m: m.get("id") == self.next_id and "method" not in m)
+
+    def notify(self, method, params=None):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def wait(self, predicate, timeout=30):
+        import queue
+
+        while True:
+            try:
+                msg = self.messages.get(timeout=timeout)
+            except queue.Empty:
+                raise AssertionError("timed out waiting for an LSP message")
+            assert msg is not None, f"mc lsp closed its output early: {self.proc.stderr.read().decode(errors='replace')}"
+            if predicate(msg):
+                return msg
+
+    def diagnostics_for(self, uri):
+        return self.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)["params"]
+
+
 def lsp_test(tmp):
-    """Test `mc lsp` compile_commands.json generation and clangd bridge startup."""
+    """Native `mc lsp`: lifecycle, document sync and libtcc diagnostics."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    lsp_dir = tmp / "lsp_native_test"
+    (lsp_dir / "include").mkdir(parents=True)
+    (lsp_dir / "include" / "hdr.h").write_text("#define VAL 42\n")
+    (lsp_dir / "src").mkdir()
+    main_c = lsp_dir / "src" / "main.c"
+    good = '#include "hdr.h"\nint main(void) {\n    return VAL + APP_VER;\n}\n'
+    main_c.write_text(good)
+    (lsp_dir / "mc.toml").write_text(
+        '[project]\nname = "lsptest"\n\n[build]\nc_standard = "c11"\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
+    )
+    # VS Code spells drive letters lower-case with an encoded colon.
+    uri = main_c.resolve().as_uri()
+    if IS_WINDOWS:
+        uri = "file:///" + uri[len("file:///"):][0].lower() + "%3A" + uri[len("file:///") + 2:]
+
+    client = LspClient([str(mc_bin), "lsp"], cwd=lsp_dir)
+    try:
+        early = client.request("textDocument/hover", {})
+        assert early["error"]["code"] == -32002, early
+
+        init = client.request("initialize", {"processId": None, "rootUri": lsp_dir.resolve().as_uri(), "capabilities": {}})
+        caps = init["result"]["capabilities"]
+        assert caps["textDocumentSync"] == {"openClose": True, "change": 1}, caps
+        client.notify("initialized", {})
+
+        # Missing ';' after line 3; tcc reports it at the next token, the '}' on
+        # line 4 (0-based 3).
+        broken = '#include "hdr.h"\nint main(void) {\n    return VAL + APP_VER\n}\n'
+        client.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "c", "version": 1, "text": broken}})
+        params = client.diagnostics_for(uri)
+        diags = params["diagnostics"]
+        assert len(diags) == 1, diags
+        assert diags[0]["severity"] == 1, diags
+        assert diags[0]["range"]["start"]["line"] == 3, diags
+        assert "';' expected" in diags[0]["message"], diags
+        assert params["version"] == 1, params
+
+        # Fixed buffer (include dir, define and quoted include all resolve) -> empty diagnostics.
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": good}]})
+        params = client.diagnostics_for(uri)
+        assert params["diagnostics"] == [], params
+        assert params["version"] == 2, params
+
+        # Error in an included header is attributed to the #include line.
+        (lsp_dir / "include" / "bad.h").write_text("static int broken(void) {\n    return 0\n}\n")
+        with_bad = 'int x;\n#include "bad.h"\nint main(void) { return 0; }\n'
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": with_bad}]})
+        diags = client.diagnostics_for(uri)["diagnostics"]
+        assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 1, diags
+        assert "bad.h" in diags[0]["message"], diags
+
+        missing = client.request("textDocument/definition", {})
+        assert missing["error"]["code"] == -32601, missing
+
+        client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+        assert client.diagnostics_for(uri)["diagnostics"] == []
+
+        assert client.request("shutdown")["result"] is None
+        client.notify("exit")
+        assert client.proc.wait(timeout=10) == 0, "mc lsp did not exit 0 after shutdown+exit"
+    finally:
+        if client.proc.poll() is None:
+            client.proc.kill()
+
+
+def lsp_clangd_test(tmp):
+    """Test `mc lsp --clangd` compile_commands.json generation and clangd bridge startup."""
     import json
     import time
 
     mc_bin = BUILD_DIR / f"mc{EXE}"
-    lsp_dir = tmp / "lsp_test"
+    lsp_dir = tmp / "lsp_clangd_test"
     lsp_dir.mkdir(parents=True, exist_ok=True)
 
     (lsp_dir / "include").mkdir()
@@ -313,7 +444,7 @@ def lsp_test(tmp):
     )
 
     proc = subprocess.Popen(
-        [str(mc_bin), "lsp"],
+        [str(mc_bin), "lsp", "--clangd"],
         cwd=lsp_dir,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
