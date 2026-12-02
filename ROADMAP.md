@@ -22,8 +22,8 @@ write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
 - [x] Housekeeping: reconciled `docs/TASKS.md` (bootstrap check already
       shipped), consolidated plans into `docs/exec-plans/` and archived the
       finished URL-packages plan.
-- [x] `mc build` (and `mc test`) honour `build.c_standard` as `-std=`,
-      matching `mc lsp`.
+- [x] Dropped the `build.c_standard` key: tcc's language level is fixed
+      (C99 plus the C11 keywords it accepts), so there is nothing to choose.
 
 ### Native language server (replaces the clangd bridge)
 `mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs

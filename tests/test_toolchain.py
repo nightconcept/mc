@@ -122,7 +122,6 @@ def smoke_test():
         lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
         init_test(tmp)
-        c_standard_test(tmp)
         test_command_test(tmp)
         package_kind_test(tmp)
         package_init_test(tmp)
@@ -175,24 +174,6 @@ def init_test(tmp):
     res = subprocess.run([str(mc_bin), "init"], cwd=init_dir, capture_output=True, text=True)
     assert res.returncode == 1, "mc init succeeded when mc.toml already exists"
     assert "already exists" in res.stderr
-
-
-def c_standard_test(tmp):
-    """build.c_standard reaches tcc as -std=, so __STDC_VERSION__ follows it."""
-    mc_bin = BUILD_DIR / f"mc{EXE}"
-    for c_std, expected in (("c11", "201112"), (None, "199901")):
-        proj = tmp / f"c_standard_{c_std or 'default'}"
-        (proj / "src").mkdir(parents=True)
-        (proj / "src" / "main.c").write_text(
-            '#include <stdio.h>\n'
-            'int main(void) { printf("%ld\\n", (long)__STDC_VERSION__); return 0; }\n'
-        )
-        build = f'\n[build]\nc_standard = "{c_std}"\n' if c_std else ""
-        (proj / "mc.toml").write_text(f'[project]\nname = "cstd"\n{build}')
-        res = subprocess.run([str(mc_bin), "build"], cwd=proj, capture_output=True, text=True)
-        assert res.returncode == 0, f"mc build failed for c_standard={c_std}: {res.stderr}"
-        out = subprocess.run([str(proj / "bin" / f"cstd{EXE}")], capture_output=True, text=True)
-        assert out.stdout.strip() == expected, f"c_standard={c_std}: __STDC_VERSION__ {out.stdout!r}"
 
 
 def package_kind_test(tmp):
@@ -472,7 +453,7 @@ def lsp_test(tmp):
     good = '#include "hdr.h"\nint main(void) {\n    return VAL + APP_VER;\n}\n'
     main_c.write_text(good)
     (lsp_dir / "mc.toml").write_text(
-        '[project]\nname = "lsptest"\n\n[build]\nc_standard = "c11"\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
+        '[project]\nname = "lsptest"\n\n[build]\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
     )
     # VS Code spells drive letters lower-case with an encoded colon.
     uri = main_c.resolve().as_uri()
@@ -544,7 +525,7 @@ def lsp_clangd_test(tmp):
     (lsp_dir / "src" / "main.c").write_text('#include "hdr.h"\nint main(void) { return VAL; }\n')
 
     (lsp_dir / "mc.toml").write_text(
-        '[project]\nname = "lsptest"\n\n[build]\nc_standard = "c11"\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
+        '[project]\nname = "lsptest"\n\n[build]\ninclude_dirs = ["include"]\ndefines = ["APP_VER=1"]\n'
     )
 
     proc = subprocess.Popen(
@@ -565,7 +546,7 @@ def lsp_clangd_test(tmp):
         data = json.loads(cc_json.read_text())
         assert len(data) > 0, "compile_commands.json is empty"
         cmd = data[0].get("command", "")
-        assert "-std=c11" in cmd, f"-std=c11 missing in compile_commands.json: {cmd!r}"
+        assert "-std=c99" in cmd, f"-std=c99 missing in compile_commands.json: {cmd!r}"
         assert "-Iinclude" in cmd, f"-Iinclude missing in compile_commands.json: {cmd!r}"
         assert "-DAPP_VER=1" in cmd, f"-DAPP_VER=1 missing in compile_commands.json: {cmd!r}"
     finally:

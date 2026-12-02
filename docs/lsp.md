@@ -37,8 +37,8 @@ All code lives in `src/lsp/`:
 
 - `lsp.zig`: entry point, argument parsing (`--clangd`), and building the
   compile options from the project config.
-- `project.zig`: finds the `mc.toml` root and reads `[build]` (`c_standard`,
-  `include_dirs`, `defines`, `sources`) plus the include roots and sources of
+- `project.zig`: finds the `mc.toml` root and reads `[build]`
+  (`include_dirs`, `defines`, `sources`) plus the include roots and sources of
   locked URL packages (`src/packages`). Both the native server and the clangd
   bridge use it.
 - `jsonrpc.zig`: `Content-Length` framing and response/notification writers.
@@ -63,7 +63,7 @@ one compile of the final text. This is a coalescing debounce, not a timer.
 
 1. Set the lib path to the extracted mc runtime (the same `-B` dir `mc build`
    uses, so system headers and `tccdefs.h` resolve) and an error callback.
-2. Pass `-std=<c_standard>`, the document's own directory, `build.include_dirs`
+2. Pass the document's own directory, `build.include_dirs`
    (resolved against the project root) and package include roots as include
    paths, and `build.defines`.
 3. Set `TCC_OUTPUT_OBJ` and call `tcc_compile_string` with

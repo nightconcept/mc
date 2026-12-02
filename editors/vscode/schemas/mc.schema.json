@@ -105,11 +105,6 @@
         "outputs": {
           "$ref": "#/definitions/stringArray",
           "description": "Build several binaries from one manifest: each name gets its own [build.<name>] table, which inherits the keys above."
-        },
-        "c_standard": {
-          "type": "string",
-          "default": "c99",
-          "description": "C standard passed to tcc as -std= by `mc build`, `mc test` and `mc lsp` (e.g. \"c99\", \"c11\"). Default: c99."
         }
       },
       "additionalProperties": { "$ref": "#/definitions/buildOutput" }

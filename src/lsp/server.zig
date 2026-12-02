@@ -257,7 +257,6 @@ const TestHarness = struct {
         self.arena = .init(std.testing.allocator);
         self.server = .init(std.testing.allocator, &self.out.writer, .{
             .runtime_dir = "",
-            .c_standard = "c99",
             .include_dirs = &.{},
             .defines = &.{},
         });

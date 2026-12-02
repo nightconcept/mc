@@ -32,8 +32,6 @@ and compiles a project without needing any tcc flags:
   `.exe` appended on Windows).
 - `build.include_dirs` / `build.defines` — `-I`/`-D` flags, same as the
   `[fmt]`/`[lint]` sections' use of `mc.toml`.
-- `build.c_standard` — `-std=` flag (e.g. `"c11"`); unset keeps tcc's
-  default (C99). `mc lsp` reads the same key.
 - `build.lib_dirs` / `build.libs` — `-L`/`-l` flags, for linking a vendored
   library (default `lib_dirs`: `lib/`, if that directory exists). On PE
   (Windows), tcc's `-l<name>` resolves directly against `<name>.dll`/

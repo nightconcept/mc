@@ -40,7 +40,6 @@ pub const Diagnostic = struct {
 pub const CompileOptions = struct {
     /// Extracted mc runtime (tcc's `-B` dir: tccdefs.h, system headers).
     runtime_dir: []const u8,
-    c_standard: []const u8,
     /// Absolute include directories, in search order.
     include_dirs: []const []const u8,
     /// `NAME` or `NAME=VALUE`, as in mc.toml `build.defines`.
@@ -60,7 +59,6 @@ pub fn check(arena: std.mem.Allocator, opts: CompileOptions, path: ?[]const u8, 
     var collector: Collector = .{ .arena = arena };
     tcc_set_error_func(state, &collector, Collector.callback);
     tcc_set_lib_path(state, try arena.dupeZ(u8, opts.runtime_dir));
-    _ = tcc_set_options(state, try std.fmt.allocPrintSentinel(arena, "-std={s}", .{opts.c_standard}, 0));
 
     // tcc resolves `#include "x.h"` against the directory of the *real* file
     // being compiled; for a string that is "<string>", so add the document's

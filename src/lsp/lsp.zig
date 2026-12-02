@@ -70,7 +70,6 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
 
     var server = server_mod.Server.init(gpa, &stdout.interface, .{
         .runtime_dir = runtime_dir,
-        .c_standard = cfg.c_standard,
         .include_dirs = include_dirs,
         .defines = cfg.defines,
     });

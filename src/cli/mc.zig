@@ -203,7 +203,7 @@ pub fn joinRelative(arena: std.mem.Allocator, base: []const u8, rel: []const u8)
 
 /// A `[build]` view that checks a named child section (`[build.<name>]`)
 /// before falling back to the top-level `[build]` table, so a multi-output
-/// project can share `defines`/`include_dirs`/`c_standard` across outputs
+/// project can share `defines`/`include_dirs` across outputs
 /// while overriding `sources`/`main`/`target` per output.
 pub const BuildView = struct {
     child: ?*const toml_pkg.Table,
@@ -428,12 +428,6 @@ pub fn appendCompileFlags(
     }
     if (view.getArray("defines")) |defs| {
         for (defs) |d| try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-D{s}", .{d}, 0));
-    }
-    // c_standard (e.g. "c99", "c11", "gnu11") becomes tcc's -std=; unset
-    // keeps tcc's own default. `mc lsp` reads the same key, so editor
-    // diagnostics and builds agree on the language level.
-    if (view.getString("c_standard")) |c_std| {
-        try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-std={s}", .{c_std}, 0));
     }
 
     // lib_dirs (-L) is order-independent in tcc, so it's fine alongside -I/-D.

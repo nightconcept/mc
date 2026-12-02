@@ -107,9 +107,8 @@ fn generateCompileCommands(
     var cmd_base: std.ArrayList(u8) = .empty;
     defer cmd_base.deinit(allocator);
 
-    const std_flag = try std.fmt.allocPrint(allocator, "clang -std={s}", .{cfg.c_standard});
-    defer allocator.free(std_flag);
-    try cmd_base.appendSlice(allocator, std_flag);
+    // tcc's language level is fixed (C99 plus the C11 keywords it accepts).
+    try cmd_base.appendSlice(allocator, "clang -std=c99");
 
     for (cfg.include_dirs) |dir| {
         const inc_flag = try std.fmt.allocPrint(allocator, " -I{s}", .{dir});

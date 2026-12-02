@@ -27,7 +27,6 @@ pub fn findProjectRoot(io: std.Io, allocator: std.mem.Allocator) ![]const u8 {
 }
 
 pub const BuildConfig = struct {
-    c_standard: []const u8,
     /// `build.include_dirs` as written in mc.toml (relative to the project
     /// root, `/`-separated), followed by absolute package include roots.
     /// Use `resolveIncludeDir` to get an absolute path.
@@ -38,7 +37,6 @@ pub const BuildConfig = struct {
     clangd_args: []const []const u8,
 
     pub fn deinit(self: *const BuildConfig, allocator: std.mem.Allocator) void {
-        allocator.free(self.c_standard);
         for (self.include_dirs) |d| allocator.free(d);
         allocator.free(self.include_dirs);
         for (self.defines) |d| allocator.free(d);
@@ -73,14 +71,12 @@ pub fn loadBuildConfig(io: std.Io, project_root: []const u8, allocator: std.mem.
             const build_sec = doc.section("build");
             const lsp_sec = doc.section("lsp");
 
-            const std_val = if (build_sec) |s| s.getString("c_standard") orelse "c99" else "c99";
             const inc_val = if (build_sec) |s| s.getArray("include_dirs") else null;
             const def_val = if (build_sec) |s| s.getArray("defines") else null;
             const src_val = if (build_sec) |s| s.getArray("sources") else null;
             const lsp_val = if (lsp_sec) |s| s.getArray("clangd_args") else null;
 
             var cfg = BuildConfig{
-                .c_standard = try allocator.dupe(u8, std_val),
                 .include_dirs = try dupeStringArray(allocator, inc_val),
                 .defines = try dupeStringArray(allocator, def_val),
                 .sources = try dupeStringArray(allocator, src_val),
@@ -107,7 +103,6 @@ pub fn loadBuildConfig(io: std.Io, project_root: []const u8, allocator: std.mem.
     } else |_| {}
 
     return .{
-        .c_standard = try allocator.dupe(u8, "c99"),
         .include_dirs = try allocator.alloc([]const u8, 0),
         .defines = try allocator.alloc([]const u8, 0),
         .sources = try allocator.alloc([]const u8, 0),
