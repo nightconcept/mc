@@ -362,6 +362,39 @@ def alloca_test(ctx):
     # Same programs in memory (mc run / -run).
     res = mc("tcc", "-run", "frames.c", cwd=d)
     check_lines_ok(expect_ok(res, "frames -run"), "large frames -run")
+    # Bounds checking (-b) routes alloca and VLAs through __bound_alloca:
+    # in-bounds use works, one byte past the alloca block is reported.
+    if IS_ARM64:
+        return  # bcheck's arm64 support is not exercised here
+    write(d, "bound.c", BOUND_C)
+    res = mc("tcc", "-b", "-run", "bound.c", cwd=d)
+    assert res.returncode == 0 and "in bounds 2" in res.stdout, f"-b alloca: {res.stdout}{res.stderr}"
+    res = mc("tcc", "-b", "-run", "bound.c", "oob", cwd=d)
+    assert res.returncode != 0 and "after oob" not in res.stdout and "BCHECK" in res.stderr, (
+        f"-b alloca overflow not caught: rc={res.returncode}\n{res.stdout}{res.stderr}")
+
+
+BOUND_C = r'''
+#include <stdio.h>
+#include <string.h>
+#ifdef _WIN32
+#include <malloc.h>
+#else
+#include <alloca.h>
+#endif
+int main(int argc, char **argv) {
+    int n = 10 + argc;
+    char *p = alloca(n);
+    memset(p, 1, n);
+    char v[n + 5];
+    memset(v, 1, n + 5);
+    printf("in bounds %d\n", p[n - 1] + v[n + 4]);
+    fflush(stdout);
+    if (argc > 1) p[n] = 1;
+    if (argc > 1) printf("after oob\n");
+    return 0;
+}
+'''
 
 
 # ---------------------------------------------------------------------------
