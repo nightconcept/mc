@@ -1,23 +1,37 @@
 #!/usr/bin/env python3
 """Differential test: mc's native formatter against clang-format.
 
-Copies a corpus of C files into two scratch trees per style config, formats
-one with clang-format (the oracle, the version scripts/fetch_tools.py pins)
-and the other with `mc fmt` (the native engine), and reports how many files
-come out byte-identical, plus sample diffs.
+Copies a corpus of C files into a scratch tree per style config, formats it
+with `mc fmt` (the native engine) and compares each file with clang-format's
+output (the oracle, the version scripts/fetch_tools.py pins). Reports how
+many files come out byte-identical, plus sample diffs.
 
     python tests/fmt_diff.py                    # all configs, default corpus
     python tests/fmt_diff.py --config llvm --samples 5
     python tests/fmt_diff.py --corpus path/to/c/project --show lua/lapi.c
+    python tests/fmt_diff.py --config llvm --subset --dump out/   # one .diff per file
+    python tests/fmt_diff.py --bench            # time clang-format too (no cache)
 
 The default corpus is mc's own C sources, the pinned TinyCC sources, and the
 mc-mods projects (lua, sqlite, doomgeneric, raylib, tinycc) when
 tests/.cache/mc-mods exists (`just test-stress` clones it) or MC_FMT_CORPUS
 points at more directories (separated by the platform's path separator).
 Needs build/mc and clang-format (PATH or .tools/).
+
+The "no-break" subset is the files that need no line breaking: clang-format
+gives the same output with the config's ColumnLimit and with ColumnLimit
+raised to 10000 (ignoring the padding before a macro's `\\`). The native
+engine does not break long lines yet (plan 002 phase 3), so this subset is
+what phase 2 measures. Every native output is also formatted a second time:
+files that change again are reported as not idempotent.
+
+clang-format's outputs are cached in tests/.cache/fmt-oracle, keyed by the
+clang-format version, the style and the file's bytes.
 """
 import argparse
+import concurrent.futures
 import difflib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -27,27 +41,33 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-from _env import BUILD_DIR, EXE, IS_WINDOWS, ROOT, package_dir  # noqa: E402
+from _env import BUILD_DIR, EXE, ROOT, package_dir  # noqa: E402
 
 MC = BUILD_DIR / f"mc{EXE}"
+CACHE = ROOT / "tests" / ".cache" / "fmt-oracle"
+WIDE = 10000
 
 # mc's default style, as src/fmt/config.zig spells it for clang-format.
-MC_DEFAULT = (
-    "{BasedOnStyle: LLVM, ColumnLimit: 120, IndentWidth: 4, UseTab: Never, "
-    "PointerAlignment: Right, BreakBeforeBraces: Attach, "
-    "AllowShortFunctionsOnASingleLine: Inline, AlignConsecutiveMacros: Consecutive, "
-    "SortIncludes: Never, IncludeBlocks: Preserve}"
-)
+MC_DEFAULT = {
+    "BasedOnStyle": "LLVM", "ColumnLimit": "120", "IndentWidth": "4", "UseTab": "Never",
+    "PointerAlignment": "Right", "BreakBeforeBraces": "Attach",
+    "AllowShortFunctionsOnASingleLine": "Inline", "AlignConsecutiveMacros": "Consecutive",
+    "SortIncludes": "Never", "IncludeBlocks": "Preserve",
+}
 
-# name -> .clang-format text (None: no file, mc's default style)
+# name -> .clang-format keys (None: no file, mc's default style)
 CONFIGS = {
     "mc-default": None,
-    "llvm": "BasedOnStyle: LLVM\n",
-    "google": "BasedOnStyle: Google\n",
-    "llvm-allman-4": "BasedOnStyle: LLVM\nIndentWidth: 4\nBreakBeforeBraces: Allman\nColumnLimit: 100\n"
-                     "PointerAlignment: Left\nIndentCaseLabels: true\n",
-    "microsoft": "BasedOnStyle: Microsoft\n",
+    "llvm": {"BasedOnStyle": "LLVM"},
+    "google": {"BasedOnStyle": "Google"},
+    "llvm-allman-4": {"BasedOnStyle": "LLVM", "IndentWidth": "4", "BreakBeforeBraces": "Allman",
+                      "ColumnLimit": "100", "PointerAlignment": "Left", "IndentCaseLabels": "true"},
+    "microsoft": {"BasedOnStyle": "Microsoft"},
 }
+
+
+def flow(keys):
+    return "{" + ", ".join(f"{k}: {v}" for k, v in keys.items()) + "}"
 
 
 def find_clang_format():
@@ -94,17 +114,6 @@ def collect(roots, max_size):
     return corpus
 
 
-def copy_tree(corpus, dest):
-    out = []
-    for label, root, files in corpus:
-        for rel in files:
-            target = dest / label / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / rel, target)
-            out.append(target)
-    return out
-
-
 def chunks(items, limit=24000):
     batch, size = [], 0
     for item in items:
@@ -118,14 +127,89 @@ def chunks(items, limit=24000):
         yield batch
 
 
-def run_engine(cmd_prefix, files, cwd, env=None):
+def run_batched(cmd_prefix, files, cwd, env=None):
+    """Run `cmd_prefix + files` in batches; (seconds, [stdout+stderr of failures])."""
     start = time.perf_counter()
-    errors = []
+    out = []
     for batch in chunks(files):
         res = subprocess.run(cmd_prefix + batch, cwd=cwd, capture_output=True, env=env)
-        if res.returncode != 0:
-            errors.append(res.stderr.decode("utf-8", "replace"))
-    return time.perf_counter() - start, errors
+        out.append((res.returncode, res.stdout.decode("utf-8", "replace") + res.stderr.decode("utf-8", "replace")))
+    return time.perf_counter() - start, out
+
+
+class Oracle:
+    """clang-format outputs, cached on disk."""
+
+    def __init__(self, exe, version):
+        self.exe = exe
+        self.version = version
+
+    def outputs(self, style, sources):
+        """{index: bytes} of clang-format's output for each source (bytes, name)."""
+        tag = hashlib.sha1(f"{self.version}\n{style}".encode()).hexdigest()[:16]
+        cache = CACHE / tag
+        cache.mkdir(parents=True, exist_ok=True)
+        result, todo = {}, []
+        for i, (data, name) in enumerate(sources):
+            key = cache / hashlib.sha1(name.encode() + b"\0" + data).hexdigest()
+            if key.exists():
+                result[i] = key.read_bytes()
+            else:
+                todo.append((i, data, name, key))
+
+        def one(item):
+            i, data, name, key = item
+            res = subprocess.run([self.exe, f"--style={style}", f"--assume-filename={name}"],
+                                 input=data, capture_output=True)
+            out = res.stdout if res.returncode == 0 else data
+            key.write_bytes(out)
+            return i, out
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            for i, out in pool.map(one, todo):
+                result[i] = out
+        return result
+
+
+def strip_escape_padding(text):
+    """Collapse the blanks before a line-ending backslash to one space."""
+    out = []
+    for line in text.split(b"\n"):
+        if line.endswith(b"\\"):
+            line = line[:-1].rstrip(b" \t") + b" \\"
+        out.append(line)
+    return b"\n".join(out)
+
+
+def deleted_lines(pairs, scratch):
+    """{rel: oracle lines missing from the native output} for (rel, want, got)
+    pairs, from one `git diff --no-index --numstat` run (difflib is too slow)."""
+    if not pairs:
+        return {}
+    root = Path(tempfile.mkdtemp(prefix="numstat-", dir=scratch))
+    for rel, want, got in pairs:
+        for side, data in (("w", want), ("g", got)):
+            p = root / side / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+    res = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "diff", "--no-index",
+                          "--no-renames", "--numstat", "-z", "w", "g"], cwd=root, capture_output=True)
+    out = {}
+    fields = res.stdout.split(bytes(1))
+    i = 0
+    while i + 2 < len(fields):
+        stat = fields[i].split(bytes([9]))
+        if len(stat) == 3 and stat[2] == b"":
+            # Two-path form: "added TAB deleted TAB", old, new.
+            old = fields[i + 1].decode("utf-8", "replace")
+            i += 3
+        else:
+            old = stat[2].decode("utf-8", "replace") if len(stat) == 3 else ""
+            i += 1
+        if old.startswith("w/") and stat[1] != b"-":
+            out[old[2:]] = int(stat[1])
+    shutil.rmtree(root, ignore_errors=True)
+    return out
 
 
 def main():
@@ -136,6 +220,9 @@ def main():
     ap.add_argument("--diff-lines", type=int, default=40, help="lines per sample diff")
     ap.add_argument("--max-size", type=int, default=1 << 20, help="skip files larger than this (bytes)")
     ap.add_argument("--show", help="print the full diff for files whose path contains this")
+    ap.add_argument("--subset", action="store_true", help="samples and --dump only from the no-break subset")
+    ap.add_argument("--dump", type=Path, help="write one <config>/<file>.diff per differing file here")
+    ap.add_argument("--bench", action="store_true", help="also time clang-format on the tree (uncached, sequential batches)")
     ap.add_argument("--keep", action="store_true", help="keep the scratch trees and print where")
     args = ap.parse_args()
 
@@ -143,10 +230,15 @@ def main():
         sys.exit(f"{MC} not found: run python scripts/build.py first")
     clang_format = find_clang_format()
     version = subprocess.run([clang_format, "--version"], capture_output=True, text=True).stdout.strip()
+    oracle = Oracle(clang_format, version)
     corpus = collect([(p.name, p) for p in args.corpus], args.max_size) if args.corpus else default_corpus(args.max_size)
     total = sum(len(f) for _, _, f in corpus)
     print(f"oracle: {version}")
     print("corpus: " + ", ".join(f"{label} ({len(files)})" for label, _, files in corpus) + f"; {total} files")
+    sources = []  # (bytes, label/rel)
+    for label, root, files in corpus:
+        for rel in files:
+            sources.append(((root / rel).read_bytes(), f"{label}/{rel.as_posix()}"))
 
     env = dict(os.environ)
     env.pop("MC_FMT_ENGINE", None)
@@ -154,55 +246,109 @@ def main():
     summary = []
     try:
         for name in args.config or list(CONFIGS):
-            text = CONFIGS[name]
-            trees = {}
-            for engine in ("clang", "native"):
-                d = scratch / name / engine
-                d.mkdir(parents=True)
-                if text is not None:
-                    (d / ".clang-format").write_text(text)
-                trees[engine] = (d, copy_tree(corpus, d))
-            style = "file" if text is not None else MC_DEFAULT
-            t_clang, _ = run_engine([clang_format, f"--style={style}", "-i"], trees["clang"][1], trees["clang"][0])
-            t_native, errs = run_engine([str(MC), "fmt"], trees["native"][1], trees["native"][0], env)
-            same, diffs, unsafe = 0, [], 0
-            lines_total = lines_same = 0
-            for a, b in zip(trees["clang"][1], trees["native"][1]):
-                want, got = a.read_bytes(), b.read_bytes()
-                wl = want.splitlines()
-                lines_total += len(wl)
-                if want == got:
-                    same += 1
-                    lines_same += len(wl)
+            keys = CONFIGS[name]
+            style = dict(keys if keys is not None else MC_DEFAULT)
+            limit = int(style.get("ColumnLimit", {"Google": 80, "Microsoft": 120}.get(style["BasedOnStyle"], 80)))
+            t0 = time.perf_counter()
+            want = oracle.outputs(flow(style), sources)
+            wide = oracle.outputs(flow({**style, "ColumnLimit": str(WIDE)}), sources)
+            t_oracle = time.perf_counter() - t0
+            no_break = {i for i in want if strip_escape_padding(want[i]) == strip_escape_padding(wide[i])}
+
+            tree = scratch / name
+            tree.mkdir(parents=True)
+            if keys is not None:
+                (tree / ".clang-format").write_text("".join(f"{k}: {v}\n" for k, v in keys.items()))
+            paths = []
+            for data, rel in sources:
+                p = tree / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+                paths.append(p)
+            t_native, runs = run_batched([str(MC), "fmt"], paths, tree, env)
+            unsafe = sum(text.count("internal error") for _, text in runs)
+            got = [p.read_bytes() for p in paths]
+            # Idempotency: a second run must change nothing.
+            _, checks = run_batched([str(MC), "fmt", "--check"], paths, tree, env)
+            unstable = sorted({line.split(": would be reformatted")[0] for _, text in checks
+                               for line in text.splitlines() if "would be reformatted" in line})
+            t_bench = None
+            if args.bench:
+                btree = scratch / (name + "-bench")
+                for data, rel in sources:
+                    p = btree / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
+                t_bench, _ = run_batched([clang_format, f"--style={flow(style)}", "-i"],
+                                         [btree / rel for _, rel in sources], btree)
+
+            stats = {"all": [0, 0, 0, 0], "nb": [0, 0, 0, 0]}  # same, files, lines_same, lines_total
+            diffs = []
+            differing = [(rel, want[i], got[i]) for i, (_, rel) in enumerate(sources) if want[i] != got[i]]
+            deleted = deleted_lines(differing, scratch)
+            for i, (data, rel) in enumerate(sources):
+                w, g = want[i], got[i]
+                subsets = ("all", "nb") if i in no_break else ("all",)
+                lt = len(w.splitlines())
+                if w == g:
+                    ls, same = lt, 1
                 else:
-                    diffs.append((a.relative_to(trees["clang"][0]), want, got))
-                    sm = difflib.SequenceMatcher(None, wl, got.splitlines(), autojunk=False)
-                    lines_same += sum(m.size for m in sm.get_matching_blocks())
-            for e in errs:
-                unsafe += e.count("internal error")
-            pct = 100.0 * same / max(1, len(trees["clang"][1]))
-            lpct = 100.0 * lines_same / max(1, lines_total)
-            summary.append((name, same, len(trees["clang"][1]), pct, lpct, unsafe, t_clang, t_native))
-            print(f"\n== {name}: {same}/{len(trees['clang'][1])} files identical ({pct:.1f}%), "
-                  f"{lpct:.1f}% of lines; {unsafe} refused by the safety check; "
-                  f"clang-format {t_clang:.1f}s, native {t_native:.1f}s")
+                    ls = max(0, lt - deleted.get(rel, lt))
+                    same = 0
+                    if not args.subset or i in no_break:
+                        diffs.append((rel, w, g))
+                for s in subsets:
+                    st = stats[s]
+                    st[0] += same
+                    st[1] += 1
+                    st[2] += ls
+                    st[3] += lt
+
+            def pct(a, b):
+                return 100.0 * a / max(1, b)
+
+            a, nb = stats["all"], stats["nb"]
+            summary.append((name, a, nb, unsafe, len(unstable), t_oracle, t_native, t_bench))
+            print(f"\n== {name} (ColumnLimit {limit}): {a[0]}/{a[1]} files identical ({pct(a[0], a[1]):.1f}%), "
+                  f"{pct(a[2], a[3]):.1f}% of lines; no-break subset {nb[0]}/{nb[1]} ({pct(nb[0], nb[1]):.1f}%), "
+                  f"{pct(nb[2], nb[3]):.1f}% of lines; {unsafe} refused by the safety check; "
+                  f"{len(unstable)} not idempotent; native {t_native:.1f}s")
+            for u in unstable[:10]:
+                print(f"  not idempotent: {u}")
+            refused = [line for _, text in runs for line in text.splitlines() if "internal error" in line]
+            for r in refused[:10]:
+                print(f"  refused: {r}")
+            if args.dump:
+                d = args.dump / name
+                d.mkdir(parents=True, exist_ok=True)
+                for rel, w, g in diffs:
+                    lines = difflib.unified_diff(
+                        w.decode("utf-8", "replace").splitlines(), g.decode("utf-8", "replace").splitlines(),
+                        f"clang-format/{rel}", f"native/{rel}", lineterm="", n=2)
+                    (d / (rel.replace("/", "__") + ".diff")).write_text("\n".join(lines) + "\n", encoding="utf-8")
             shown = 0
-            for rel, want, got in diffs:
-                full = args.show and args.show.replace("\\", "/") in str(rel).replace("\\", "/")
+            for rel, w, g in diffs:
+                full = args.show and args.show.replace("\\", "/") in rel
                 if not full and shown >= args.samples:
                     continue
                 shown += not full
                 lines = list(difflib.unified_diff(
-                    want.decode("utf-8", "replace").splitlines(), got.decode("utf-8", "replace").splitlines(),
+                    w.decode("utf-8", "replace").splitlines(), g.decode("utf-8", "replace").splitlines(),
                     f"clang-format/{rel}", f"native/{rel}", lineterm="", n=1))
-                limit = len(lines) if full else args.diff_lines
-                print("\n".join(lines[:limit]))
-                if len(lines) > limit:
-                    print(f"... ({len(lines) - limit} more diff lines)")
-        print("\n| config | identical files | files | % files | % lines | refused | clang-format s | native s |")
-        print("|---|---|---|---|---|---|---|---|")
-        for name, same, n, pct, lpct, unsafe, tc, tn in summary:
-            print(f"| {name} | {same} | {n} | {pct:.1f} | {lpct:.1f} | {unsafe} | {tc:.1f} | {tn:.1f} |")
+                limit_l = len(lines) if full else args.diff_lines
+                print("\n".join(lines[:limit_l]))
+                if len(lines) > limit_l:
+                    print(f"... ({len(lines) - limit_l} more diff lines)")
+        print("\n| config | identical files | % files | % lines | no-break identical | % no-break | "
+              "% no-break lines | refused | not idempotent | native s" + (" | clang-format s |" if args.bench else " |"))
+        print("|---|---|---|---|---|---|---|---|---|---|" + ("---|" if args.bench else ""))
+        for name, a, nb, unsafe, unstable, _, tn, tb in summary:
+            row = (f"| {name} | {a[0]} / {a[1]} | {100.0 * a[0] / max(1, a[1]):.1f} | {100.0 * a[2] / max(1, a[3]):.1f} | "
+                   f"{nb[0]} / {nb[1]} | {100.0 * nb[0] / max(1, nb[1]):.1f} | {100.0 * nb[2] / max(1, nb[3]):.1f} | "
+                   f"{unsafe} | {unstable} | {tn:.1f} |")
+            if args.bench:
+                row += f" {tb:.1f} |"
+            print(row)
     finally:
         if args.keep:
             print(f"\nscratch trees kept in {scratch}")
