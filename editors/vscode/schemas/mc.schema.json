@@ -109,7 +109,7 @@
         "c_standard": {
           "type": "string",
           "default": "c99",
-          "description": "C standard used by `mc lsp` for its compile database (e.g. \"c99\", \"c11\"). Default: c99."
+          "description": "C standard passed to tcc as -std= by `mc build`, `mc test` and `mc lsp` (e.g. \"c99\", \"c11\"). Default: c99."
         }
       },
       "additionalProperties": { "$ref": "#/definitions/buildOutput" }

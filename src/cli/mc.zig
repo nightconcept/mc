@@ -429,6 +429,12 @@ pub fn appendCompileFlags(
     if (view.getArray("defines")) |defs| {
         for (defs) |d| try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-D{s}", .{d}, 0));
     }
+    // c_standard (e.g. "c99", "c11", "gnu11") becomes tcc's -std=; unset
+    // keeps tcc's own default. `mc lsp` reads the same key, so editor
+    // diagnostics and builds agree on the language level.
+    if (view.getString("c_standard")) |c_std| {
+        try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-std={s}", .{c_std}, 0));
+    }
 
     // lib_dirs (-L) is order-independent in tcc, so it's fine alongside -I/-D.
     // libs (-l) is emitted after sources below: tcc resolves undefined symbols
