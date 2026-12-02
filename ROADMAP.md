@@ -25,6 +25,12 @@ write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
 - [x] Dropped the `build.c_standard` key: tcc's language level is fixed
       (C99 plus the C11 keywords it accepts), so there is nothing to choose.
 
+### `mc run`
+- [x] Project-mode `mc run` (`npm start` feel): builds the `mc.toml` project
+      in memory and runs it; `mc run <output>`, `-- args`, `--locked`, deps
+      and vendored libraries. Single-file `mc run file.c` unchanged.
+- [ ] `mc run --watch`.
+
 ### Native language server (replaces the clangd bridge)
 `mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
 inside `mc`, uses the embedded libtcc for real-compiler diagnostics, and
@@ -53,17 +59,19 @@ needs no external tools. The clangd bridge stays available behind
 - [x] Phase 5a — references, documentHighlight, prepareRename/rename
       (with clash checks; refuses symbols outside the project) and
       signatureHelp. Warm references on tcc's own sources: ~20-30 ms.
-- [ ] Phase 5b — remaining clangd parity: semantic tokens, formatting and
-      code actions (via `mc fmt`/`mc lint` once those drop clang tools),
-      inlay hints, type-aware member lookup, multiple diagnostics with
-      columns. See [docs/lsp.md](docs/lsp.md).
+- [x] Phase 5b (part 1) — semantic tokens (full/delta/range), parameter
+      inlay hints, folding and selection ranges (~20-25 ms warm on tccgen.c).
+- [ ] Phase 5b (rest) — formatting and code actions (via `mc fmt`/`mc lint`
+      once those drop clang tools), inactive `#if` regions, type-aware member
+      lookup, multiple diagnostics with columns. See [docs/lsp.md](docs/lsp.md).
 
 ### VS Code extension
 - [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
       `mc.toml` schema validation, commands/tasks for build, run, test.
 - [x] Packaged `.vsix` built in CI (Linux job, `mc-vscode` artifact);
       Marketplace publishing is a later, manual decision.
-- [ ] Multi-root workspaces (one server per `mc.toml`), project-mode run.
+- [x] Project-mode run: "mc: Run" runs the `mc.toml` project via `mc run`.
+- [ ] Multi-root workspaces (one server per `mc.toml`).
 
 ### Testing: `mc test` and a test library
 - [x] Embedded header-only test library (`#include <mc/test.h>`):
@@ -78,7 +86,7 @@ needs no external tools. The clangd bridge stays available behind
       `mc test`), type-generic `EXPECT_*`/`ASSERT_*`, `ASSERT` from helpers,
       labelled actual/expected output with a failures summary and timing,
       per-test crash isolation, `--watch`, parallel `-j`, JUnit reporter.
-- [ ] Per-test timeout (a hanging test blocks its runner).
+- [x] Per-test timeout (default 10 s, `--timeout`/`[test] timeout`).
 
 - [ ] `mc add` fails from very deep directories on Windows (git fetch into
       the package cache hits the 260-char path limit); consider

@@ -9,6 +9,8 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added native `mc lsp` semantic tokens (full/delta/range), parameter inlay hints, folding and selection ranges.
+- [x] Added project-mode `mc run` (build and JIT-run the `mc.toml` project, output selection, args, deps, vendored libs) and a per-test timeout for `mc test`.
 - [x] Fixed `mc lsp` treating 8.3 short and long spellings of a path as different files (Windows CI duplicate references) by canonicalizing the project root and document paths.
 - [x] Audited third-party licenses (docs/licensing.md) and made releases ship LICENSE-MIT/APACHE, THIRD_PARTY_NOTICES and the exact tinycc source for LGPL-2.1 compliance.
 - [x] Added native `mc lsp` references, documentHighlight, rename (with clash checks) and signatureHelp.

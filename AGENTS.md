@@ -74,13 +74,13 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added native `mc lsp` semantic tokens (full/delta/range), parameter inlay hints, folding and selection ranges.
+- Added project-mode `mc run` (build and JIT-run the `mc.toml` project, output selection, args, deps, vendored libs) and a per-test timeout for `mc test`.
 - Fixed `mc lsp` treating 8.3 short and long spellings of a path as different files (Windows CI duplicate references) by canonicalizing the project root and document paths.
 - Audited third-party licenses (docs/licensing.md) and made releases ship LICENSE-MIT/APACHE, THIRD_PARTY_NOTICES and the exact tinycc source for LGPL-2.1 compliance.
 - Added native `mc lsp` references, documentHighlight, rename (with clash checks) and signatureHelp.
 - Redesigned `mc test`: `*.test.c` anywhere plus inline `TEST` blocks in sources, type-generic checks, ASSERT from helpers, labelled failure output, per-test crash isolation, `--watch`, `-j` and a JUnit reporter.
 - Added native `mc lsp` completion: ranked identifiers in scope, members after `.`/`->` via declared-type resolution, `#include` header names and directives.
-- Fixed macOS shared-library loading (dyld rejects unsigned dylibs) by building tcc with `CONFIG_CODESIGN`; CI is green on Linux, macOS, Windows and the VS Code job.
-- Added native `mc lsp` navigation: a Zig C indexer serving documentSymbol, workspace/symbol, definition and hover, with lazy per-file caching.
 
 ## Engineering Standards
 
