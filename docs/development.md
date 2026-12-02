@@ -60,8 +60,9 @@ workflow does nothing, so to cut a release bump `.version` in
   `zig build-exe` link of `mc.exe` (native and `--cpu baseline` alike);
   zig embeds it as the exe's manifest resource. It marks mc long-path
   aware, so tcc can open files past 260 characters on machines with
-  `LongPathsEnabled=1` (see the long-paths note in
-  [Build command](build.md#long-paths-on-windows)). The standalone
+  `LongPathsEnabled=1`, and sets a UTF-8 active code page so tcc opens
+  non-ASCII paths (see [Build command](build.md#long-paths-on-windows)
+  and [non-ASCII paths](build.md#non-ascii-paths-on-windows)). The standalone
   `build/tcc.exe` (runtime self-compile, legacy tests) does not get it.
 - `scripts/build.py` is target-aware (Linux/macOS/Windows,
   x86_64/arm64) — see `docs/architecture.md` for how the runtime is

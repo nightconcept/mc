@@ -140,3 +140,7 @@ src/routes.c:12: error: ';' expected (got '}')
   `run`/`build` don't cover.
 - On Linux/macOS, if `mc run --watch` itself is killed with SIGKILL, the
   program it was running is not killed with it (Windows uses a job object).
+- On Windows the program runs inside `mc.exe`, so it inherits mc's
+  manifest settings: long-path awareness and the UTF-8 active code page
+  (`GetACP()` is 65001). The exe `mc build` writes has neither; see
+  [Build command](build.md#non-ascii-paths-on-windows).

@@ -129,6 +129,17 @@ memory shares mc's process and so is long-path aware too; the exe
 `mc build` writes has no manifest, so a program that opens long paths
 itself needs its own.
 
+#### Non-ASCII paths on Windows
+
+mc passes paths to tcc as UTF-8, and tcc opens them with the C runtime's
+narrow (code-page) calls. `mc.exe`'s manifest therefore also sets the
+process code page to UTF-8 (`activeCodePage`, Windows 10 1903 and later),
+so sources, headers and `-I` directories with non-ASCII names compile.
+A program `mc run` runs in memory shares that code page: `GetACP()`
+returns 65001 there and narrow calls such as `fopen(argv[1], ...)` take
+UTF-8, matching the UTF-8 arguments mc passes it. The exe `mc build`
+writes uses the system code page as usual.
+
 ### Passthrough mode (`mc build <args>`)
 
 `build` (like `tcc`) passes its arguments straight through to the tcc
