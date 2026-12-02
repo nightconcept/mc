@@ -44,7 +44,7 @@ Project:
 
 Code quality:
   fmt                Format C files with clang-format
-  lint               Check C files (syntax gate + clang-tidy)
+  lint               Check C files (reads .clang-tidy)
 
 Editor:
   lsp                Start the language server on stdio

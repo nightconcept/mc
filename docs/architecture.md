@@ -20,8 +20,12 @@
   `__attribute__` to nothing for tcc (which dropped every attribute after
   the first system `#include`)
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)
-- `src/lint/` — `mc lint` (`lint.zig`, clang-tidy wrapper; `compdb.zig`
-  writes the `.mccache/compile_commands.json` clang-tidy reads)
+- `src/lint/` — `mc lint`: native checks named and configured like
+  clang-tidy's (`lint.zig` entry, `config.zig` `.clang-tidy` + `[lint]`,
+  `engine.zig`, the checks in `bugprone.zig` etc.; compiles through the
+  LSP's libtcc diagnostics, passed in by `mc.zig`); `compdb.zig` writes the
+  compile database for the `MC_LINT_ENGINE=clang-tidy` escape hatch — see
+  `docs/lint.md`
 - `src/lsp/` — `mc lsp`: native language server (`lsp.zig` entry,
   `server.zig`, `jsonrpc.zig`, `diagnostics.zig` via in-process libtcc, ...)
   — see `docs/lsp.md`
