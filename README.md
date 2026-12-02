@@ -69,3 +69,12 @@ just update-tinycc
 ## License
 
 The mc project is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+
+The `mc` binary statically links [TinyCC](https://github.com/nightconcept/tinycc),
+which is LGPL-2.1. Each release zip includes `THIRD_PARTY_NOTICES`, and the
+exact TinyCC source is attached to the release as `tinycc-src-<commit>.tar.gz`.
+Programs you compile with mc link small TinyCC runtime objects (`libtcc1.a`).
+Some of those objects have no license header of their own, so they fall
+under TinyCC's LGPL-2.1 (on Windows this includes the startup code in every
+executable). See [docs/licensing.md](docs/licensing.md) for the full audit
+and what this means for programs you distribute.

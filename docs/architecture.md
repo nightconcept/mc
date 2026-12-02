@@ -31,6 +31,12 @@ nightconcept/tinycc's `mc` branch, fetched into the Zig global package
 cache. `just update-tinycc` pushes local tcc changes to that branch and
 re-pins the fetched revision.
 
+TinyCC is LGPL-2.1 and is statically linked into `mc`. See
+[Licensing](licensing.md) for the license audit (mc binary, embedded runtime,
+user programs), the notices and TinyCC source each release ships, and how to
+relink mc against a modified TinyCC. Re-check that audit after every
+`just update-tinycc`.
+
 ## In-process libtcc
 
 `tcc.c` is a unity build that `#include`s `libtcc.c`, so the object linked
