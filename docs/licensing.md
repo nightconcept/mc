@@ -17,7 +17,9 @@ standard `stdarg.h`, `stddef.h`, `float.h`, `stdbool.h`, `stdalign.h`,
 `stdnoreturn.h`, `tgmath.h`, plus `<mc/test.h>` and `mc/test_main.c`) and
 the VS Code extension. The runtime code and headers were written as a
 clean-room reimplementation from a written interface specification, without
-access to the TinyCC files they replace.
+access to the TinyCC files they replace. The runtime's `sys/cdefs.h` (a shim
+in front of the C library's header, not a TinyCC replacement) is also
+first-party.
 
 ## Audit
 
@@ -121,6 +123,7 @@ the TinyCC repository root, first-party paths to this repository.
 | `include/varargs.h`, `win32/include/**` (mingw-w64 headers) | public domain ("no copyright assigned") | Windows headers |
 | `win32/include/tcc/tcc_libm.h` (included by Windows `math.h`) | musl MIT for the marked part, rest no header, so LGPL-2.1 | Windows: inline math functions are compiled into programs that call them |
 | `src/runtime/include/*.h` (`stdarg.h`, `stddef.h`, `float.h`, `stdbool.h`, `stdalign.h`, `stdnoreturn.h`, `tgmath.h`; staged over TinyCC's copies) and `src/runtime/include/mc/*` | MIT OR Apache-2.0 (first-party) | standard headers; `<mc/test.h>` test runners |
+| `src/runtime/include/sys/cdefs.h` | MIT OR Apache-2.0 (first-party) | preprocessor shim in front of the C library's `<sys/cdefs.h>`, no code |
 
 TinyCC's `tcclib.h` is no longer shipped (nothing in mc used it).
 

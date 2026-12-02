@@ -15,7 +15,10 @@
 - `src/cli/run_watch.zig` — `mc run --watch`: supervises an `mc run` child
   process, restarting it on change
 - `src/runtime/include/` — mc's own C headers (`<mc/test.h>`), staged into
-  the embedded runtime's `include/` by `scripts/build.py`
+  the embedded runtime's `include/` by `scripts/build.py`; `sys/cdefs.h`
+  there wraps the C library's, undoing glibc < 2.43 defining
+  `__attribute__` to nothing for tcc (which dropped every attribute after
+  the first system `#include`)
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)
 - `src/lint/` — `mc lint` (`lint.zig`, clang-tidy wrapper; `compdb.zig`
   writes the `.mccache/compile_commands.json` clang-tidy reads)

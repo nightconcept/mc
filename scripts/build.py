@@ -256,7 +256,8 @@ def build(cpu=DEFAULT_CPU):
     # they replace TinyCC's files of the same name: the standard headers
     # (stdarg.h, stddef.h, float.h, stdbool.h, stdalign.h, stdnoreturn.h,
     # tgmath.h) plus <mc/test.h> and the mc/test_main.c runner used by
-    # `mc test`. tccdefs.h, stdatomic.h and varargs.h stay TinyCC's.
+    # `mc test`, and the sys/cdefs.h shim that keeps glibc < 2.43 from
+    # defining __attribute__ away (it has no TinyCC counterpart). tccdefs.h, stdatomic.h and varargs.h stay TinyCC's.
     # TinyCC's tcclib.h is not shipped (nothing in mc uses it).
     shutil.copytree(first_party_include, include_dst, dirs_exist_ok=True)
     # libtcc1.a and the loose support objects (runmain/bt-*/bcheck) are found
