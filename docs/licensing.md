@@ -27,12 +27,22 @@ Audited against TinyCC commit `da44b601fa08646b3dd06a0b7aff03dcbb958de2`
 (nightconcept/tinycc `mc` branch, `build.zig.zon` hash
 `N-V-__8AAO09RgB1lnVFXGTlWdy_VkdQiv0BL2Tw733FsEqg`, VERSION `0.9.28rc`),
 zig-toml `8685923e`, and Zig 0.16.0. The current pin, commit
-`2b6577e1d77116720bb16cb8ae4f0b9f1dc899d2` (fork branch `dev/0.1.0`, hash
-`N-V-__8AANtHRgAy6-2WL_Mu4wCVJpcnMqXlEASHcjUDjo_7`), adds these changes on
-top (plus the macOS include-order fix in `src/libtcc.c`): `src/tccelf.c` emits a `PT_GNU_STACK` header, the aarch64
-compare-exchange in `src/lib/atomic.S` takes its memory order from the
-success-order argument, and the fork's modified files carry LGPL-2.1 §2(a)
-change notices (see [Fork changes](#fork-changes)); no licensing impact. Paths in the TinyCC rows are relative to
+`08476b73a6e9d1e4c4831205963c267290e26e9e` (fork branch `dev/0.1.0`, hash
+`N-V-__8AANoGRwB4awCmbNdi5TmUYl1HDxsF_78sYwNtGnrd`), merges upstream `mob`
+up to `79ba9908` (2026-12-02) and keeps the fork's own changes on top: the
+macOS include-order fix in `src/libtcc.c`, the aarch64 compare-exchange in
+`src/lib/atomic.S` taking its memory order from the success-order argument,
+and the LGPL-2.1 §2(a) change notices on modified files (see
+[Fork changes](#fork-changes)). The fork's earlier `PT_GNU_STACK` change to
+`src/tccelf.c` was dropped in favour of upstream's own (`772dc70d`), so
+`tccelf.c` is unmodified again. Re-audited on 2026-12-02 for that merge:
+upstream added no runtime file. Of the runtime pieces in (b), it changed
+`lib/bcheck.c` (LGPL-2.1 header unchanged), `lib/bt-exe.c` (no header of its
+own; it compiles `src/tccrun.c`, which keeps its LGPL-2.1 header) and
+`include/stdatomic.h` (Apache-2.0 WITH LLVM-exception header unchanged);
+`lib/va_list.c` also changed but mc does not ship it. `libtcc1.c`,
+`atomic.S`, `lib-arm64.c`, `tccdefs.h` and `win32/include/**` are unchanged,
+so the rows below still hold. Paths in the TinyCC rows are relative to
 the TinyCC repository root. A file is listed as "no header" when it has no
 license notice of its own. Those files fall under the project-wide license
 in `src/COPYING` (LGPL-2.1). The TinyCC file headers say "version 2 of the
@@ -43,7 +53,7 @@ this page writes LGPL-2.1-or-later. Re-check these rows after
 ### Fork changes
 
 nightconcept/tinycc moves the upstream tree under `src/` and changes the
-files below relative to upstream `mob` (merge-base `2be0218b`, checked
+files below relative to upstream `mob` (merge-base `79ba9908`, checked
 against the pinned commit). LGPL-2.1 §2(a) asks a modified file to carry a
 prominent notice that it was changed and when. Each file has a short comment
 right after its license header (for the Makefiles and `configure`, at the
@@ -60,7 +70,6 @@ end of the opening comment block) of the form:
 | `src/libtcc.c` | macOS SDK paths are added before the object/preprocess early returns in `tcc_set_output_type()` | 2026-07-19 |
 | `src/tcc.c` | `main()` can be renamed with `-DTCC_MAIN=<name>` so tcc can be linked into another program | 2026-07-19 |
 | `src/lib/atomic.S` (GPL-3.0-or-later WITH GCC-exception-3.1) | aarch64 `__atomic_compare_exchange_N` reads the success order from w4 (tcc passes the weak flag in w3) | 2026-12-02 |
-| `src/tccelf.c` | always emit a non-executable `PT_GNU_STACK` header (also marked inline) | 2026-12-02 |
 | `src/tccmacho.c` | `tcc_add_macos_sdkpath()` finds the SDK via `$SDKROOT` or `xcrun` and adds its include and lib paths | 2026-07-19 |
 | `src/win32/include/_mingw.h` | `__LONG32` and `__MSABI_LONG()` as in mingw-w64 | 2026-08-04 |
 | `src/win32/include/winapi/shellapi.h` | `HDROP` and the `DragQueryFile`/`DragAcceptFiles` API | 2026-08-04 |
