@@ -1854,10 +1854,22 @@ const Engine = struct {
         // of adjacent string literals starts (later ones line up with it).
         var cur: u32 = indent + textWidth(e.text(first));
         var chain: u32 = indent;
+        // Open parentheses: the column after each. After a string literal
+        // chain broken across lines, the next argument of its call starts a
+        // line.
+        var parens: [64]u32 = undefined;
+        var depth: usize = 0;
+        var arg_break: ?usize = null;
+        if (e.isP(first, "(")) {
+            parens[0] = cur;
+            depth = 1;
+        }
         k = first + 1;
         while (k <= end) : (k += 1) {
+            const after_comma = forced_only and arg_break != null and arg_break.? == depth and depth > 0 and depth <= parens.len and e.isP(k - 1, ",") and
+                !e.isComment(k);
             const breaks = k < end and e.toks[k].t.kind != .eod and if (forced_only)
-                e.forcedBreak(k)
+                e.forcedBreak(k) or after_comma
             else
                 ((e.toks[k].t.nl_before > 0 or e.toks[k].t.esc_nl_before) and e.keepsBreak(first, k) or
                     e.toks[k - 1].t.kind == .line_comment);
@@ -1867,15 +1879,31 @@ const Engine = struct {
                 const t = &e.toks[k];
                 t.nl = @min(t.t.nl_before, e.style.max_empty_lines_to_keep + 1);
                 if (t.nl == 0) t.nl = 1;
-                t.sp = if (t.t.kind == .string and e.kind(k - 1) == .string)
+                const string_chain = t.t.kind == .string and e.kind(k - 1) == .string;
+                if (string_chain) arg_break = depth;
+                t.sp = if (string_chain)
                     chain
+                else if (after_comma)
+                    (if (e.style.align_after_open_bracket == .@"align") parens[depth - 1] else indent + e.style.continuation_indent_width)
+                else if (e.style.align_after_open_bracket == .@"align" and depth > 0 and depth <= parens.len and e.isP(k - 1, ",") and
+                    !e.isComment(k) and !e.toks[k].t.in_pp and arg_break != null and arg_break.? == depth)
+                    // An argument after a kept break lines up after its `(`.
+                    parens[depth - 1]
                 else
                     @intCast(@max(0, @as(i64, t.t.col) + delta));
+                if (!string_chain and arg_break != null and arg_break.? == depth and e.isP(k - 1, ",")) arg_break = null;
                 row_start = k;
                 cur = t.sp;
             } else cur += e.toks[k].sp;
             if (e.kind(k) == .string and e.kind(k - 1) != .string) chain = cur;
             cur += textWidth(e.text(k));
+            if (e.isP(k, "(") or e.isP(k, "[") or e.isP(k, "{")) {
+                if (depth < parens.len) parens[depth] = cur;
+                depth += 1;
+            } else if (e.isP(k, ")") or e.isP(k, "]") or e.isP(k, "}")) {
+                depth -|= 1;
+                if (arg_break != null and depth < arg_break.?) arg_break = null;
+            }
         }
         if (over) e.overflow += 1;
     }
