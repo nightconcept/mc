@@ -22,8 +22,8 @@ and compiles a project without needing any tcc flags:
 
 - `build.sources` — array of paths/patterns (default: recursively collect
   `*.c` under `src/`). A pattern containing `*` walks the directory before
-  the first `*` recursively, keeping files with the pattern's suffix
-  (usually `.c`) — this is not full glob syntax, just enough to let a
+  the first `*` recursively, keeping files that end with the text after the
+  last `*` (usually `.c`) — this is not full glob syntax, just enough to let a
   project pick one source file over another explicitly (see "Notes" below).
 - `build.main` — explicit path to the file that owns `main()`. Only needed
   when the resolved `sources` would otherwise contain more than one file
@@ -38,8 +38,15 @@ and compiles a project without needing any tcc flags:
   `lib<name>.dll` (or a `.def`) in a `-L` dir — no import `.lib` needed;
   elsewhere it resolves the usual `lib<name>.a`/`.so`.
 
-`mc init` scaffolds `src/main.c`, `tests/main_test.c` (see
-[Test command](test.md)), and a clean `mc.toml`.
+Test sources (`*.test.c`, see [Test command](test.md)) are never part of a
+build: `mc build` drops them from the default `src/**/*.c` walk, from
+explicit `build.sources` patterns and paths, from `main()` detection, and
+from package source sets. Source walks also skip hidden directories (`.git`,
+`.mccache`, ...), `node_modules`, and the root `bin/`. Inline `TEST()`
+blocks in ordinary sources compile to nothing outside `mc test`.
+
+`mc init` scaffolds `src/main.c` (with an inline `TEST`, see
+[Test command](test.md)) and a clean `mc.toml`.
 
 ## Applications and packages
 

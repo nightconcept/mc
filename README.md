@@ -28,7 +28,7 @@ Or route to an explicit subcommand:
 mc run file.c -- [args]       # compile and run (JIT via tcc)
 mc build                      # build the mc.toml project (reads [build])
 mc build [args]               # build artifact (-c/-S/-o, ...)
-mc test [filter]              # run tests/**/*.c written with <mc/test.h>
+mc test [-w] [-j N] [filter]  # run *.test.c files and inline TEST()s (<mc/test.h>)
 mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
 mc fmt [--check] [files|.]    # format with clang-format
 mc lsp                        # language server on stdio (libtcc diagnostics, symbols, definition, hover)

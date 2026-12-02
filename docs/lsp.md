@@ -79,7 +79,8 @@ one compile of the final text. This is a coalescing debounce, not a timer.
    uses, so system headers and `tccdefs.h` resolve) and an error callback.
 2. Pass the document's own directory, `build.include_dirs`
    (resolved against the project root) and package include roots as include
-   paths, and `build.defines`.
+   paths, and `build.defines`, plus `MC_TEST` so `TEST()` bodies compile
+   (and get diagnostics) as they do under `mc test`.
 3. Set `TCC_OUTPUT_OBJ` and call `tcc_compile_string` with
    `#line 1 "<path>"` prepended to the buffer. Nothing is linked and nothing
    is written to disk.
