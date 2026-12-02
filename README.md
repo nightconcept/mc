@@ -31,7 +31,7 @@ mc build [args]               # build artifact (-c/-S/-o, ...)
 mc test [filter]              # run tests/**/*.c written with <mc/test.h>
 mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
 mc fmt [--check] [files|.]    # format with clang-format
-mc lsp                        # language server on stdio (native, diagnostics via libtcc)
+mc lsp                        # language server on stdio (libtcc diagnostics, symbols, definition, hover)
 mc lsp --clangd               # legacy clangd bridge
 mc init                       # scaffold mc.toml in current directory
 mc tcc [args...]              # pass args straight through to tcc driver
