@@ -5,8 +5,8 @@
 //!
 //! Navigation (documentSymbol, workspace/symbol, definition, hover),
 //! completion (complete.zig), references, highlights and rename (refs.zig),
-//! signature help (signature.zig) and semantic tokens (semantic.zig) run
-//! on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
+//! signature help (signature.zig), semantic tokens (semantic.zig) and
+//! inlay hints (inlay.zig) run on the symbol index in index.zig. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -21,6 +21,7 @@ const complete = @import("complete.zig");
 const refs = @import("refs.zig");
 const signature = @import("signature.zig");
 const semantic = @import("semantic.zig");
+const inlay = @import("inlay.zig");
 
 const Value = std.json.Value;
 
@@ -161,6 +162,7 @@ pub const Server = struct {
             .{ "textDocument/semanticTokens/full", semanticTokensFull },
             .{ "textDocument/semanticTokens/full/delta", semanticTokensDelta },
             .{ "textDocument/semanticTokens/range", semanticTokensRange },
+            .{ "textDocument/inlayHint", inlayHint },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -525,6 +527,18 @@ pub const Server = struct {
         return jsonrpc.writeResult(self.out, arena, id, .{ .data = try self.semanticData(arena, r.view, r.start, r.end) });
     }
 
+    fn inlayHint(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const r = try self.rangeParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const names = try semantic.Names.build(arena, &self.index, &self.docs, r.view);
+        const found = try inlay.hints(arena, &names, r.view.file, r.start, r.end);
+        const out = try arena.alloc(InlayHint, found.len);
+        for (found, out) |h, *o| {
+            const p = r.view.file.position(h.offset);
+            o.* = .{ .position = .{ .line = p.line, .character = p.character }, .label = h.label };
+        }
+        return jsonrpc.writeResult(self.out, arena, id, out);
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -597,6 +611,14 @@ const TextDocumentEdit = struct {
 const ParameterInformation = struct { label: [2]u32 };
 
 const SemanticResult = struct { id: u64, data: []u32 };
+
+const InlayHint = struct {
+    position: Position,
+    label: []const u8,
+    /// InlayHintKind.Parameter.
+    kind: u8 = 2,
+    paddingRight: bool = true,
+};
 
 const SignatureInformation = struct {
     label: []const u8,
@@ -713,6 +735,7 @@ const InitializeResult = struct {
             range: bool = true,
             full: struct { delta: bool = true } = .{},
         } = .{},
+        inlayHintProvider: bool = true,
         completionProvider: struct {
             /// `>` completes after `->`; `"`, `<` and `/` in `#include`.
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
@@ -1030,4 +1053,18 @@ test "semantic tokens requests: full, delta, range" {
     try std.testing.expectEqualStrings(
         \\{"jsonrpc":"2.0","id":5,"result":{"data":[3,9,3,4,0,0,4,1,6,0]}}
     , range);
+}
+
+test "inlay hint request" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try openCalls(&h, "{}");
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"inlayHintProvider\":true") != null);
+    const hints = try h.send(
+        \\{"jsonrpc":"2.0","id":6,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"untitled:1"},"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":6,"result":[{"position":{"line":2,"character":14},"label":"a:","kind":2,"paddingRight":true},{"position":{"line":2,"character":17},"label":"b:","kind":2,"paddingRight":true}]}
+    , hints);
 }

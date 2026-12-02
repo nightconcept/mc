@@ -110,6 +110,7 @@ test {
     _ = @import("refs.zig");
     _ = @import("signature.zig");
     _ = @import("semantic.zig");
+    _ = @import("inlay.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

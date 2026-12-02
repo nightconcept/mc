@@ -74,7 +74,7 @@ pub fn callAt(file: *const csyntax.File, off: u32) ?Call {
 }
 
 /// The identifier naming the function called by the `(` at token `open`.
-fn callee(file: *const csyntax.File, open: u32) ?u32 {
+pub fn callee(file: *const csyntax.File, open: u32) ?u32 {
     var k = open;
     while (k > 0) {
         k -= 1;
