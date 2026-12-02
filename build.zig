@@ -36,6 +36,13 @@ pub fn build(b: *std.Build) void {
     lint_mod.addImport("fmt", fmt_mod);
     lint_mod.addImport("toml", toml_mod);
 
+    const packages_mod = b.createModule(.{
+        .root_source_file = b.path("src/packages/packages.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    packages_mod.addImport("toml", toml_mod);
+
     const lsp_mod = b.createModule(.{
         .root_source_file = b.path("src/lsp/lsp.zig"),
         .target = target,
@@ -43,6 +50,7 @@ pub fn build(b: *std.Build) void {
     });
     lsp_mod.addImport("fmt", fmt_mod);
     lsp_mod.addImport("toml", toml_mod);
+    lsp_mod.addImport("packages", packages_mod);
 
     // ── zig build check ──────────────────────────────────────────────────────
     // Type-check all packages without emitting binaries.
