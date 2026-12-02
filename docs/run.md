@@ -236,8 +236,12 @@ and continues, negative also skips the overlapping copy that was reported).
 
 Limits: a `siglongjmp` out of a signal handler leaves
 the checker's handler depth raised, so checking stays off on that thread
-afterwards; on Windows, a `-b` DLL uses the checker of the executable that
-loads it, which must be built with `-b` too.
+afterwards; a `-b` DLL or shared object uses the checker of the
+executable that loads it, which must be built with `-b` too (on Linux and
+macOS also with `-rdynamic` when the library is loaded with `dlopen`).
+Signal handlers run with checking off for their thread; a signal that
+arrives while its thread is inside the checker or the allocator runs its
+handler as soon as the thread leaves it.
 
 ## Notes
 
