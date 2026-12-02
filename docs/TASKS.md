@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added `mc run --watch` (shared watcher with `mc test`), and fixed `mc add` on deep Windows cache paths with Git's error output in failures.
 - [x] Added native `mc lsp` inactive `#if` regions (via a tcc preprocessor probe), multiple errors per check and token-narrowed error ranges.
 - [x] Fixed tcc-built shared libraries failing to load on glibc >= 2.41 by emitting PT_GNU_STACK (tinycc fork `dev/0.1.0`, pinned by commit).
 - [x] Added VS Code multi-root support: one `mc lsp` per `mc.toml` project, per-project tasks with project-relative problem paths, and a status bar item.

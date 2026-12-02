@@ -29,7 +29,7 @@ write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
 - [x] Project-mode `mc run` (`npm start` feel): builds the `mc.toml` project
       in memory and runs it; `mc run <output>`, `-- args`, `--locked`, deps
       and vendored libraries. Single-file `mc run file.c` unchanged.
-- [ ] `mc run --watch`.
+- [x] `mc run --watch` (restart on change, kills long-running programs).
 
 ### Native language server (replaces the clangd bridge)
 `mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
@@ -94,9 +94,10 @@ needs no external tools. The clangd bridge stays available behind
       per-test crash isolation, `--watch`, parallel `-j`, JUnit reporter.
 - [x] Per-test timeout (default 10 s, `--timeout`/`[test] timeout`).
 
-- [ ] `mc add` fails from very deep directories on Windows (git fetch into
-      the package cache hits the 260-char path limit); consider
-      `core.longpaths` or a shorter cache layout.
+- [x] `mc add` works from deep cache paths on Windows (init+fetch, shorter
+      cache dirs, `core.longpaths`) and shows Git's error output.
+- [ ] Mark `mc.exe` long-path aware (manifest) so tcc can open >260-char
+      package paths.
 
 ### Shipping 0.1.0
 - [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
