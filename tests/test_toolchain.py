@@ -127,6 +127,7 @@ def smoke_test():
         mc("tcc", "-h", capture_output=True, check=True)
 
         version_test(mc)
+        help_test(tmp)
 
         fmt_test(tmp)
         lint_test(tmp)
@@ -159,6 +160,96 @@ def version_test(mc):
     result = mc("tcc", "-v", capture_output=True, text=True, check=True)
     out = result.stdout + result.stderr
     assert f"tcc version {tcc_version}" in out, f"mc tcc -v: unexpected output {out!r}"
+
+
+# Every mc command with its own help, and arguments it rejects as a usage error.
+HELP_COMMANDS = {
+    "run": ["--bogus"],
+    "build": ["--locked", "extra.c"],
+    "test": ["--bogus"],
+    "init": ["--bogus"],
+    "add": ["--bogus"],
+    "update": ["--bogus"],
+    "fmt": ["--bogus"],
+    "lint": ["--bogus"],
+    "lsp": ["--bogus"],
+}
+
+
+def help_test(tmp):
+    """`mc --help` and `mc <command> --help` print one shared format to
+    stdout and exit 0; usage errors are two lines on stderr and exit 2;
+    flags after `mc run file.c` (or `mc file.c`) belong to the program."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    cwd = tmp / "help"
+    cwd.mkdir()
+
+    def mc(*a):
+        return subprocess.run(
+            [str(mc_bin), *a], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60
+        )
+
+    header = f"mc {mc_version()} - the all-in-one C toolchain\n"
+    top = mc("--help").stdout
+    for args in ([], ["help"], ["--help"], ["-h"]):
+        res = mc(*args)
+        assert res.returncode == 0 and res.stderr == "", f"mc {args}: rc={res.returncode} {res.stderr!r}"
+        assert res.stdout.startswith(header) and res.stdout == top, f"mc {args}: {res.stdout!r}"
+    for name in [*HELP_COMMANDS, "tcc"]:
+        assert f"\n  {name}  " in top, f"mc --help does not list {name}: {top!r}"
+    assert "Run 'mc <command> --help' for details." in top, top
+
+    for name, bad in HELP_COMMANDS.items():
+        for args in ([name, "--help"], [name, "-h"], ["help", name], ["--help", name]):
+            res = mc(*args)
+            assert res.returncode == 0 and res.stderr == "", f"mc {args}: rc={res.returncode} {res.stderr!r}"
+            assert res.stdout.startswith(f"Usage:\n  mc {name}"), f"mc {args}: {res.stdout!r}"
+            assert "\nOptions:\n" in res.stdout and "\nExamples:\n" in res.stdout, res.stdout
+        assert mc("help", name).stdout == mc(name, "--help").stdout
+
+        res = mc(name, *bad)
+        lines = res.stderr.splitlines()
+        assert res.returncode == 2 and res.stdout == "", f"mc {name} {bad}: rc={res.returncode} {res.stdout!r}"
+        assert len(lines) == 2 and lines[0].startswith(f"mc {name}: "), f"mc {name} {bad}: {res.stderr!r}"
+        assert lines[1] == f"Run 'mc {name} --help' for usage.", res.stderr
+
+    # --help anywhere before `--` is mc's.
+    assert mc("test", "parse", "--help").stdout.startswith("Usage:\n  mc test")
+    assert mc("build", "hello.c", "-h").stdout.startswith("Usage:\n  mc build")
+    assert "mc tcc --help" in mc("build", "--help").stdout
+    # `mc tcc --help` (and `mc help tcc`) is tcc's own help.
+    res = mc("tcc", "--help")
+    assert res.returncode == 0 and "Usage: tcc" in res.stdout, res.stdout + res.stderr
+    assert mc("help", "tcc").stdout == res.stdout
+
+    # After the source file, flags are the program's.
+    (cwd / "args.c").write_text(
+        '#include <stdio.h>\n'
+        'int main(int c, char **v) { for (int i = 1; i < c; i++) printf("[%s]\\n", v[i]); return 0; }\n'
+    )
+    res = mc("run", "args.c", "--help")
+    assert res.returncode == 0 and res.stdout == "[--help]\n", res.stdout + res.stderr
+    res = mc("args.c", "-h", "x")
+    assert res.returncode == 0 and res.stdout == "[-h]\n[x]\n", res.stdout + res.stderr
+    assert mc("run", "--help", "args.c").stdout.startswith("Usage:\n  mc run")
+
+    # Unknown commands, with a suggestion only for a near miss.
+    res = mc("biuld")
+    assert res.returncode == 2 and res.stderr == (
+        "mc: unknown command 'biuld'\nDid you mean 'mc build'?\nRun 'mc --help' for usage.\n"
+    ), res.stderr
+    res = mc("frobnicate")
+    assert res.returncode == 2 and res.stderr == "mc: unknown command 'frobnicate'\nRun 'mc --help' for usage.\n", res.stderr
+    res = mc("help", "tset")
+    assert res.returncode == 2 and "mc help: unknown command 'tset'\nDid you mean 'mc test'?" in res.stderr, res.stderr
+
+    # Package commands say what they need.
+    res = mc("add")
+    assert res.returncode == 2 and res.stderr.startswith("mc add: missing the Git URL"), res.stderr
+    res = mc("add", "acme/json")
+    assert res.returncode == 2 and "'acme/json' is not a Git URL" in res.stderr, res.stderr
+    res = mc("update")
+    assert res.returncode == 1 and res.stderr.startswith("mc update: no mc.toml found"), res.stderr
 
 
 def init_test(tmp):
@@ -1328,18 +1419,18 @@ def lsp_format_test(tmp):
 
 
 def lsp_args_test(tmp):
-    """`mc lsp --help` prints usage; unknown arguments (the removed
-    `--clangd` bridge included) are rejected before the server starts."""
+    """`mc lsp --help` prints usage; unknown flags (the removed `--clangd`
+    bridge included) are rejected before the server starts."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     res = subprocess.run([str(mc_bin), "lsp", "--help"], cwd=tmp, capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"mc lsp --help failed: rc={res.returncode} {res.stderr!r}"
-    assert "Usage: mc lsp" in res.stdout, f"mc lsp --help printed no usage: {res.stdout!r}"
+    assert res.stdout.startswith("Usage:\n  mc lsp"), f"mc lsp --help printed no usage: {res.stdout!r}"
 
     res = subprocess.run(
         [str(mc_bin), "lsp", "--clangd"], cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30
     )
     assert res.returncode == 2, f"mc lsp --clangd: expected rc=2, got {res.returncode}"
-    assert "unknown argument '--clangd'" in res.stderr, f"mc lsp --clangd error: {res.stderr!r}"
+    assert "mc lsp: unknown flag '--clangd'" in res.stderr, f"mc lsp --clangd error: {res.stderr!r}"
 
 
 def project_run_test(tmp):
@@ -1390,7 +1481,7 @@ def project_run_test(tmp):
     res = mc("run", "nope")
     assert res.returncode == 1 and "unknown output 'nope'" in res.stderr, res.stderr
     res = mc("run", "a", "b")
-    assert res.returncode == 1 and "Usage: mc run" in res.stderr, res.stderr
+    assert res.returncode == 2 and "mc run: unexpected argument 'b'" in res.stderr, res.stderr
 
     # A compile error fails the run without running anything.
     (proj / "src" / "util" / "util.c").write_text('int twice(int x) { return 2 * x }\n')
