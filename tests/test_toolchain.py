@@ -698,7 +698,7 @@ def lsp_test(tmp):
 
 def lsp_navigation_test(tmp):
     """Native `mc lsp` navigation: documentSymbol, definition, hover, workspace/symbol, completion,
-    references, documentHighlight, rename and signatureHelp."""
+    references, documentHighlight, rename, signatureHelp, semantic tokens, inlay hints and folding."""
     mc_bin = BUILD_DIR / f"mc{EXE}"
     proj = tmp / "lsp_nav_test"
     (proj / "include").mkdir(parents=True)
@@ -926,6 +926,44 @@ def lsp_navigation_test(tmp):
         # Outside any call: nothing.
         none = client.request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": {"line": 6, "character": 12}})
         assert none["result"] is None, none
+
+        # Semantic tokens: decode the relative encoding with the advertised legend.
+        legend = caps["semanticTokensProvider"]["legend"]
+        assert caps["semanticTokensProvider"]["full"] == {"delta": True} and caps["semanticTokensProvider"]["range"], caps
+        full = client.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["result"]
+        data, line, col, tokens = full["data"], 0, 0, {}
+        for i in range(0, len(data), 5):
+            d_line, d_start, length, kind, mods = data[i:i + 5]
+            line += d_line
+            col = col + d_start if d_line == 0 else d_start
+            names = {legend["tokenModifiers"][b] for b in range(len(legend["tokenModifiers"])) if mods >> b & 1}
+            tokens[(line, col)] = (calls.split("\n")[line][col:col + length], legend["tokenTypes"][kind], names)
+        assert tokens[(3, 4)] == ("main", "function", {"declaration", "definition"}), tokens
+        assert tokens[(4, 8)] == ("sum", "variable", {"declaration", "definition"}), tokens
+        assert tokens[(4, 14)] == ("add", "function", set()), tokens
+        assert tokens[(5, 23)] == ("sum", "variable", set()), tokens
+        printf = tokens.get((5, 4))
+        if printf is not None or IS_WINDOWS:
+            # From the runtime's <stdio.h>: a library function.
+            assert printf == ("printf", "function", {"defaultLibrary"}), tokens
+        assert all(t[1] != "keyword" for t in tokens.values()), tokens
+        delta = client.request(
+            "textDocument/semanticTokens/full/delta", {"textDocument": {"uri": uri}, "previousResultId": full["resultId"]}
+        )["result"]
+        assert delta["edits"] == [] and delta["resultId"] != full["resultId"], delta
+
+        # Parameter-name inlay hints (printf's variadic call gets none).
+        hints = client.request("textDocument/inlayHint", {
+            "textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 8, "character": 0}},
+        })["result"]
+        assert sorted((h["position"]["line"], h["position"]["character"], h["label"], h["kind"]) for h in hints) == [
+            (4, 18, "a:", 2), (4, 21, "b:", 2), (5, 23, "a:", 2), (5, 28, "b:", 2)
+        ], hints
+
+        # Folding: the include run and main's body (this client folds within lines).
+        folds = client.request("textDocument/foldingRange", {"textDocument": {"uri": uri}})["result"]
+        assert {"startLine": 0, "endLine": 1, "kind": "imports"} in folds, folds
+        assert {"startLine": 3, "startCharacter": 16, "endLine": 7, "endCharacter": 0} in folds, folds
 
         assert client.request("shutdown")["result"] is None
         client.notify("exit")
