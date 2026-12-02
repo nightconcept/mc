@@ -163,8 +163,11 @@ bridge (`mc lsp --clangd`) has been removed.
       in the fork's arm64 code generator and Mach-O writer.
 
 - [ ] Native `mc fmt` phases 2-4 — see
-      [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 (native
-      engine reading `.clang-format`, `[fmt]` overriding it per key) is done.
+      [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 is done.
+      Phase 2 (non-breaking layout: macro bodies, directives, comments,
+      alignment) reaches 86-92% byte-identical with clang-format on files
+      that need no line breaks (91.6% llvm, 91.7% google, 85.8% mc
+      default); the remaining gaps mostly need the phase 3 line breaker.
 - [ ] Native `mc lint` phases 2+ (macro-aware checks, fix-its, type-aware
       checks) — see [plan 003](docs/exec-plans/active/003-native-lint.md).
       Phase 1 is done: native checks named after clang-tidy's, `.clang-tidy`
