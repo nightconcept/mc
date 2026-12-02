@@ -127,10 +127,13 @@ bridge (`mc lsp --clangd`) has been removed.
       `va_list`, builtins, atomics, tcov, backtrace helpers, standard
       headers) with first-party MIT code, built clean-room — record in
       [docs/cleanroom/runtime](docs/cleanroom/runtime/README.md).
-- [ ] Clean-room replacement of `bcheck.c` (bounds checking, `-b`) and
-      `bt-exe.c` (backtraces in built executables, `-bt`), the last LGPL
-      code that can end up in a user's binary. Same spec → implement →
-      review process; `tccdefs.h` stays (macros only, LGPL §5).
+- [x] Clean-room replacement of `bt-exe.c` (backtraces in built executables,
+      `-bt`): first-party engine with stabs/DWARF line lookup, stack-overflow
+      backtraces, fixed Windows exception handling — record in
+      [docs/cleanroom/bounds-backtrace](docs/cleanroom/bounds-backtrace/README.md).
+- [ ] Clean-room replacement of `bcheck.c` (bounds checking, `-b`), the last
+      LGPL code that can end up in a user's binary (round 2, same spec and
+      process); `tccdefs.h` stays (macros only, LGPL §5).
 - [x] The tinycc fork's modified files carry LGPL §2(a) change notices
       (fork-only files such as `ztcc.zig` still need a license decision).
 - [x] The `.vsix` ships generated third-party notices, checked in CI.

@@ -259,7 +259,8 @@ is only about the runtime pieces from table (b) that end up in your binary:
   program's object files). These are debugging builds; release builds
   without `-b` do not contain it. `-bt` alone links no TinyCC code: the
   backtrace engine `bt-exe.o` is mc's own clean-room replacement, written
-  from a specification by an implementer who did not see TinyCC's sources.
+  from a specification by an implementer who did not see TinyCC's sources
+  (record: [cleanroom/bounds-backtrace](cleanroom/bounds-backtrace/README.md)).
   A DLL built with `-bt`/`-b` gets only mc's `bt-dll.o` and uses the engine
   (and checker) in the executable that loads it. `mc run` and `mc test` use
   `-bt` in memory only, with the engine inside `mc`, so nothing is
