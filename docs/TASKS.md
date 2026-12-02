@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.
 - [x] Confirmed the tcc 3-stage bootstrap stress target (mc -> tcc#1 -> tcc#2
       -> tcc#3, #2 and #3 byte-identical) already ships as
       `smoke_tcc_bootstrap()` in `tests/test_stress.py`; verified

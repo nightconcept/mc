@@ -68,6 +68,7 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added a single mc version source (`build.zig.zon` 0.1.0) with `mc --version`, switched releases to `v<version>` tags, made `just`/lefthook work on Windows without `python3`, and consolidated plans into `docs/exec-plans/`.
 - Confirmed the tcc 3-stage bootstrap stress target already ships in `tests/test_stress.py` and passes on Windows.
 - Fixed released binaries crashing with SIGILL on CPUs older than the CI runner: added `scripts/build.py --cpu` (default `native`), pointed `just ci` at the new `just build-portable` (`--cpu baseline`), and made `just package` refuse a native-CPU build.
 - Ported custom multi-step T1 build recipes in test_legacy.py for tests 148-151 (linker symbols, copy relocations, linker boundaries, DSO symbols) and fixed tool PATH resolution in src/fmt/format.zig.

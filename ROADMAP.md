@@ -9,19 +9,19 @@ Versions are semver from here on. Work toward a release accumulates on a
 `dev/<version>` branch (currently `dev/0.1.0`) and lands on `main` through one
 reviewed PR. Status legend: `[ ]` planned, `[~]` in progress, `[x]` done.
 Detailed per-item records stay in [docs/TASKS.md](docs/TASKS.md); design
-write-ups live in `docs/research/` and plans in `docs/plans/`.
+write-ups live in `docs/research/` and plans in `docs/exec-plans/`.
 
 ## 0.1.0 — foundation, native LSP core, editor, tests
 
 ### Versioning and dev experience
-- [ ] Single source of truth for the mc version (`0.1.0`), reported by
-      `mc --version` alongside the bundled tcc version.
-- [ ] Release workflow tags `v<semver>` from the version file instead of
-      date-based `yyyy.mm.dd-mc-<hash>` tags.
-- [ ] `just` recipes work on Windows without a `python3` alias.
-- [ ] Housekeeping: reconcile `docs/TASKS.md` (bootstrap check already
-      shipped), move finished plans out of `active/`, unify `docs/plans/`
-      and `docs/exec-plans/`.
+- [x] Single source of truth for the mc version: `build.zig.zon` `.version`
+      (`0.1.0`), reported by `mc --version` / `mc -V` with the tcc version.
+- [x] Release workflow publishes `v<version>` from `build.zig.zon` when that
+      tag doesn't exist yet, replacing scheduled date-based tags.
+- [x] `just` recipes and lefthook hooks work on Windows without `python3`.
+- [x] Housekeeping: reconciled `docs/TASKS.md` (bootstrap check already
+      shipped), consolidated plans into `docs/exec-plans/` and archived the
+      finished URL-packages plan.
 
 ### Native language server (replaces the clangd bridge)
 `mc lsp` is currently a clangd proxy. The goal is a Zig LSP server that runs
