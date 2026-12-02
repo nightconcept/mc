@@ -188,6 +188,57 @@ macOS any thread-local variable is a compile error (`thread-local variables
 are not supported on macOS yet`) for `mc run`, `mc build`, `mc test` and in
 the editor. Proper support is on the roadmap.
 
+## Bounds checking (`-b`)
+
+`-b` compiles a program with run-time bounds checking: every pointer
+dereference, pointer arithmetic step and `mem*`/`str*` call is checked
+against the object the pointer came from (global, local, `alloca`/VLA,
+`malloc`ed block, `argv`/`environ` strings, `mmap`ed area). It works the
+same in memory (`mc run -b file.c`, `mc tcc -b -run file.c`) and in a
+built executable (`mc build -b file.c -o file`, which also links the
+`-bt` backtrace engine). The checker, `bcheck.o`, is mc's own runtime code
+(see [Licensing](licensing.md)).
+
+An error prints a report at the line that caused it and stops the program
+with exit status 255:
+
+```text
+$ mc run -b over.c
+over.c:5: at over: BCHECK: 0x4c9e28 (size 4) is outside of the region (0x4c9e00..0x4c9e27)
+over.c:9: by main
+over.c:5: at over: RUNTIME ERROR: invalid memory access
+over.c:9: by main
+```
+
+Other reports: `invalid pointer P, size 0xN in memcpy dest` (a library
+call's span leaves its object), `overlapping regions ... in memcpy`,
+`freeing invalid region` (double free, freeing an interior pointer or a
+local). Freed blocks are poisoned and kept in a quarantine for a while, so
+a use after `free` is reported as an access outside the region.
+`malloc(0)` returns a one-byte block.
+
+Environment variables change the checker's behaviour. Each is on when set,
+even to an empty value; `TCC_BOUNDS_<NAME>` and `MC_BOUNDS_<NAME>` are the
+same switch:
+
+| Variable | Effect |
+| --- | --- |
+| `TCC_BOUNDS_WARN_POINTER_ADD` | also report pointer arithmetic that leaves an object (normally only the later dereference is) |
+| `TCC_BOUNDS_NEVER_FATAL` | report errors but keep running (exit status unchanged) |
+| `TCC_BOUNDS_PRINT_HEAP` | at exit, print blocks never freed: `BCHECK: leak: malloc 10 bytes at 0x...` |
+| `TCC_BOUNDS_PRINT_STATISTIC` | at exit, print call counts: `BCHECK: stat: <name> <count>` |
+| `TCC_BOUNDS_PRINT_CALLS` | print each checker call as it happens: `file.c:12: at main: BCHECK call: __bound_malloc(0x10)` |
+
+A program can switch checking off and on around code (`void
+__bounds_checking(int delta)`, off while the sum is positive) and make
+errors non-fatal (`void __bound_never_fatal(int delta)`: positive reports
+and continues, negative also skips the overlapping copy that was reported).
+
+Limits: a `siglongjmp` out of a signal handler leaves
+the checker's handler depth raised, so checking stays off on that thread
+afterwards; on Windows, a `-b` DLL uses the checker of the executable that
+loads it, which must be built with `-b` too.
+
 ## Notes
 
 - Requires the embedded TinyCC runtime cache, extracted lazily on first

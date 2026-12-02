@@ -12,7 +12,11 @@
   `build/tcc`. Each `NN_name.c` is compared byte-for-byte against
   `NN_name.expect`, usually via `tcc -run`. A handful of upstream tests use
   a custom multi-file/`T1` Makefile recipe we haven't ported and are
-  skipped (see `SKIP_CUSTOM_RECIPE` in that script).
+  skipped (see `SKIP_CUSTOM_RECIPE` in that script). The bounds-checking tests
+  (`-b`: 112, 114-117, 121, 122, 126, 132) run with mc's `bcheck.o`, on
+  Windows too except 114 and 117; 114 and 126 are built as executables and
+  run, as upstream does. `python tests/test_legacy.py NAME...` runs only the
+  named tests.
 - **Toolchain (`just test-toolchain`)** — `tests/test_toolchain.py` runs
   Zig unit tests plus `mc` CLI smoke tests (not TinyCC compilation
   correctness), then the runtime tests in `tests/test_runtime.py`: small
@@ -23,7 +27,11 @@
   engine `bt-exe.o` of `-bt` executables: crash reports with stabs and
   DWARF line info, call-line attribution, `-bt<N>` limits, skip prefixes,
   threads, shared objects/DLLs, Windows exception codes, stack overflow,
-  corrupt frame chains and random line tables). `python
+  corrupt frame chains and random line tables; and the `-b` bounds checker
+  `bcheck.o`: the report of every error kind, use after free, double and
+  invalid `free`, `realloc`/`calloc`/`malloc(0)` edge cases, the
+  `TCC_BOUNDS_*`/`MC_BOUNDS_*` variables, signals, threads, `fork`, `wmain`
+  arguments and `-b` DLLs/shared objects, as executables and with `-run`). `python
   tests/test_runtime.py` runs them alone after a build;
   `MC_KEEP_RUNTIME_TMP=1` keeps the work directory of a failed run.
 - **Both (`just test`)** — legacy first, then toolchain. Order matters:

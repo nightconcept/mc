@@ -177,6 +177,10 @@ mc build -S file.c             # compile to assembly
 mc build file.c -o file         # compile + link an executable
 ```
 
+`-b` builds a bounds-checked executable; see
+[Bounds checking](run.md#bounds-checking--b) for its reports and
+`TCC_BOUNDS_*`/`MC_BOUNDS_*` variables.
+
 ## Notes
 
 - Unlike `mc run`/bare invocation, `build` does not add `-run` — it

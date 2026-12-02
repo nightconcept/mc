@@ -71,7 +71,8 @@ compilations with its own internal lock.
 `mc-runtime.tar`) so a plain `mc` binary can compile/run C without a
 separate install step. Most of it is mc's own code: the support objects in
 `src/runtime/lib/` (Windows startup in `win32/`; the `-bt` backtrace engine
-`bt-exe.c`, one translation unit with its parts in `bt/`) and the standard headers in
+`bt-exe.c`, one translation unit with its parts in `bt/`; the `-b` bounds
+checker `bcheck.c`, likewise with `bcheck/`) and the standard headers in
 `src/runtime/include/`, which replace TinyCC's files of the same name; only
 the files in `TINYCC_RUNTIME_SOURCES` (`scripts/build.py`) and `tccdefs.h`,
 `stdatomic.h` and the Windows CRT headers still come from TinyCC.

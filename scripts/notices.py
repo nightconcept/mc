@@ -36,8 +36,8 @@ Component                       License                         Where
 ------------------------------  ------------------------------  --------------------------
 TinyCC compiler (tcc.c, libtcc) LGPL-2.1-or-later               mc binary
 TinyCC runtime pieces           LGPL-2.1-or-later (default for  mc embedded runtime
-  (lib/bcheck.c,                  files without their own         (bcheck.o: linked only
-  include/tccdefs.h)              header; see below)              with -b; tccdefs.h header)
+  (include/tccdefs.h)             files without their own         (tccdefs.h header)
+                                  header; see below)
   lib/libtcc1.c                 GPL-2.0-or-later with a         libtcc1.a
                                   libgcc-style linking exception
   lib/atomic.S                  GPL-3.0-or-later WITH           libtcc1.a
@@ -47,7 +47,8 @@ TinyCC runtime pieces           LGPL-2.1-or-later (default for  mc embedded runt
   win32/include (mingw-w64)     Public domain                   runtime headers (Windows)
   win32/include/tcc/tcc_libm.h  MIT (musl) + LGPL-2.1           runtime headers (Windows)
 The rest of the embedded runtime (startup code, libtcc1.a helpers, runmain.o,
-bt-log.o, bt-dll.o, the bt-exe.o backtrace engine and the standard headers)
+bt-log.o, bt-dll.o, the bt-exe.o backtrace engine, the bcheck.o bounds
+checker and the standard headers)
 is mc's own code, under mc's license (MIT OR Apache-2.0).
 zig-toml                       MIT                             mc binary
 Zig standard library and        MIT                             mc binary
