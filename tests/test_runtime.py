@@ -5,8 +5,9 @@ Covers the first-party replacements in src/runtime/lib/ and
 src/runtime/include/: Windows startup (console/GUI/wide/DLL), __chkstk,
 alloca and VLAs, __va_arg, the bit builtins, atomics, the standard headers
 (float.h, stddef.h, tgmath.h, ...), the -run exit machinery (runmain.o),
-test coverage (tcov), tcc_backtrace (bt-log.o/bt-dll.o) and the backtrace
-engine of -bt executables (bt-exe.o). Every program is compiled with the
+test coverage (tcov), tcc_backtrace (bt-log.o/bt-dll.o), the backtrace
+engine of -bt executables (bt-exe.o) and the -b bounds checker (bcheck.o).
+Every program is compiled with the
 built `mc tcc`, so these run against the embedded runtime.
 Called from tests/test_toolchain.py; also runnable on its own after a build.
 """
@@ -1602,18 +1603,413 @@ int main(void)
 
 
 def btexe_bcheck_test(ctx):
-    # -b executables: TinyCC's bcheck.o reports through this engine.
-    if IS_ARM64:
-        return  # bcheck's arm64 support is not exercised here
+    # -b executables: bcheck.o reports through this engine, starting at the
+    # user's frame; then the poisoned access faults.
     d = ctx.dir("btexe-bcheck")
     m = marks(BTX_BOUND_C)
-    exe = bt_build(d, "bound", BTX_BOUND_C, ["-b"])
-    res = run([exe], d)
-    lines = err_lines(res)
-    assert res.returncode == 255 and "end" not in res.stdout, res
-    report = next(i for i, line in enumerate(lines) if "BCHECK:" in line)
-    assert "is outside of the region" in lines[report], lines
-    assert lines[report + 1:report + 3] == [f"bound.c:{m['over']}: by over", f"bound.c:{m['mover']}: by main"], lines
+    for fmt, flags in BT_FORMATS:
+        exe = bt_build(d, "bound", BTX_BOUND_C, ["-b", *flags[1:]])
+        res = run([exe], d)
+        assert res.returncode == 255 and "end" not in res.stdout, (fmt, res)
+        assert [tcc_filter(line) for line in err_lines(res)] == [
+            f"bound.c:{m['over']}: at over: BCHECK: ........ (size 4) is outside of the region (..................)",
+            f"bound.c:{m['mover']}: by main",
+            f"bound.c:{m['over']}: at over: RUNTIME ERROR: invalid memory access",
+            f"bound.c:{m['mover']}: by main"], (fmt, res.stderr)
+
+
+# ---------------------------------------------------------------------------
+# bcheck.o, the bounds checker of -b programs (cleanroom3 spec 50-52)
+#
+# One program, one case per run (argv[1]). Expected lines are the format of
+# TinyCC's checker (decision 1) after TinyCC's address filter; line numbers
+# come from "// @name" markers.
+
+def tcc_filter(text):
+    """TinyCC's test filter: hex/x runs of 5+ become '........', then 0x<hex> becomes '0x?'."""
+    return re.sub(r"0x[0-9A-Fa-f]+", "0x?", re.sub(r"[0-9A-Fa-fx]{5,}", "........", text))
+
+
+BCX_C = r'''#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <signal.h>
+#ifdef _WIN32
+#include <malloc.h>
+#else
+#include <alloca.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+void __bounds_checking(int delta);
+void __bound_never_fatal(int delta);
+int g[10];
+struct pair { int a, b; };
+struct trio { int x[3]; };
+static volatile int sink;
+static jmp_buf jb;
+static volatile int got_sig;
+static void on_sig(int s) { got_sig = s; }
+static void deep(int n)
+{
+    char v[n + 8];
+    memset(v, 1, n + 8);
+    if (n > 0)
+        deep(n - 1);
+    else
+        longjmp(jb, 1);
+}
+#ifndef _WIN32
+static void *worker(void *arg)
+{
+    int *p = malloc(4 * sizeof(int));
+    p[(int)(intptr_t)arg] = 1;                                   // @worker
+    free(p);
+    return 0;
+}
+static void *churn(void *arg)
+{
+    int i;
+    for (i = 0; i < 5000; i++) {
+        char *p = malloc(32 + i % 64);
+        p[0] = 1;
+        p[31] = 2;
+        free(p);
+        {
+            int n = 8 + i % 16;
+            char v[n];
+            v[n - 1] = 1;
+            sink += v[n - 1];
+        }
+        {
+            jmp_buf j;
+            volatile int k = 0;
+            if (!setjmp(j)) {
+                k = 1;
+                longjmp(j, 1);
+            }
+            sink += k;
+        }
+    }
+    return arg;
+}
+#endif
+int main(int argc, char **argv)
+{
+    const char *w = argc > 1 ? argv[1] : "";
+    printf("start\n");
+    fflush(stdout);
+    if (!strcmp(w, "global_r")) sink = g[10];                              // @global_r
+    else if (!strcmp(w, "global_w")) g[10] = 1;                            // @global_w
+    else if (!strcmp(w, "local")) { int a[4]; int i = 4; a[i] = 1; sink = a[0]; } // @local
+    else if (!strcmp(w, "addr")) { int x = 1; int *p = &x; sink = p[1]; }  // @addr
+    else if (!strcmp(w, "heap")) { int *p = malloc(16); p[4] = 1; }        // @heap
+    else if (!strcmp(w, "alloca")) { int n = argc + 5; char *p = alloca(n); p[n] = 1; } // @alloca
+    else if (!strcmp(w, "vla")) { int n = argc + 5; char v[n]; v[n] = 1; sink = v[0]; } // @vla
+    else if (!strcmp(w, "uaf_r")) { int *p = malloc(16); free(p); sink = p[1]; } // @uaf_r
+    else if (!strcmp(w, "uaf_w")) { int *p = malloc(16); free(p); p[1] = 3; }    // @uaf_w
+    else if (!strcmp(w, "shrink")) { int *p = malloc(16); int *q = realloc(p, 8); q[2] = 1; } // @shrink
+    else if (!strcmp(w, "realloc0")) { char *p = malloc(8); realloc(p, 0); sink = p[0]; } // @realloc0
+    else if (!strcmp(w, "malloc0_1")) { char *p = malloc(0); sink = p[1]; } // @malloc0_1
+    else if (!strcmp(w, "strdup")) { char *s = strdup("hello"); sink = s[5]; free(s); s = strdup("x"); sink = s[2]; } // @strdup
+    else if (!strcmp(w, "argv")) { size_t n = strlen(argv[0]); sink = argv[0][n + 1]; } // @argv
+    else if (!strcmp(w, "dfree")) { int *p = malloc(16); free(p); free(p); } // @dfree
+    else if (!strcmp(w, "ifree")) { char *p = malloc(16); free(p + 1); }    // @ifree
+    else if (!strcmp(w, "lfree")) { int x[2]; free(x); }                    // @lfree
+    else if (!strcmp(w, "qrealloc")) { char *p = malloc(16); free(p); p = realloc(p, 32); } // @qrealloc
+    else if (!strcmp(w, "strncpy_pad")) { char d[10]; strncpy(d, "ab", 100); } // @strncpy_pad
+    else if (!strcmp(w, "memset")) { char *p = malloc(10); memset(p, 0, 11); }  // @memset
+    else if (!strcmp(w, "ovl")) { char b[10] = "abcdefghi"; memcpy(b + 1, b, 5); } // @ovl
+    else if (!strcmp(w, "struct")) { struct trio *ps = malloc(3 * sizeof *ps); memcpy(&ps[3], &ps[2], sizeof *ps); } // @struct
+    else if (!strcmp(w, "poison")) { int a[10]; int *p = a + 11; p -= 5; sink = *p; } // @poison
+    else if (!strcmp(w, "grow")) { int *p = malloc(8); int *q = realloc(p, 64); q[15] = 1; free(q); printf("grow ok\n"); }
+    else if (!strcmp(w, "calloc_ovf")) { void *p = calloc(SIZE_MAX / 2, 4); printf("calloc %s\n", p ? "nonnull" : "null"); }
+    else if (!strcmp(w, "malloc0")) { char *p = malloc(0); sink = p[0]; free(p); printf("malloc0 ok\n"); }
+    else if (!strcmp(w, "end_ok")) { int a[10]; int *p = a + 10; p[-1] = 4; printf("end %d\n", a[9]); }
+    else if (!strcmp(w, "offsetof")) { printf("offsetof %d\n", (int)(size_t)&((struct pair *)0)->b); }
+    else if (!strcmp(w, "off")) { __bounds_checking(1); sink = g[10]; __bounds_checking(-1); printf("off ok\n"); }
+    else if (!strcmp(w, "never1")) { char *p = malloc(10); __bound_never_fatal(1); memset(p, 0, 11); printf("never ok\n"); } // @never1
+    else if (!strcmp(w, "never_neg")) { char b[10] = "abcdefghi"; __bound_never_fatal(-1); memcpy(b + 1, b, 5); printf("%s\n", b); } // @never_neg
+    else if (!strcmp(w, "leak")) { char *p = malloc(10); p[0] = 1; printf("leak ok\n"); }
+    else if (!strcmp(w, "setjmp")) {
+        if (!setjmp(jb))
+            deep(5);
+        { char v[argc + 30]; memset(v, 0, sizeof v); }
+        printf("setjmp ok\n");
+    }
+    else if (!strcmp(w, "signal")) { signal(SIGINT, on_sig); raise(SIGINT); printf("signal %d\n", got_sig == SIGINT); }
+#ifndef _WIN32
+    else if (!strcmp(w, "sigign")) { signal(SIGPIPE, SIG_IGN); raise(SIGPIPE); printf("sigign ok\n"); }
+    else if (!strcmp(w, "sigaction")) {
+        struct sigaction sa, old;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_sig;
+        sigaction(SIGUSR1, &sa, 0);
+        sigaction(SIGUSR1, 0, &old);
+        raise(SIGUSR1);
+        printf("sigaction %d %d %d\n", old.sa_handler == on_sig, signal(SIGUSR1, SIG_DFL) == on_sig, got_sig == SIGUSR1);
+    }
+    else if (!strcmp(w, "builtin")) { char b[10] = "abcdefghi"; __builtin_memcpy(b + 1, b, 5); } // @builtin
+    else if (!strcmp(w, "mmap")) {
+        char *m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        m[4095] = 1;
+        m[4096] = 1;                                                       // @mmap
+    }
+    else if (!strcmp(w, "thread")) { pthread_t t; pthread_create(&t, 0, worker, (void *)(intptr_t)4); pthread_join(t, 0); }
+    else if (!strcmp(w, "threads")) {
+        pthread_t t[8];
+        int i;
+        for (i = 0; i < 8; i++)
+            pthread_create(&t[i], 0, churn, 0);
+        for (i = 0; i < 8; i++)
+            pthread_join(t[i], 0);
+        printf("threads ok\n");
+    }
+    else if (!strcmp(w, "fork")) {
+        pthread_t t[4];
+        int i, st = -1;
+        pid_t pid;
+        for (i = 0; i < 4; i++)
+            pthread_create(&t[i], 0, churn, 0);
+        pid = fork();
+        if (pid == 0) {
+            char *p = malloc(100);
+            p[99] = 1;
+            free(p);
+            _exit(0);
+        }
+        waitpid(pid, &st, 0);
+        for (i = 0; i < 4; i++)
+            pthread_join(t[i], 0);
+        printf("fork %d\n", st);
+    }
+#endif
+#ifdef __linux__
+    else if (!strcmp(w, "getline")) {
+        FILE *f = fopen(argv[0], "rb");
+        char *line = 0;
+        size_t cap = 0;
+        getline(&line, &cap, f);
+        line[0] = 0;
+        free(line);
+        fclose(f);
+        printf("getline ok\n");
+    }
+#endif
+    else
+        printf("unknown case\n");
+    printf("end\n");
+    return 0;
+}
+'''
+
+ACCESS = "BCHECK: ........ (size {}) is outside of the region (..................)"
+FAULT = "RUNTIME ERROR: invalid memory access"
+# Case -> (access size): a BCHECK report at the marked line, then the fault there.
+BCX_ACCESS = {"global_r": 4, "global_w": 4, "local": 4, "addr": 4, "heap": 4, "alloca": 1, "vla": 1,
+              "uaf_r": 4, "uaf_w": 4, "shrink": 4, "realloc0": 1, "malloc0_1": 1, "strdup": 1, "argv": 1}
+# Case -> the one fatal report (status 255, nothing after it).
+BCX_FATAL = {
+    "dfree": "BCHECK: freeing invalid region",
+    "ifree": "BCHECK: freeing invalid region",
+    "lfree": "BCHECK: freeing invalid region",
+    "qrealloc": "BCHECK: freeing invalid region",
+    "strncpy_pad": "BCHECK: invalid pointer ........, size 0x? in strncpy dest",
+    "memset": "BCHECK: invalid pointer ........, size 0x? in memset",
+    "ovl": "BCHECK: overlapping regions ........(0x?), ........(0x?) in memcpy",
+    "struct": "BCHECK: invalid pointer ........, size 0x? in memcpy dest",
+}
+# Case -> stdout line printed by a run with no report.
+BCX_CLEAN = {"grow": "grow ok", "calloc_ovf": "calloc null", "malloc0": "malloc0 ok", "end_ok": "end 4",
+             "offsetof": "offsetof 4", "off": "off ok", "leak": "leak ok", "setjmp": "setjmp ok",
+             "signal": "signal 1"}
+if not IS_WINDOWS:
+    BCX_FATAL["builtin"] = "BCHECK: overlapping regions ........(0x?), ........(0x?) in memcpy"
+    BCX_CLEAN.update({"sigign": "sigign ok", "sigaction": "sigaction 1 1 1", "threads": "threads ok",
+                      "fork": "fork 0"})
+if IS_LINUX:
+    BCX_CLEAN["getline"] = "getline ok"
+
+
+def bc_lines(res):
+    return [tcc_filter(line) for line in err_lines(res)]
+
+
+def bc_check_case(m, case, res, how):
+    if case in BCX_ACCESS:
+        where = f"bcx.c:{m[case]}: at main: "
+        assert res.returncode == 255 and "end" not in res.stdout, (how, case, res)
+        assert bc_lines(res) == [where + ACCESS.format(BCX_ACCESS[case]), where + FAULT], (how, case, res.stderr)
+    elif case in BCX_FATAL:
+        assert res.returncode == 255 and "end" not in res.stdout, (how, case, res)
+        assert bc_lines(res) == [f"bcx.c:{m[case]}: at main: {BCX_FATAL[case]}"], (how, case, res.stderr)
+    else:
+        assert res.returncode == 0 and not res.stderr, (how, case, res)
+        assert res.stdout.split("\n")[1:3] == [BCX_CLEAN[case], "end"], (how, case, res.stdout)
+
+
+def bcheck_cases_test(ctx):
+    # 60 sec. 2 rows C1-C17, C20-C21, C23-C26, C30-C31, as executables (the
+    # program's bt-exe.o reports) and a selection in memory (mc's engine).
+    d = ctx.dir("bcheck-cases")
+    m = marks(BCX_C)
+    exe = bt_build(d, "bcx", BCX_C, ["-b"])
+    for case in [*BCX_ACCESS, *BCX_FATAL, *BCX_CLEAN]:
+        bc_check_case(m, case, run([exe, case], d), "exe")
+    for case in ("global_w", "heap", "uaf_r", "dfree", "memset", "ovl", "setjmp", "end_ok",
+                 *(() if IS_WINDOWS else ("threads", "sigign"))):
+        bc_check_case(m, case, mc("tcc", "-b", "-run", "bcx.c", case, cwd=d), "-run")
+    # One past the end then further away: only the fault, unless pointer
+    # arithmetic is reported too.
+    res = run([exe, "poison"], d)
+    assert res.returncode == 255 and bc_lines(res) == [f"bcx.c:{m['poison']}: at main: {FAULT}"], res
+    # never-fatal > 0: reported, performed, continues; < 0: reported, the
+    # overlapping copy is not done.
+    res = run([exe, "never1"], d)
+    assert res.returncode == 0 and "never ok" in res.stdout, res
+    assert bc_lines(res) == [f"bcx.c:{m['never1']}: at main: {BCX_FATAL['memset']}"], res.stderr
+    res = run([exe, "never_neg"], d)
+    assert res.returncode == 0 and "abcdefghi" in res.stdout, res
+    assert bc_lines(res) == [f"bcx.c:{m['never_neg']}: at main: {BCX_FATAL['ovl']}"], res.stderr
+    if not IS_WINDOWS:
+        # A report from a thread starts at the thread's own code.
+        res = run([exe, "thread"], d)
+        lines = bc_lines(res)
+        assert res.returncode == 255 and lines[0] == f"bcx.c:{m['worker']}: at worker: {ACCESS.format(4)}", res
+        res = run([exe, "mmap"], d)
+        where = f"bcx.c:{m['mmap']}: at main: "
+        assert res.returncode == 255 and bc_lines(res) == [where + ACCESS.format(1), where + FAULT], res
+
+
+def bcheck_env_test(ctx):
+    # 52 sec. 5: TCC_BOUNDS_* and the MC_BOUNDS_* aliases; set (even empty)
+    # means on. Dump formats are mc's own (decision 6).
+    d = ctx.dir("bcheck-env")
+    m = marks(BCX_C)
+    exe = bt_build(d, "bcx", BCX_C, ["-b"])
+
+    def env_run(var, case):
+        env = {k: v for k, v in os.environ.items() if "_BOUNDS_" not in k}
+        env[var] = ""
+        return run([exe, case], d, env=env)
+
+    for prefix in ("TCC_BOUNDS_", "MC_BOUNDS_"):
+        res = env_run(prefix + "WARN_POINTER_ADD", "poison")
+        where = f"bcx.c:{m['poison']}: at main: "
+        assert res.returncode == 255 and bc_lines(res) == [
+            where + "BCHECK: ........ is outside of the region (..................)", where + FAULT], res
+        res = env_run(prefix + "NEVER_FATAL", "memset")
+        assert res.returncode == 0 and "end" in res.stdout, res
+        assert bc_lines(res) == [f"bcx.c:{m['memset']}: at main: {BCX_FATAL['memset']}"], res.stderr
+        res = env_run(prefix + "PRINT_HEAP", "leak")
+        leaks = [line for line in err_lines(res) if line.startswith("BCHECK: leak: ")]
+        assert res.returncode == 0 and any(re.fullmatch(r"BCHECK: leak: malloc 10 bytes at 0x[0-9a-f]+", line)
+                                           for line in leaks), res.stderr
+        res = env_run(prefix + "PRINT_STATISTIC", "grow")
+        assert res.returncode == 0 and "BCHECK: stat: malloc 1" in err_lines(res), res.stderr
+        assert "BCHECK: stat: realloc 1" in err_lines(res), res.stderr
+        res = env_run(prefix + "PRINT_CALLS", "heap")
+        calls = [line for line in err_lines(res) if "BCHECK call: " in line]
+        assert any(line.startswith(f"bcx.c:{m['heap']}: at main: BCHECK call: ") for line in calls), res.stderr
+    # Without any of them: no dump.
+    res = run([exe, "leak"], d, env={k: v for k, v in os.environ.items() if "_BOUNDS_" not in k})
+    assert res.returncode == 0 and not res.stderr, res
+
+
+# Windows: a wmain program's arguments are UTF-16 (60 sec. 2 row C22).
+BC_WMAIN_C = r'''#include <stdio.h>
+int wmain(int argc, unsigned short **argv)
+{
+    printf("%d %c\n", argc, argc > 1 ? (char)argv[1][2] : '-');
+    return 0;
+}
+'''
+
+# A -b DLL/shared object overrunning its own global (row C29).
+BC_LIB_C = r'''#include <stdlib.h>
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+int table[4];
+EXPORT int lib_poke(int i)
+{
+    table[i] = i;                    // @poke
+    return table[i];
+}
+EXPORT int lib_alloc(int n)
+{
+    int *p = calloc(n, sizeof *p);
+    int v = p[n - 1];
+    free(p);
+    return v;
+}
+'''
+
+BC_HOST_C = r'''#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#define OPEN(name) LoadLibraryA(name)
+#define SYM(h, name) (void *)GetProcAddress(h, name)
+#define CLOSE(h) FreeLibrary(h)
+typedef HMODULE lib_t;
+#else
+#include <dlfcn.h>
+#define OPEN(name) dlopen(name, RTLD_NOW)
+#define SYM(h, name) dlsym(h, name)
+#define CLOSE(h) dlclose(h)
+typedef void *lib_t;
+#endif
+int main(int argc, char **argv)
+{
+    int round, i = atoi(argv[2]);
+    for (round = 0; round < 2; round++) {
+        lib_t h = OPEN(argv[1]);
+        int (*poke)(int), (*alloc)(int);
+        if (!h) {
+            printf("load failed\n");
+            return 1;
+        }
+        poke = (int (*)(int))SYM(h, "lib_poke");
+        alloc = (int (*)(int))SYM(h, "lib_alloc");
+        printf("round %d: %d %d\n", round, poke(3), alloc(5));
+        fflush(stdout);
+        if (round == 1)
+            poke(i);                 // @hpoke
+        CLOSE(h);
+    }
+    return 0;
+}
+'''
+
+
+def bcheck_module_test(ctx):
+    d = ctx.dir("bcheck-module")
+    if IS_WINDOWS:
+        exe = build_exe(d, "wmain", BC_WMAIN_C, "-b")
+        res = run([exe, "abcdef"], d)
+        assert res.returncode == 0 and res.stdout.split() == ["2", "c"] and not res.stderr, res
+    lib = "bclib.dll" if IS_WINDOWS else "libbc.so"
+    write(d, "lib.c", BC_LIB_C)
+    compile_ok(d, "-b", "-shared", "lib.c", "-o", lib)
+    exe = build_exe(d, "host", BC_HOST_C, "-b", *([] if IS_WINDOWS else ["-ldl"]))
+    target = lib if IS_WINDOWS else f"./{lib}"
+    # Loaded, used, unloaded and loaded again (no stale regions in between).
+    res = run([exe, target, "3"], d)
+    assert res.returncode == 0 and res.stdout.split("\n")[:2] == ["round 0: 3 0", "round 1: 3 0"], res
+    assert not res.stderr, res
+    res = run([exe, target, "4"], d)
+    lines = bc_lines(res)
+    assert res.returncode == 255 and lines[:2] == [
+        f"lib.c:{marks(BC_LIB_C)['poke']}: at lib_poke: {ACCESS.format(4)}",
+        f"host.c:{marks(BC_HOST_C)['hpoke']}: by main"], res
 
 
 # ---------------------------------------------------------------------------
@@ -2002,7 +2398,7 @@ def runtime_tests():
     tests = [builtins_test, atomics_test, alloca_test, vaarg_test, headers_test, ctors_test,
              runmain_test, tcov_test, backtrace_test, btexe_crash_test, btexe_depth_test,
              btexe_lines_test, btexe_skip_test, btexe_threads_test, btexe_fatal_test,
-             btexe_robust_test, btexe_bcheck_test]
+             btexe_robust_test, btexe_bcheck_test, bcheck_cases_test, bcheck_env_test, bcheck_module_test]
     if IS_WINDOWS:
         tests += [windows_console_test, windows_gui_test, windows_dll_test, windows_barrier_test,
                   windows_btdll_test, windows_btexe_test]
