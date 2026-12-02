@@ -45,6 +45,10 @@ const Origin = union(enum) {
     buffer: i64,
 };
 
+/// How long a file on disk is trusted before its modification time is
+/// checked again (completion touches every project file per keystroke).
+const stat_ttl_ns: i96 = 2 * std.time.ns_per_s;
+
 const Entry = struct {
     file: *csyntax.File,
     /// Native path, or null for an open buffer without one (`untitled:`).
@@ -52,6 +56,8 @@ const Entry = struct {
     /// URI used in Locations: the client's own spelling for open buffers.
     uri: []const u8,
     origin: Origin,
+    /// When a disk entry's modification time was last checked.
+    checked_at: i96 = 0,
 };
 
 /// A file as seen by a request: its parse plus where it lives.
@@ -169,15 +175,25 @@ pub const Index = struct {
             const p = doc.path orelse continue;
             if (std.mem.eql(u8, try normalize(arena, p), key)) return try self.document(arena, doc);
         }
+        const now = std.Io.Clock.awake.now(self.io).nanoseconds;
+        const cached = self.entries.get(key);
+        if (cached) |e| {
+            if (e.origin == .disk and now - e.checked_at < stat_ttl_ns) return viewOf(e);
+        }
         const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return null;
         if (stat.kind != .file or stat.size > max_file_size) return null;
         const mtime = stat.mtime.nanoseconds;
-        if (self.entries.get(key)) |e| {
-            if (e.origin == .disk and e.origin.disk == mtime) return viewOf(e);
+        if (cached) |e| {
+            if (e.origin == .disk and e.origin.disk == mtime) {
+                e.checked_at = now;
+                return viewOf(e);
+            }
         }
         const text = std.Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(max_file_size + 1)) catch return null;
         const uri = try uri_mod.fromPath(arena, path);
-        return try self.store(key, path, uri, .{ .disk = mtime }, text);
+        const view = try self.store(key, path, uri, .{ .disk = mtime }, text);
+        self.entries.get(key).?.checked_at = now;
+        return view;
     }
 
     fn exists(self: *Index, path: []const u8) bool {
@@ -312,9 +328,27 @@ pub const Index = struct {
     /// rest of the project.
     fn gather(self: *Index, arena: std.mem.Allocator, docs: *documents.Store, cur: View, name: []const u8, ns: Namespace, local_count: *usize) ![]const Target {
         var all: std.ArrayList(Target) = .empty;
+        const scope = try self.includeClosure(arena, docs, cur);
+        for (scope.views) |view| try collect(arena, &all, view, name, ns);
+        local_count.* = all.items.len;
+        if (!hasDefinition(all.items)) {
+            for (try self.restOfProject(arena, docs, scope)) |view| try collect(arena, &all, view, name, ns);
+        }
+        return all.items;
+    }
+
+    /// A file and the headers it includes.
+    pub const Scope = struct {
+        /// `cur` first, then its headers transitively in BFS order (at
+        /// most `max_include_files`).
+        views: []const View,
+        /// Normalized paths of `views`.
+        visited: std.StringHashMapUnmanaged(void),
+    };
+
+    pub fn includeClosure(self: *Index, arena: std.mem.Allocator, docs: *documents.Store, cur: View) !Scope {
         var visited: std.StringHashMapUnmanaged(void) = .empty;
         if (cur.path) |p| try visited.put(arena, try normalize(arena, p), {});
-        try collect(arena, &all, cur, name, ns);
         var queue: std.ArrayList(View) = .empty;
         try queue.append(arena, cur);
         var qi: usize = 0;
@@ -325,20 +359,64 @@ pub const Index = struct {
                 const gop = try visited.getOrPut(arena, try normalize(arena, path));
                 if (gop.found_existing) continue;
                 const view = try self.file(arena, docs, path) orelse continue;
-                try collect(arena, &all, view, name, ns);
                 try queue.append(arena, view);
             }
         }
-        local_count.* = all.items.len;
-        if (!hasDefinition(all.items)) {
-            for (try self.projectFiles()) |path| {
-                const gop = try visited.getOrPut(arena, try normalize(arena, path));
+        return .{ .views = queue.items, .visited = visited };
+    }
+
+    /// The project's files that are not in `scope`.
+    pub fn restOfProject(self: *Index, arena: std.mem.Allocator, docs: *documents.Store, scope: Scope) ![]const View {
+        var visited = try scope.visited.clone(arena);
+        var out: std.ArrayList(View) = .empty;
+        for (try self.projectFiles()) |path| {
+            const gop = try visited.getOrPut(arena, try normalize(arena, path));
+            if (gop.found_existing) continue;
+            const view = try self.file(arena, docs, path) orelse continue;
+            try out.append(arena, view);
+        }
+        return out.items;
+    }
+
+    pub const IncludeEntry = struct {
+        name: []const u8,
+        directory: bool,
+    };
+
+    /// Entries for `#include` completion: the headers (`.h`) and
+    /// subdirectories of `typed_dir` (what was typed up to the last `/`)
+    /// under each search directory, the first directory winning on
+    /// duplicate names. Quoted includes search the including file's
+    /// directory first, as `resolveInclude` does; angled ones start at the
+    /// include dirs. Hidden entries are skipped; at most `limit` entries.
+    pub fn listIncludes(self: *Index, arena: std.mem.Allocator, from: ?[]const u8, typed_dir: []const u8, angled: bool, limit: usize) ![]IncludeEntry {
+        var bases: std.ArrayList([]const u8) = .empty;
+        if (!angled) if (from) |f| if (std.fs.path.dirname(f)) |dir| try bases.append(arena, dir);
+        try bases.appendSlice(arena, self.cfg.include_dirs);
+        try bases.appendSlice(arena, self.cfg.system_include_dirs);
+        var out: std.ArrayList(IncludeEntry) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        for (bases.items) |base| {
+            const path = if (typed_dir.len == 0) base else try std.fs.path.join(arena, &.{ base, typed_dir });
+            var dir = std.Io.Dir.cwd().openDir(self.io, path, .{ .iterate = true }) catch continue;
+            defer dir.close(self.io);
+            var it = dir.iterate();
+            while (it.next(self.io) catch null) |entry| {
+                if (out.items.len >= limit) return out.items;
+                if (entry.name.len == 0 or entry.name[0] == '.') continue;
+                const directory = switch (entry.kind) {
+                    .directory => true,
+                    .file => false,
+                    .sym_link => (dir.statFile(self.io, entry.name, .{}) catch continue).kind == .directory,
+                    else => continue,
+                };
+                if (!directory and !std.mem.endsWith(u8, entry.name, ".h")) continue;
+                const gop = try seen.getOrPut(arena, try arena.dupe(u8, entry.name));
                 if (gop.found_existing) continue;
-                const view = try self.file(arena, docs, path) orelse continue;
-                try collect(arena, &all, view, name, ns);
+                try out.append(arena, .{ .name = gop.key_ptr.*, .directory = directory });
             }
         }
-        return all.items;
+        return out.items;
     }
 
     pub const Match = struct {

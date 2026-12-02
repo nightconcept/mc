@@ -71,6 +71,10 @@ pub const Local = struct {
     name_start: u32,
     name_end: u32,
     signature: []const u8,
+
+    pub fn text(self: Local, src: []const u8) []const u8 {
+        return src[self.name_start..self.name_end];
+    }
 };
 
 /// An identifier under a cursor.
@@ -135,6 +139,12 @@ pub const File = struct {
     pub fn tokenStartingAt(self: *const File, off: u32) ?u32 {
         const i = self.lastTokenAtOrBefore(off) orelse return null;
         return if (self.tokens[i].start == off) i else null;
+    }
+
+    /// Index of the last token that starts before `off`.
+    pub fn lastTokenBefore(self: *const File, off: u32) ?u32 {
+        if (off == 0) return null;
+        return self.lastTokenAtOrBefore(off - 1);
     }
 
     fn lastTokenAtOrBefore(self: *const File, off: u32) ?u32 {
@@ -288,7 +298,16 @@ pub const File = struct {
                 }
             }
         }
-        // Parameters: split the list at top-level commas.
+        for (try self.parameters(arena, params)) |param| {
+            if (std.mem.eql(u8, param.text(src), name)) return param;
+        }
+        return null;
+    }
+
+    /// The named parameters of the list between the tokens `params`.
+    fn parameters(self: *const File, arena: std.mem.Allocator, params: [2]u32) ![]Local {
+        const src = self.text;
+        var out: std.ArrayList(Local) = .empty;
         var p: Parser = .{ .a = arena, .scratch = arena, .src = src, .toks = self.tokens };
         var seg: std.ArrayList(u32) = .empty;
         var depth: u32 = 0;
@@ -302,16 +321,40 @@ pub const File = struct {
             if (at_end or (depth == 0 and t.isPunct(src, ','))) {
                 if (p.declarator(seg.items, false)) |d| {
                     const nt = self.tokens[seg.items[d.name]];
-                    if (std.mem.eql(u8, nt.text(src), name)) {
-                        return .{ .name_start = nt.start, .name_end = nt.end, .signature = try joinTokens(arena, src, self.tokens, seg.items, "") };
-                    }
+                    try out.append(arena, .{ .name_start = nt.start, .name_end = nt.end, .signature = try joinTokens(arena, src, self.tokens, seg.items, "") });
                 }
                 seg.clearRetainingCapacity();
                 continue;
             }
             try seg.append(arena, k);
         }
-        return null;
+        return out.items;
+    }
+
+    /// Locals declared before byte offset `off` in the function around it
+    /// (nearest first), then its parameters. Same heuristics as
+    /// `findLocal`: block nesting is ignored. Empty outside a function.
+    pub fn localsBefore(self: *const File, arena: std.mem.Allocator, off: u32) ![]Local {
+        const tok = self.lastTokenBefore(off) orelse return &.{};
+        const func = self.enclosingFunction(tok) orelse return &.{};
+        const body = func.body.?;
+        var out: std.ArrayList(Local) = .empty;
+        if (tok > body[0]) {
+            var i = @min(tok, body[1]) + 1;
+            while (i > body[0] + 1) {
+                i -= 1;
+                const t = self.tokens[i];
+                // The word being typed is not a declaration yet.
+                if (t.kind != .identifier or t.end >= off) continue;
+                const decl_start = self.localDeclStart(i, body[0]) orelse continue;
+                var list: std.ArrayList(u32) = .empty;
+                var k = decl_start;
+                while (k <= i) : (k += 1) if (self.tokens[k].kind != .directive) try list.append(arena, k);
+                try out.append(arena, .{ .name_start = t.start, .name_end = t.end, .signature = try joinTokens(arena, self.text, self.tokens, list.items, "") });
+            }
+        }
+        try out.appendSlice(arena, try self.parameters(arena, func.params.?));
+        return out.items;
     }
 
     /// If the identifier at token `i` is declared there, return the token
@@ -443,7 +486,8 @@ const hole = std.math.maxInt(u32);
 
 const Ctx = enum { top, member };
 
-const keywords = std.StaticStringMap(void).initComptime(.{
+/// Type specifiers, qualifiers and storage classes.
+pub const keywords = std.StaticStringMap(void).initComptime(.{
     .{"void"},          .{"char"},       .{"short"},        .{"int"},          .{"long"},
     .{"float"},         .{"double"},     .{"signed"},       .{"unsigned"},     .{"_Bool"},
     .{"bool"},          .{"_Complex"},   .{"_Imaginary"},   .{"const"},        .{"volatile"},
