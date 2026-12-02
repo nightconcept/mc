@@ -33,6 +33,7 @@ mc fmt [--check] [files|.]    # format with clang-format
 mc lsp                        # start LSP server (clangd bridge)
 mc init                       # scaffold mc.toml in current directory
 mc tcc [args...]              # pass args straight through to tcc driver
+mc --version                  # print mc and tcc versions (also -V)
 ```
 
 ## Development

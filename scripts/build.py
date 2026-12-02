@@ -9,7 +9,8 @@ import sys
 import tarfile
 from pathlib import Path
 from _env import (
-    BUILD_DIR, CLI_SRC, EXE, IS_WINDOWS, TCC_LIBS, OBJ, ROOT, ZIG, package_dir, run, tinycc_dir,
+    BUILD_DIR, CLI_SRC, EXE, IS_WINDOWS, TCC_LIBS, OBJ, ROOT, ZIG, mc_version, package_dir,
+    run, tinycc_dir,
 )
 
 # Runtime-support object sources, mirrored from upstream TinyCC's
@@ -106,6 +107,7 @@ def build(cpu=DEFAULT_CPU):
     version = (compiler_dir / "VERSION").read_text().strip()
     (config_dir / "config.h").write_text(f'#define TCC_VERSION "{version}"\n')
     (BUILD_DIR / "tcc-version.txt").write_text(version)
+    (BUILD_DIR / "mc-version.txt").write_text(mc_version())
 
     # @embedFile can't escape its module's root directory, so the runtime
     # archive is exposed through a tiny module rooted in build/ itself
@@ -114,6 +116,7 @@ def build(cpu=DEFAULT_CPU):
     (BUILD_DIR / "runtime_embed.zig").write_text(
         'pub const archive = @embedFile("mc-runtime.tar");\n'
         'pub const version = @embedFile("tcc-version.txt");\n'
+        'pub const mc_version = @embedFile("mc-version.txt");\n'
     )
 
     # tcc.c is compiled with zig cc (clang), so it must see a complete,

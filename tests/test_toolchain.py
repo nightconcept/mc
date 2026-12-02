@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-from _env import BUILD_DIR, CLI_SRC, EXE, IS_WINDOWS, ROOT, ZIG, package_dir, run
+from _env import BUILD_DIR, CLI_SRC, EXE, IS_WINDOWS, ROOT, ZIG, mc_version, package_dir, run
 
 
 def zig_unit_tests():
@@ -104,6 +104,8 @@ def smoke_test():
 
         mc("tcc", "-h", capture_output=True, check=True)
 
+        version_test(mc)
+
         fmt_test(tmp)
         lint_test(tmp)
         lsp_test(tmp)
@@ -114,6 +116,19 @@ def smoke_test():
         package_dependency_test(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def version_test(mc):
+    """`mc --version`/`-V` report mc's own version; `mc tcc -v` stays raw tcc."""
+    tcc_version = (BUILD_DIR / "tcc-version.txt").read_text().strip()
+    expected = f"mc {mc_version()} (tcc {tcc_version})"
+    for flag in ("--version", "-V"):
+        out = mc(flag, capture_output=True, text=True, check=True).stdout.strip()
+        assert out == expected, f"mc {flag}: expected {expected!r}, got {out!r}"
+
+    result = mc("tcc", "-v", capture_output=True, text=True, check=True)
+    out = result.stdout + result.stderr
+    assert f"tcc version {tcc_version}" in out, f"mc tcc -v: unexpected output {out!r}"
 
 
 def init_test(tmp):

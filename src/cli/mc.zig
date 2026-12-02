@@ -13,6 +13,8 @@ extern fn tcc_main(argc: c_int, argv: [*c][*c]u8) c_int;
 
 const runtime_archive = runtime_pkg.archive;
 const tcc_version = std.mem.trim(u8, runtime_pkg.version, " \r\n");
+/// mc's own version: build.zig.zon's `.version`, stamped by scripts/build.py.
+const mc_version = std.mem.trim(u8, runtime_pkg.mc_version, " \r\n");
 
 const usage =
     \\mc (ModC) -- TinyCC-backed C compiler and toolchain
@@ -28,6 +30,7 @@ const usage =
     \\  mc lsp                        Start LSP server (clangd bridge)
     \\  mc init                       Scaffold mc.toml in current directory
     \\  mc tcc [args]                 Raw tcc interface
+    \\  mc --version, -V              Print mc and tcc versions
     \\
 ;
 
@@ -46,6 +49,14 @@ fn run(init: std.process.Init) !u8 {
         var buffer: [1024]u8 = undefined;
         var stdout = Io.File.stdout().writer(init.io, &buffer);
         try stdout.interface.writeAll(usage);
+        try stdout.interface.flush();
+        return 0;
+    }
+
+    if (args.len == 2 and (eql(args[1], "--version") or eql(args[1], "-V"))) {
+        var buffer: [128]u8 = undefined;
+        var stdout = Io.File.stdout().writer(init.io, &buffer);
+        try stdout.interface.print("mc {s} (tcc {s})\n", .{ mc_version, tcc_version });
         try stdout.interface.flush();
         return 0;
     }

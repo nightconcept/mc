@@ -2,6 +2,7 @@
 """Shared constants and helpers for mc build scripts."""
 import os
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -81,6 +82,15 @@ def _fetch_package(dep_name: str, url: str, hash_val: str) -> Path:
 def tinycc_dir() -> Path:
     """Resolve the TinyCC source directory from the local zig-pkg/ extraction."""
     return package_dir("tinycc") / "src"
+
+
+def mc_version() -> str:
+    """mc's own version: the single source of truth is build.zig.zon's .version
+    (also read by .github/workflows/release.yml to name the v<version> tag)."""
+    match = re.search(r'^\s*\.version\s*=\s*"([^"]+)"', (ROOT / "build.zig.zon").read_text(), re.M)
+    if match is None:
+        sys.exit("could not find .version in build.zig.zon")
+    return match.group(1)
 
 
 def run(cmd, **kw):

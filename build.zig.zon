@@ -1,6 +1,6 @@
 .{
     .name = .mc,
-    .version = "0.16.0",
+    .version = "0.1.0",
     .dependencies = .{
         .toml = .{
             .url = "git+https://github.com/sam701/zig-toml?ref=zig-0.16#8685923e32e8b8a795eb2715684236975a70faed",

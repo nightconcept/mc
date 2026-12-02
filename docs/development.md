@@ -24,6 +24,14 @@ distinct from the `mc build`/`mc run` CLI commands, which compile a
 - `just check` — `zig build check` (typecheck without emitting binaries)
 - `just ci` — `build-portable` + `test` + `package`, the full CI sequence
 
+## Versioning
+
+`build.zig.zon`'s `.version` is the single source of truth for mc's own
+version. `scripts/build.py` stamps it into the binary (alongside the TinyCC
+version from its `VERSION` file), so `mc --version` / `mc -V` prints e.g.
+`mc 0.1.0 (tcc 0.9.28rc)`; `mc tcc -v` still reports the raw tcc driver
+version.
+
 ## Notes
 
 - Every build path needs at least one prior `just build`: `mc.zig` embeds
