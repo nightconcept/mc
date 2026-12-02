@@ -77,7 +77,10 @@ fn collectCFiles(io: std.Io, root: []const u8, out: *std.ArrayList([]const u8), 
     }
 }
 
-fn resolveStyle(io: std.Io, project_root: []const u8, alloc: std.mem.Allocator) ![]const u8 {
+/// The clang-format `--style` value for the project at `project_root`: `file`
+/// when it has a `.clang-format`, else one built from `[fmt]` in `mc.toml`,
+/// else the default. Also used by `mc lsp` formatting.
+pub fn resolveStyle(io: std.Io, project_root: []const u8, alloc: std.mem.Allocator) ![]const u8 {
     const clang_fmt_path = try std.fs.path.join(alloc, &.{ project_root, ".clang-format" });
     defer alloc.free(clang_fmt_path);
     if (fileExists(io, clang_fmt_path)) {
