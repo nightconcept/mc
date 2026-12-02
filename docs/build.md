@@ -104,10 +104,30 @@ package whose files sit deep in the cache checks out past the 260-character
 Windows rejects past about 220 characters even with `core.longpaths`), and
 the short directory names leave room for a cache path of about 210
 characters. Past that, Git itself cannot enter the directory; mc then
-suggests a shorter `MC_PACKAGE_CACHE_DIR`. Compiling a package file whose
-full path is over 260 characters can still fail: tcc opens files through
-the C runtime, which is limited to `MAX_PATH` unless the process is marked
-long-path aware.
+suggests a shorter `MC_PACKAGE_CACHE_DIR`.
+
+tcc opens sources and headers through the C runtime, which Windows limits
+to `MAX_PATH` unless the process is marked long-path aware. `mc.exe`
+carries an application manifest with `longPathAware` (see
+`src/cli/mc.manifest`), so `mc build`, `mc run`, `mc test` and the other
+commands compile files whose full path is over 260 characters, up to tcc's
+own limit of about 1000. Windows only honours that manifest when long paths
+are enabled system-wide, which needs administrator rights once per machine:
+
+- registry: set `LongPathsEnabled` (DWORD) to `1` under
+  `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`, or
+- group policy: Computer Configuration > Administrative Templates >
+  System > Filesystem > "Enable Win32 long paths".
+
+Check it with
+`reg query HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled`.
+Without it, files past 260 characters fail with tcc's "file not found".
+The working directory itself must still be under 260 characters (Windows
+cannot start a process in a deeper one), so keep the project root
+shallow; only the files inside it can be deep. A program `mc run` runs in
+memory shares mc's process and so is long-path aware too; the exe
+`mc build` writes has no manifest, so a program that opens long paths
+itself needs its own.
 
 ### Passthrough mode (`mc build <args>`)
 

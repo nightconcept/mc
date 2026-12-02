@@ -56,6 +56,13 @@ workflow does nothing, so to cut a release bump `.version` in
 - Every build path needs at least one prior `just build`: `mc.zig` embeds
   the compiled tcc runtime archive (`build/mc-runtime.tar`) as a Zig
   module, so even `zig build check`/unit tests fail without it.
+- On Windows, `scripts/build.py` passes `src/cli/mc.manifest` to the
+  `zig build-exe` link of `mc.exe` (native and `--cpu baseline` alike);
+  zig embeds it as the exe's manifest resource. It marks mc long-path
+  aware, so tcc can open files past 260 characters on machines with
+  `LongPathsEnabled=1` (see the long-paths note in
+  [Build command](build.md#long-paths-on-windows)). The standalone
+  `build/tcc.exe` (runtime self-compile, legacy tests) does not get it.
 - `scripts/build.py` is target-aware (Linux/macOS/Windows,
   x86_64/arm64) — see `docs/architecture.md` for how the runtime is
   assembled and embedded.
