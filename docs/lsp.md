@@ -3,7 +3,8 @@
 `mc lsp` is a language server built into `mc`. It speaks LSP over stdio and
 needs no external tools: diagnostics come from the same TinyCC that `mc build`
 uses, linked in-process as libtcc, and navigation (symbols, go to definition,
-hover) and completion come from a small C indexer written in Zig.
+hover, references, rename, signature help) and completion come from a small
+C indexer written in Zig.
 
 ```sh
 mc lsp            # native server (default)
@@ -18,7 +19,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 
 | Method | Notes |
 | --- | --- |
-| `initialize` / `initialized` | Advertises `textDocumentSync` (open/close, full), `positionEncoding: utf-16`, the four navigation providers below and `completionProvider`. |
+| `initialize` / `initialized` | Advertises `textDocumentSync` (open/close, full), `positionEncoding: utf-16` and the providers below. |
 | `shutdown` / `exit` | Exit code 0 after `shutdown`, 1 if `exit` comes first or stdin closes before `exit`. |
 | `textDocument/didOpen` | Stores the buffer and publishes diagnostics. |
 | `textDocument/didChange` | Full-text sync only (the last change's `text` wins). |
@@ -29,6 +30,11 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/definition` | `Location[]` for the identifier under the cursor (see the lookup order below), or the header itself on an `#include` line. `null` when nothing matches. |
 | `textDocument/hover` | Markdown: a `c` code block with the declaration (whole body for structs/enums, full text for macros), then its doc comment. Same lookup as definition. |
 | `textDocument/completion` | `CompletionList` of identifiers in scope, struct/union members after `.`/`->`, tag names after `struct`/`union`/`enum`, header names in `#include`, and directive names after `#` (see below). Trigger characters: `.`, `>`, `"`, `<`, `/`. |
+| `textDocument/references` | `Location[]` of every occurrence of the identifier under the cursor across the project, open buffers and the declaring files (see below). `context.includeDeclaration: false` drops the prototypes, definitions and declarations. |
+| `textDocument/documentHighlight` | `DocumentHighlight[]`: the same occurrences, in the current document only. |
+| `textDocument/prepareRename` | `{range, placeholder}` for the identifier, `null` when the cursor is not on one, or a `RequestFailed` (-32803) error saying why it can't be renamed (keyword, declared outside the project, no declaration). |
+| `textDocument/rename` | `WorkspaceEdit` replacing every occurrence. `documentChanges` (with each open buffer's `version`, `null` for files on disk) when the client advertises `workspace.workspaceEdit.documentChanges`, else `changes`. Refused with `RequestFailed` for an invalid or keyword new name, or a name that would clash (see below). |
+| `textDocument/signatureHelp` | One `SignatureInformation` for the call around the cursor: the function's declaration (or `NAME(a, b)` for a function-like macro), its parameters as label offsets, the doc comment, and `activeParameter`. Trigger characters `(` and `,`; retrigger `)`. `null` outside a call. |
 
 Requests that arrive before `initialize` get `ServerNotInitialized` (-32002);
 requests after `shutdown` get `InvalidRequest` (-32600). Other requests get
@@ -63,6 +69,10 @@ All code lives in `src/lsp/`:
   resolution and listing, and the definition lookup.
 - `complete.zig`: completion: the context at the cursor, candidate ranking
   and receiver type resolution for members.
+- `refs.zig`: references, document highlights and rename: what the cursor
+  refers to, the occurrence scan, and the rename checks.
+- `signature.zig`: signature help: the call around the cursor and the
+  parameter split.
 - `clangd.zig`: the legacy bridge. It writes `.mccache/compile_commands.json`
   and proxies stdio to clangd.
 
@@ -249,6 +259,71 @@ function or function-like macro inserts just its name, unless the client
 advertises `snippetSupport`: then it inserts `name($1)`, or `name()` for a
 `(void)` function, except when a `(` already follows the cursor.
 
+### References and rename
+
+References run on the same cached parses and never compile. The identifier
+under the cursor is resolved first: a local or parameter (the local-scope
+scan), else a file-scope symbol through the definition lookup, which also
+fixes its name space (ordinary, tag or member). Keywords resolve to nothing.
+Then every identifier token with that name is checked. Comments and string
+literals are never tokens, so they never match. The rules:
+
+- A **local** only matches inside its function, at tokens that resolve to
+  the same declaration.
+- An **ordinary symbol** (function, variable, typedef, macro, enum constant)
+  matches tokens that don't follow `.`, `->`, `struct`, `union` or `enum`
+  and aren't a member declaration. A token inside a function that has a
+  local or parameter of the same name is shadowed and skipped.
+- A **member** matches only after `.`/`->` (designated initializers
+  included) and at member declarations. A **tag** matches only after
+  `struct`/`union`/`enum`.
+- Identifiers in preprocessor lines count: macro bodies, `#ifdef`, `#undef`,
+  `#define` names. A function-like macro's own parameters don't, so a global
+  named `count` doesn't match `#define TWICE(count) ...`.
+- A `static` function or variable whose declarations are all in one `.c`
+  file is searched in that file only.
+
+Otherwise the search covers the project's files (the same list as
+`workspace/symbol`), the open buffers, and the files that declare the
+symbol. On tcc's own sources (357 files, 4.1 MB), with the index warm,
+references to `vtop` (1086 occurrences) take about 30 ms and rename about
+35 ms. The first request of a session also parses the whole project, about
+0.9 s there.
+
+`documentHighlight` is the same scan, limited to the current document.
+
+**Rename** is built on references. It is refused, with a message, when:
+
+- the cursor is on a keyword, or the name resolves to no declaration;
+- any declaration of the symbol is outside the project: under the mc
+  runtime's or the system's include directories (`printf`, macros from
+  `<stdio.h>`), in a package cache, outside the `mc.toml` directory, or in a
+  hidden directory such as `.mccache`;
+- the new name isn't a C identifier (ASCII letters, digits and `_`, not
+  starting with a digit) or is a keyword (C23 and common extensions such as
+  `bool`, `typeof`, `asm`);
+- the new name clashes: for a local, it already appears in the function; for
+  a file-scope symbol, a symbol of the same name space with that name is
+  declared in the searched files (for a member, in the same struct); or a
+  local of that name would hide one of the renamed uses.
+
+### Signature help
+
+The server walks back from the cursor over the tokens to the innermost
+unclosed `(` whose previous token is a name. Nested brackets are skipped
+whole, and commas are counted only at the call's own level, which gives the
+active argument. Parentheses that aren't calls (`(a + b)`, `if (`,
+`sizeof(`) are stepped out of, so `f(a, (b + |` still finds `f`. The walk
+stops at a `;` or an unclosed `{`, and nothing is shown inside comments or
+preprocessor lines.
+
+The callee is looked up like definition. Its declaration is split at the
+top-level commas of its parameter list, so function-pointer parameters
+(`int (*cmp)(const void *, const void *)`) stay whole and `(void)` has no
+parameters. Calls through a function-pointer variable or member use the
+pointer's declared parameter list. A function-like macro shows as
+`NAME(a, b)`. Arguments past a `...` highlight the `...`.
+
 ## Limitations
 
 - **One error per compile.** tcc stops at the first error, so a buffer with
@@ -287,18 +362,33 @@ advertises `snippetSupport`: then it inserts `name($1)`, or `name()` for a
 - Old-style K&R parameter declarations are not recognized.
 - Only the first `#if` branch of a function whose braces differ per branch
   is indexed (see above).
+- References and rename are name-based. Every member named `x` matches
+  `p->x` whatever `p`'s type, and two unrelated non-`static` symbols with
+  the same name in different files count as one symbol. A name produced by
+  macro expansion or token pasting (`DECLARE(foo)`, `a##b`) is not seen.
+- Rename computes edits for files that aren't open from their saved
+  contents (the client applies them).
+- Signature help shows one signature (the first definition found; C has
+  no overloads). An object-like macro that aliases a function
+  (`#define f real_f`) is not followed, and neither are calls through
+  `(*fp)(...)` or casts.
 
-## Next: Phase 5 and parity
+## Remaining for clangd parity
 
-- **References and rename**: a name-based scan over the same views as
-  definition (current file, headers, project), filtered by namespace, with
-  locals limited to their function. Rename needs the same, plus a check
-  that the new name doesn't collide in the affected scopes.
-- **Signature help**: on `(` and `,`, walk back to the callee as completion
-  does for receivers, and show the function's or function-like macro's
-  `signature`, highlighting the argument index from the comma count.
-- **Semantic tokens**: classify identifiers with the namespace rules from
+These are the gaps before the `--clangd` bridge can be retired:
+
+- **Semantic tokens**: classify identifiers with the name-space rules of
   the lookup (locals, parameters, macros, types, members) over the cached
   token list.
-- **Formatting and code actions** route through `mc fmt` / `mc lint` once
-  those no longer need clang tools (see ROADMAP Later).
+- **Formatting** (`textDocument/formatting`, range formatting) and **code
+  actions** (lint fixes) routed through `mc fmt` / `mc lint` once those no
+  longer need clang tools (see ROADMAP Later).
+- **Inlay hints** (parameter names at call sites, reusing the signature
+  split) and **call hierarchy** (incoming calls from the references scan).
+- **Type-aware navigation**: resolve `p->x` by `p`'s type for definition,
+  hover and references, as completion already does.
+- **Multiple diagnostics and columns**, which need changes in tcc's error
+  reporting.
+- `textDocument/typeDefinition`, `implementation`-style jumps between a
+  prototype and its definition, `foldingRange`, `selectionRange` and
+  `documentLink` for `#include` lines.
