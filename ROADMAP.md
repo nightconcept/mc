@@ -131,9 +131,11 @@ bridge (`mc lsp --clangd`) has been removed.
       `-bt`): first-party engine with stabs/DWARF line lookup, stack-overflow
       backtraces, fixed Windows exception handling — record in
       [docs/cleanroom/bounds-backtrace](docs/cleanroom/bounds-backtrace/README.md).
-- [ ] Clean-room replacement of `bcheck.c` (bounds checking, `-b`), the last
-      LGPL code that can end up in a user's binary (round 2, same spec and
-      process); `tccdefs.h` stays (macros only, LGPL §5).
+- [x] Clean-room replacement of `bcheck.c` (bounds checking, `-b`): first-party
+      checker (AVL region map, fixed signal/free/calloc defects,
+      `MC_BOUNDS_*` aliases), same record. No TinyCC runtime code is linked
+      into `-b`/`-bt` programs any more; `tccdefs.h` stays (macros only,
+      LGPL §5).
 - [x] The tinycc fork's modified files carry LGPL §2(a) change notices
       (fork-only files such as `ztcc.zig` still need a license decision).
 - [x] The `.vsix` ships generated third-party notices, checked in CI.

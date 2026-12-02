@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Replaced TinyCC's `bcheck.o` (-b) with a clean-room first-party bounds checker (fixes signal()/SIG_IGN crashes, invalid free, calloc overflow, never-fatal modes; MC_BOUNDS_* aliases; 5 more legacy -b tests on Windows, 2 on Linux); independent review clean.
 - [x] Native `mc fmt` phase 2: macro bodies, continued directives, #pragma, comment levels, AlignConsecutiveAssignments/Declarations, string-literal chains; no-break-subset identity vs clang-format 22 rose from 60-79% to 86-92%; one YAML parser shared by fmt and lint.
 - [x] Replaced TinyCC's `bt-exe.o` (-bt backtraces) with a clean-room first-party engine (stabs/DWARF, stack-overflow backtraces, Windows only 0xC… exceptions fatal, no assert deadlock on Linux); independent review clean; record in docs/cleanroom/bounds-backtrace.
 - [x] Added native `mc lint` (phase 1): checks named after clang-tidy's (precision 89-100% vs clang-tidy 22), `.clang-tidy` with `[lint]` overriding per key, NOLINT, findings published by `mc lsp`; shared C parser moved to src/cparse.

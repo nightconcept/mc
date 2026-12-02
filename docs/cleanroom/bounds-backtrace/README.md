@@ -14,11 +14,14 @@ Provenance for the MIT OR Apache-2.0 replacements of TinyCC's `bt-exe.o`
    (DWARF, stabs, POSIX, Win32, psABIs).
    - Round 1, bt-exe: `impl-log-btexe.md` → `src/runtime/lib/bt-exe.c`,
      `src/runtime/lib/bt/*`.
-   - Round 2, bcheck: pending.
+   - Round 2, bcheck: `impl-log-bcheck.md` → `src/runtime/lib/bcheck.c`,
+     `src/runtime/lib/bcheck/*`.
 3. **Independent review** per round: `REVIEW-btexe.md` with `similarity.py`
    (calibrated token/k-gram/winnowing/comment similarity plus manual
    function-by-function review). Round 1 verdict: approve, all files clean,
-   no remediation.
+   no remediation. Round 2: `REVIEW-bcheck.md` with `similarity-bcheck.py`;
+   verdict approve, all files clean (the region map is an AVL tree, designed
+   independently of the original's splay tree).
 
-`similarity.py` holds the absolute paths used at review time; its raw output
+The `similarity*.py` scripts hold the absolute paths used at review time; its raw output
 (which quotes short TinyCC token runs) is deliberately not committed.
