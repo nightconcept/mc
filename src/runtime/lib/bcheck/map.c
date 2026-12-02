@@ -4,8 +4,12 @@
 // Live regions never overlap, so the region holding an address is the one
 // with the greatest start not above it (bc_floor). The tree is a textbook
 // height-balanced binary search tree (Adelson-Velsky and Landis, 1962; see
-// e.g. Knuth, TAOCP vol. 3, 6.2.3): insertion and removal are recursive and
-// rebalance on the way back up, so every operation is O(log n) worst case.
+// e.g. Knuth, TAOCP vol. 3, 6.2.3), so every operation is O(log n) worst
+// case; rebalancing stops at the first subtree whose height is unchanged.
+// The records are also chained in address order, and bc_floor starts from
+// the record it found last: programs tend to touch neighbouring objects one
+// after another (walking a list or array of blocks, freeing them in order),
+// and those lookups then cost a step or two instead of a descent.
 // Records come from slabs taken from the real allocator and are recycled
 // through a free list, so lookups never allocate.
 //
@@ -15,6 +19,8 @@ struct bc_region {
     uintptr_t lo;                // first byte
     size_t len;                  // size in bytes (may be 0)
     struct bc_region *kid[2];    // subtrees with lower / higher starts
+    struct bc_region *prev;      // neighbours in address order
+    struct bc_region *next;
     uintptr_t frame;             // BC_BLOCK: frame pointer of the owning function
     unsigned char height;        // of the subtree rooted here (leaf = 1)
     unsigned char kind;          // BC_GLOBAL ...
@@ -29,6 +35,8 @@ struct bc_slab {
 };
 
 static struct bc_region *bc_root;
+static struct bc_region *bc_lowest; // first record in address order
+static struct bc_region *bc_hint;   // last bc_floor result (a live record) or 0
 static struct bc_region *bc_spare; // recycled records, chained through kid[0]
 static struct bc_slab *bc_slabs;
 
@@ -74,20 +82,20 @@ static void bc_map_clear(void)
         bc_slabs = next;
     }
     bc_root = 0;
+    bc_lowest = 0;
+    bc_hint = 0;
     bc_spare = 0;
     ++bc_epoch;
 }
 
-static int bc_height(const struct bc_region *r)
-{
-    return r ? r->height : 0;
-}
+// Macros, not functions: tcc does not inline and these run on every level.
+#define bc_height(r) ((r) ? (int)(r)->height : 0)
 
-static void bc_measure(struct bc_region *r)
-{
-    int a = bc_height(r->kid[0]), b = bc_height(r->kid[1]);
-    r->height = (unsigned char)(1 + (a > b ? a : b));
-}
+#define bc_measure(r)                                                                               \
+    do {                                                                                            \
+        int bc_a_ = bc_height((r)->kid[0]), bc_b_ = bc_height((r)->kid[1]);                         \
+        (r)->height = (unsigned char)(1 + (bc_a_ > bc_b_ ? bc_a_ : bc_b_));                         \
+    } while (0)
 
 // Rotation: r moves down to side `down`, its child on the other side takes
 // its place. Returns the new subtree root.
@@ -124,29 +132,43 @@ static struct bc_region *bc_rebalance(struct bc_region *r)
     return r;
 }
 
-// Insert a record whose start is not in the tree yet.
-static struct bc_region *bc_tree_insert(struct bc_region *t, struct bc_region *r)
+// Insert a record whose start is not in the tree yet. Iterative: the links
+// walked down are kept, then rebalanced upwards until a subtree keeps its
+// height (an AVL tree of 2^64 records is under 96 levels deep).
+static void bc_tree_insert(struct bc_region *r)
 {
-    if (!t) {
-        r->kid[0] = r->kid[1] = 0;
-        r->height = 1;
-        return r;
+    struct bc_region **path[96], **link = &bc_root;
+    int n = 0;
+
+    while (*link) {
+        path[n++] = link;
+        link = &(*link)->kid[r->lo >= (*link)->lo];
     }
-    if (r->lo < t->lo)
-        t->kid[0] = bc_tree_insert(t->kid[0], r);
-    else
-        t->kid[1] = bc_tree_insert(t->kid[1], r);
-    return bc_rebalance(t);
+    r->kid[0] = r->kid[1] = 0;
+    r->height = 1;
+    *link = r;
+    while (n > 0) {
+        struct bc_region **up = path[--n];
+        int before = (*up)->height;
+        *up = bc_rebalance(*up);
+        if ((*up)->height == before)
+            break;
+    }
 }
 
 // Unhook the leftmost record of t into *least; returns the remaining tree.
 static struct bc_region *bc_tree_take_least(struct bc_region *t, struct bc_region **least)
 {
+    int before;
+
     if (!t->kid[0]) {
         *least = t;
         return t->kid[1];
     }
+    before = bc_height(t->kid[0]);
     t->kid[0] = bc_tree_take_least(t->kid[0], least);
+    if (bc_height(t->kid[0]) == before)
+        return t;
     return bc_rebalance(t);
 }
 
@@ -158,8 +180,10 @@ static struct bc_region *bc_tree_remove(struct bc_region *t, uintptr_t lo, struc
     if (!t)
         return 0;
     if (lo != t->lo) {
-        int side = lo > t->lo;
+        int side = lo > t->lo, before = bc_height(t->kid[side]);
         t->kid[side] = bc_tree_remove(t->kid[side], lo, gone);
+        if (bc_height(t->kid[side]) == before)
+            return t;
         return bc_rebalance(t);
     }
     *gone = t;
@@ -173,11 +197,29 @@ static struct bc_region *bc_tree_remove(struct bc_region *t, uintptr_t lo, struc
     return bc_rebalance(heir);
 }
 
-// The region with the greatest start <= a, or 0.
+// The region with the greatest start <= a, or 0: first within two steps
+// of the last answer, else down the tree.
 static struct bc_region *bc_floor(uintptr_t a)
 {
-    struct bc_region *t = bc_root, *best = 0;
+    struct bc_region *t = bc_hint, *best = 0;
 
+    if (t) {
+        if (t->lo <= a) {
+            if (!t->next || t->next->lo > a)
+                return t;
+            t = t->next;
+            if (!t->next || t->next->lo > a)
+                return bc_hint = t;
+        } else {
+            t = t->prev;
+            if (!t || t->lo <= a)
+                return t ? (bc_hint = t) : 0; // no prev: a is below every region
+            t = t->prev;
+            if (!t || t->lo <= a)
+                return t ? (bc_hint = t) : 0;
+        }
+    }
+    t = bc_root;
     while (t) {
         if (t->lo <= a) {
             best = t;
@@ -186,6 +228,8 @@ static struct bc_region *bc_floor(uintptr_t a)
             t = t->kid[0];
         }
     }
+    if (best)
+        bc_hint = best;
     return best;
 }
 
@@ -201,8 +245,17 @@ static void bc_remove(struct bc_region *r)
     struct bc_region *gone = 0;
 
     bc_root = bc_tree_remove(bc_root, r->lo, &gone);
-    if (gone)
+    if (gone) {
+        if (gone->prev)
+            gone->prev->next = gone->next;
+        else
+            bc_lowest = gone->next;
+        if (gone->next)
+            gone->next->prev = gone->prev;
+        if (bc_hint == gone)
+            bc_hint = gone->prev ? gone->prev : gone->next;
         bc_record_drop(gone);
+    }
     ++bc_epoch;
 }
 
@@ -240,15 +293,17 @@ static unsigned bc_sweep_stack(uintptr_t lo, uintptr_t span, uintptr_t frame, ui
     uintptr_t key = lo + reach - 1;
     unsigned dropped = 0;
 
-    for (;;) {
-        struct bc_region *r = bc_floor(key);
+    struct bc_region *r = bc_floor(key), *below;
+
+    for (; r; r = below) {
         uintptr_t start;
         int stale = 0;
 
         // Regions are disjoint and ordered, so once one ends (with a margin
         // for block rounding) below lo, nothing further down can reach it.
-        if (!r || r->lo + bc_span(r) + 16 <= lo)
+        if (r->lo + bc_span(r) + 16 <= lo)
             break;
+        below = r->prev;
         start = r->lo;
         if (bc_is_stack_kind(r->kind)) {
             if (start < lo + span && lo < start + bc_span(r))
@@ -264,7 +319,6 @@ static unsigned bc_sweep_stack(uintptr_t lo, uintptr_t span, uintptr_t frame, ui
         }
         if (start == 0)
             break;
-        key = start - 1;
     }
     return dropped;
 }
@@ -273,20 +327,30 @@ static unsigned bc_sweep_stack(uintptr_t lo, uintptr_t span, uintptr_t frame, ui
 // a region that stays (an existing object keeps its region).
 static struct bc_region *bc_add(uintptr_t lo, size_t len, int kind, uintptr_t frame)
 {
-    struct bc_region *r;
+    struct bc_region *r, *before;
 
     if (bc_is_stack_kind(kind))
         bc_sweep_stack(lo, len ? len : 1, kind == BC_BLOCK ? frame : 0,
                        kind == BC_BLOCK ? bc_block_extent(len) : 0);
-    r = bc_floor(lo);
-    if (r && (r->lo == lo || lo - r->lo < r->len))
+    before = bc_floor(lo);
+    if (before && (before->lo == lo || lo - before->lo < before->len))
         return 0;
     r = bc_record_new();
     r->lo = lo;
     r->len = len;
     r->kind = (unsigned char)kind;
     r->frame = frame;
-    bc_root = bc_tree_insert(bc_root, r);
+    bc_tree_insert(r);
+    // Chain it after the region below it (the floor just found).
+    r->prev = before;
+    r->next = before ? before->next : bc_lowest;
+    if (r->next)
+        r->next->prev = r;
+    if (before)
+        before->next = r;
+    else
+        bc_lowest = r;
+    bc_hint = r;
     return r;
 }
 
@@ -295,23 +359,15 @@ static struct bc_region *bc_add(uintptr_t lo, size_t len, int kind, uintptr_t fr
 static unsigned bc_remove_range(uintptr_t lo, uintptr_t hi, unsigned kinds)
 {
     unsigned blocks = 0;
-    uintptr_t key = hi;
+    struct bc_region *r = bc_floor(hi), *below;
 
-    for (;;) {
-        struct bc_region *r = bc_floor(key);
-        uintptr_t start;
-
-        if (!r || r->lo < lo)
-            break;
-        start = r->lo;
+    for (; r && r->lo >= lo; r = below) {
+        below = r->prev;
         if (kinds & (1u << r->kind)) {
             if (r->kind == BC_BLOCK)
                 ++blocks;
             bc_remove(r);
         }
-        if (start == 0)
-            break;
-        key = start - 1;
     }
     return blocks;
 }

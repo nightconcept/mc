@@ -147,6 +147,8 @@ static struct bc_thread *bc_thread_peek(void)
     return (struct bc_thread *)v;
 }
 
+#define BC_THREAD_PEEK() bc_thread_peek()
+
 static struct bc_thread *bc_thread_get(void)
 {
     struct bc_thread *t = bc_thread_peek();

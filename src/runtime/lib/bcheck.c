@@ -209,11 +209,12 @@ static const char *const bc_stat_names[BC_N_COUNT] = {
 
 static unsigned long bc_stats[BC_N_COUNT];
 
-static void bc_tally(int which)
-{
-    if (bc_show_stats)
-        ++bc_stats[which];
-}
+// A macro: tcc does not inline, and this sits on every check.
+#define bc_tally(which)                                                                             \
+    do {                                                                                            \
+        if (bc_show_stats)                                                                          \
+            ++bc_stats[which];                                                                      \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Text into fixed buffers (no allocation)
@@ -269,15 +270,43 @@ static const char *bc_hex(char *buf, size_t cap, uint64_t v)
 #include "bcheck/map.c"
 
 // Whether checks run for the calling thread; its state when they do.
+// BC_THREAD_PEEK is the platform's cheapest read of the thread's state.
 static struct bc_thread *bc_checking(void)
 {
     struct bc_thread *t;
 
     if (bc_phase != BC_READY)
         return 0;
-    t = bc_thread_get();
+    t = BC_THREAD_PEEK();
+    if (!t)
+        t = bc_thread_get();
     return t && t->off == 0 && t->depth == 0 ? t : 0;
 }
+
+// The pointer checks' fast path, written out where they use it: the state
+// of a checking thread (0 otherwise), then a cached region of p, if any.
+#define BC_FAST_THREAD(t)                                                                           \
+    do {                                                                                            \
+        (t) = 0;                                                                                    \
+        if (bc_phase == BC_READY) {                                                                 \
+            (t) = BC_THREAD_PEEK();                                                                 \
+            if (!(t))                                                                               \
+                (t) = bc_thread_get();                                                              \
+            if ((t) && ((t)->off || (t)->depth))                                                    \
+                (t) = 0;                                                                            \
+        }                                                                                           \
+    } while (0)
+
+#define BC_CACHED(t, p, c)                                                                          \
+    do {                                                                                            \
+        unsigned bc_i_;                                                                             \
+        (c) = 0;                                                                                    \
+        for (bc_i_ = 0; bc_i_ < BC_CACHE; ++bc_i_)                                                  \
+            if ((t)->cache[bc_i_].epoch == bc_epoch && (p) - (t)->cache[bc_i_].lo < (t)->cache[bc_i_].len) { \
+                (c) = &(t)->cache[bc_i_];                                                           \
+                break;                                                                              \
+            }                                                                                       \
+    } while (0)
 
 // Like bc_checking for paths that must not create thread state (allocation
 // functions; creating the state allocates).
@@ -470,10 +499,16 @@ static void bc_trace(const struct bc_site *at, const char *name, int count, uint
 static void *bc_check_add(const struct bc_site *at, void *p, size_t offset)
 {
     uintptr_t q = (uintptr_t)p + offset;
-    struct bc_thread *t = bc_checking();
-    struct bc_seen r;
+    struct bc_thread *t;
+    struct bc_seen r, *c;
 
-    if (!t || !bc_find(t, (uintptr_t)p, &r))
+    BC_FAST_THREAD(t);
+    if (!t)
+        return (void *)q;
+    BC_CACHED(t, (uintptr_t)p, c);
+    if (c && !c->freed && q - c->lo <= c->len)
+        return (void *)q;
+    if (!bc_find(t, (uintptr_t)p, &r))
         return (void *)q;
     // One past the end is a valid pointer; "outside" is the unsigned
     // distance from the start, so moving below the start is caught too.
@@ -491,10 +526,19 @@ static void *bc_check_add(const struct bc_site *at, void *p, size_t offset)
 static void *bc_check_access(const struct bc_site *at, void *p, size_t offset, size_t size)
 {
     uintptr_t q = (uintptr_t)p + offset, d;
-    struct bc_thread *t = bc_checking();
-    struct bc_seen r;
+    struct bc_thread *t;
+    struct bc_seen r, *c;
 
-    if (!t || !bc_find(t, (uintptr_t)p, &r))
+    BC_FAST_THREAD(t);
+    if (!t)
+        return (void *)q;
+    BC_CACHED(t, (uintptr_t)p, c);
+    if (c) {
+        d = q - c->lo;
+        if (!c->freed && d < c->len && c->len - d >= size)
+            return (void *)q;
+    }
+    if (!bc_find(t, (uintptr_t)p, &r))
         return (void *)q;
     d = q - r.lo;
     if (!r.freed && d < r.len && r.len - d >= size)
