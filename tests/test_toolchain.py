@@ -125,6 +125,7 @@ def smoke_test():
         lsp_navigation_test(tmp)
         lsp_clangd_test(tmp)
         project_mode_lib_test(tmp)
+        project_run_test(tmp)
         init_test(tmp)
         test_command_test(tmp)
         package_kind_test(tmp)
@@ -245,6 +246,11 @@ def package_dependency_test(tmp):
     res = subprocess.run([str(mc_bin), "build", "--locked"], cwd=app, env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     assert (app / "bin" / f"json-app{EXE}").exists()
+    # `mc run` links the locked dependency exactly like `mc build`.
+    (app / "src" / "main.c").write_text('#include <mc-json/json.h>\nint main(void) { return json_answer(); }\n')
+    res = subprocess.run([str(mc_bin), "run", "--locked"], cwd=app, env=env, capture_output=True, text=True)
+    assert res.returncode == 42, res.stdout + res.stderr
+    (app / "src" / "main.c").write_text('#include <mc-json/json.h>\nint main(void) { return json_answer() == 42 ? 0 : 1; }\n')
 
     # `mc test` links dependency sources and include roots like `mc build`.
     (app / "tests").mkdir()
@@ -333,6 +339,8 @@ def test_command_test(tmp):
             assert needle not in binary, f"mc build output contains {needle!r}"
         res = subprocess.run([str(proj / "bin" / f"calc{EXE}")], capture_output=True, text=True)
         assert res.stdout.strip() == "3", res.stdout
+        res = subprocess.run([str(mc_bin), "run"], cwd=proj, capture_output=True, text=True)
+        assert res.returncode == 0 and res.stdout.strip() == "3", res.stdout + res.stderr
     obj = proj / ("calc.obj" if IS_WINDOWS else "calc.o")
     subprocess.run([str(mc_bin), "build", "-c", "src/calc.c", "-o", str(obj)], cwd=proj, check=True)
     assert b"mc_test" not in obj.read_bytes() and b"twice_is_static" not in obj.read_bytes()
@@ -941,6 +949,86 @@ def lsp_clangd_test(tmp):
             proc.kill()
 
 
+def project_run_test(tmp):
+    """Project-mode `mc run`: builds like `mc build` but JIT-runs in memory,
+    forwards `-- args`, inherits stdin, propagates the exit code, picks one
+    of build.outputs, and leaves `mc run file.c` as it was."""
+    mc_bin = BUILD_DIR / f"mc{EXE}"
+    proj = tmp / "run_proj"
+    (proj / "src" / "util").mkdir(parents=True)
+    (proj / "include").mkdir()
+    build = '[build]\ninclude_dirs = ["include"]\ndefines = ["GREETING=\\"hi\\""]\n'
+    (proj / "mc.toml").write_text('[project]\nname = "runner"\n\n' + build)
+    (proj / "include" / "util.h").write_text("int twice(int x);\n")
+    (proj / "src" / "util" / "util.c").write_text('#include "util.h"\nint twice(int x) { return 2 * x; }\n')
+    (proj / "src" / "main.c").write_text(
+        '#include <stdio.h>\n#include <string.h>\n#include "util.h"\n'
+        'int main(int argc, char **argv) {\n'
+        '    char line[64] = "";\n'
+        '    printf("%s argc=%d\\n", GREETING, argc);\n'
+        '    for (int i = 1; i < argc; i++) printf("arg %d: %s\\n", i, argv[i]);\n'
+        '    if (fgets(line, sizeof line, stdin)) printf("stdin: %s", line);\n'
+        '    return argc > 1 ? twice((int)strlen(argv[1])) : 0;\n'
+        '}\n'
+    )
+    (proj / "src" / "main.test.c").write_text('#include <mc/test.h>\nTEST(ignored) { EXPECT_TRUE(1); }\n')
+
+    def mc(*a, cwd=proj, stdin=""):
+        return subprocess.run([str(mc_bin), *a], cwd=cwd, input=stdin, capture_output=True, text=True)
+
+    res = mc("run", "--", "abc", "two words", "--flag", stdin="typed\n")
+    assert res.returncode == 6, f"exit code not propagated: {res.returncode}\n{res.stdout}{res.stderr}"
+    assert res.stdout.splitlines() == ["hi argc=4", "arg 1: abc", "arg 2: two words", "arg 3: --flag", "stdin: typed"], res.stdout
+    assert not (proj / "bin").exists(), "mc run wrote a binary"
+
+    # From a subdirectory, like `mc build`; --locked with no dependencies.
+    res = mc("run", "--locked", cwd=proj / "src" / "util")
+    assert res.returncode == 0 and res.stdout.strip() == "hi argc=1", res.stdout + res.stderr
+
+    # Single-file mode is unchanged inside a project.
+    (proj / "hello.c").write_text('#include <stdio.h>\nint main(int c, char **v) { printf("%s\\n", v[c - 1]); return 3; }\n')
+    res = mc("run", "hello.c", "--", "x")
+    assert res.returncode == 3 and res.stdout.strip() == "x", res.stdout + res.stderr
+    res = mc("hello.c", "y")
+    assert res.returncode == 3 and res.stdout.strip() == "y", res.stdout + res.stderr
+    (proj / "hello.c").unlink()
+
+    # Bad arguments.
+    res = mc("run", "nope")
+    assert res.returncode == 1 and "unknown output 'nope'" in res.stderr, res.stderr
+    res = mc("run", "a", "b")
+    assert res.returncode == 1 and "Usage: mc run" in res.stderr, res.stderr
+
+    # A compile error fails the run without running anything.
+    (proj / "src" / "util" / "util.c").write_text('int twice(int x) { return 2 * x }\n')
+    res = mc("run")
+    assert res.returncode == 1 and "util.c:1:" in res.stderr and "argc" not in res.stdout, res.stdout + res.stderr
+    (proj / "src" / "util" / "util.c").write_text('#include "util.h"\nint twice(int x) { return 2 * x; }\n')
+
+    # Several outputs: name one; without a name the error lists them.
+    (proj / "src" / "tool.c").write_text('#include <stdio.h>\nint main(void) { puts("tool"); return 0; }\n')
+    (proj / "mc.toml").write_text(
+        '[project]\nname = "runner"\n\n' + build + 'outputs = ["app", "tool"]\n\n'
+        '[build.app]\nsources = ["src/main.c", "src/util/util.c"]\n\n'
+        '[build.tool]\nsources = ["src/tool.c"]\n'
+    )
+    res = mc("run")
+    assert res.returncode == 1 and "several outputs" in res.stderr, res.stderr
+    assert "  app\n" in res.stderr and "  tool\n" in res.stderr, res.stderr
+    res = mc("run", "tool")
+    assert res.returncode == 0 and res.stdout.strip() == "tool", res.stdout + res.stderr
+    res = mc("run", "app", "--", "abcd")
+    assert res.returncode == 8 and "arg 1: abcd" in res.stdout, res.stdout + res.stderr
+    res = mc("run", "other")
+    assert res.returncode == 1 and "unknown output 'other'" in res.stderr and "  tool\n" in res.stderr, res.stderr
+
+    # Outside any project there is nothing to run.
+    outside = tmp / "run_outside"
+    outside.mkdir()
+    res = mc("run", cwd=outside)
+    assert res.returncode == 1 and "no mc.toml found" in res.stderr, res.stderr
+
+
 def project_mode_lib_test(tmp):
     """`mc build` (project mode) linking a vendored shared library via
     build.lib_dirs/build.libs: build a tiny DLL/.so with passthrough mode
@@ -974,6 +1062,12 @@ def project_mode_lib_test(tmp):
         (project_dir / "src" / "main.c").write_text(main_c_src)
         (project_dir / "mc.toml").write_text(
             f'[project]\nname = "{project_dir.name}"\n\n[build]\n{mc_toml_build_section}\n'
+        )
+        # `mc run` JIT-runs the same build; the shared library is found
+        # through lib_dirs alone (nothing has been copied next to a binary).
+        res = subprocess.run([str(mc_bin), "run"], cwd=project_dir, capture_output=True, text=True)
+        assert res.returncode == 0 and res.stdout.strip() == "result: 5", (
+            f"mc run with a vendored shared lib: rc={res.returncode}\nstdout: {res.stdout!r}\nstderr: {res.stderr!r}"
         )
         subprocess.run([str(mc_bin), "build"], cwd=project_dir, check=True)
         bin_dir = project_dir / "bin"

@@ -22,6 +22,7 @@ const usage =
     \\Usage:
     \\  mc file.c [args]              Compile and run (JIT via tcc)
     \\  mc run file.c -- [args]       Compile and run
+    \\  mc run [output] [-- args]     Build the mc.toml project in memory and run it
     \\  mc build [--locked]           Build the mc.toml project (reads [build])
     \\  mc add <git-url>              Add a URL package and generate mc.lock
     \\  mc update [git-url...]        Refresh URL package revisions in mc.lock
@@ -153,12 +154,84 @@ fn run(init: std.process.Init) !u8 {
         return projectBuild(arena, init.io, cache, init.environ_map, args.len == 3);
     }
 
+    if (eql(sub, "run")) {
+        const mode = parseRunArgs(args[2..], init.io) catch return commandUsage(init.io, run_usage);
+        switch (mode) {
+            .file => {},
+            .project => |opts| {
+                const cache = try prepareRuntime(arena, init.io, init.environ_map);
+                return projectRun(arena, init.io, cache, init.environ_map, opts);
+            },
+        }
+    }
+
     const cache = try prepareRuntime(arena, init.io, init.environ_map);
     const routed = try route(arena, cache, args[1..]);
     var argv = try arena.alloc([*c]u8, routed.len + 1);
     argv[0] = @constCast(args[0].ptr);
     for (routed, 1..) |arg, i| argv[i] = @constCast(arg.ptr);
-    return @intCast(tcc_main(@intCast(argv.len), argv.ptr));
+    return exitCode(tcc_main(@intCast(argv.len), argv.ptr));
+}
+
+/// A process exit status from tcc's return value: the JIT-run program's own
+/// exit code, or tcc's (1 on compile errors, -1 on a link failure).
+fn exitCode(rc: c_int) u8 {
+    return @truncate(@as(c_uint, @bitCast(rc)));
+}
+
+const run_usage =
+    \\Usage: mc run [--locked] [output] [-- args...]   run the mc.toml project
+    \\       mc run file.c [args...]                    run one file
+    \\
+;
+
+/// How `mc run` was invoked.
+pub const RunMode = union(enum) {
+    /// `mc run file.c ...`: the single-file path through `route()`.
+    file,
+    /// `mc run [--locked] [output] [-- args...]`: build the mc.toml project in
+    /// memory and run it.
+    project: ProjectRunOptions,
+};
+
+pub const ProjectRunOptions = struct {
+    /// One of `build.outputs`; needed only when there are several.
+    output: ?[]const u8 = null,
+    locked: bool = false,
+    /// Everything after `--`, passed to the program.
+    program_args: []const [:0]const u8 = &.{},
+};
+
+/// Split `mc run` arguments into single-file and project mode. Any argument
+/// before `--` that ends in `.c` or names an existing file selects
+/// single-file mode, exactly as before project mode existed; otherwise the
+/// project's output name (optional), `--locked`, and `-- args...` are read.
+/// `io` is null in unit tests, which then skip the existence check.
+pub fn parseRunArgs(args: []const [:0]const u8, io: ?Io) error{Usage}!RunMode {
+    for (args) |a| {
+        if (eql(a, "--")) break;
+        if (std.mem.endsWith(u8, a, ".c")) return .file;
+        if (io) |i| if (a.len > 0 and a[0] != '-' and isFile(i, a)) return .file;
+    }
+    var opts: ProjectRunOptions = .{};
+    for (args, 0..) |a, i| {
+        if (eql(a, "--")) {
+            opts.program_args = args[i + 1 ..];
+            break;
+        } else if (eql(a, "--locked")) {
+            opts.locked = true;
+        } else if (a.len == 0 or a[0] == '-' or opts.output != null) {
+            return error.Usage;
+        } else {
+            opts.output = a;
+        }
+    }
+    return .{ .project = opts };
+}
+
+fn isFile(io: Io, path: []const u8) bool {
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    return st.kind == .file;
 }
 
 fn route(arena: std.mem.Allocator, cache: []const u8, args: []const [:0]const u8) ![]const [:0]const u8 {
@@ -184,7 +257,6 @@ fn route(arena: std.mem.Allocator, cache: []const u8, args: []const [:0]const u8
     return out.toOwnedSlice(arena);
 }
 
-/// `mc build` with no args: read mc.toml's [project]/[build] sections,
 /// Join `base` with a `mc.toml`-supplied relative path, which always uses
 /// `/` regardless of host OS (TOML convention) — split on `/` first so each
 /// segment joins with the native separator instead of becoming one literal
@@ -222,71 +294,124 @@ pub const BuildView = struct {
     }
 };
 
+/// A loaded application manifest (`mc.toml` plus its locked dependency
+/// graph), shared by project-mode `mc build` and `mc run`.
+const Project = struct {
+    root: []const u8,
+    doc: toml_pkg.Document,
+    name: []const u8,
+    graph: packages_pkg.ResolvedGraph,
+
+    fn buildSection(self: *const Project) ?*const toml_pkg.Table {
+        return self.doc.section("build");
+    }
+
+    /// `build.outputs`, if the project declares several binaries.
+    fn outputs(self: *const Project) ?[]const []const u8 {
+        const b = self.buildSection() orelse return null;
+        return b.getArray("outputs");
+    }
+
+    /// The `[build]` view for one output (`[build.<name>]` over `[build]`),
+    /// or `[build]` itself when `output` is null.
+    fn view(self: *const Project, arena: std.mem.Allocator, output: ?[]const u8) !BuildView {
+        const name = output orelse return .{ .child = self.buildSection(), .parent = null };
+        const child_name = try std.fmt.allocPrint(arena, "build.{s}", .{name});
+        return .{ .child = self.doc.section(child_name), .parent = self.buildSection() };
+    }
+
+    fn deinit(self: *Project, arena: std.mem.Allocator) void {
+        self.graph.deinit(arena);
+        self.doc.deinit();
+    }
+};
+
+/// Read `mc.toml` (found by walking up from cwd) as an application and
+/// resolve its locked dependencies. Prints why and returns null when it
+/// cannot be built: no manifest, a parse error, a package, or a lock problem.
+fn loadApplication(
+    arena: std.mem.Allocator,
+    io: Io,
+    env: *const std.process.Environ.Map,
+    stderr: *Io.Writer,
+    cmd: []const u8,
+    no_manifest_hint: []const u8,
+    locked: bool,
+) !?Project {
+    const project_root = try findProjectRoot(io, arena);
+    const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
+    if (!fmt_pkg.fileExists(io, toml_path)) {
+        try stderr.print("{s}: no mc.toml found in this directory or its parents\n{s}", .{ cmd, no_manifest_hint });
+        try stderr.flush();
+        return null;
+    }
+
+    const toml_src = try Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited);
+    var doc = toml_pkg.parse(toml_src, arena) catch {
+        try stderr.print("{s}: failed to parse mc.toml\n", .{cmd});
+        try stderr.flush();
+        return null;
+    };
+
+    const project_sec = doc.section("project");
+    const name = if (project_sec) |p| p.getString("name") orelse "a" else "a";
+    const kind = packages_pkg.projectKind(&doc) catch {
+        doc.deinit();
+        try stderr.print("{s}: invalid project.kind (expected application or package)\n", .{cmd});
+        try stderr.flush();
+        return null;
+    };
+    if (kind == .package) {
+        doc.deinit();
+        try stderr.print("{s}: packages are built by a consuming application\n", .{cmd});
+        try stderr.flush();
+        return null;
+    }
+    const graph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, locked) catch |err| {
+        doc.deinit();
+        _ = try packageError(io, cmd, err);
+        return null;
+    };
+    return .{ .root = project_root, .doc = doc, .name = name, .graph = graph };
+}
+
+/// `mc build` with no args: read mc.toml's [project]/[build] sections,
 /// resolve `sources` (default `src/**/*.c`), and compile to `target`
 /// (default `bin/<name>[.exe]`) via the embedded tcc.
 fn projectBuild(arena: std.mem.Allocator, io: Io, cache: []const u8, env: *const std.process.Environ.Map, locked: bool) !u8 {
     var stderr_buf: [1024]u8 = undefined;
     var stderr = Io.File.stderr().writer(io, &stderr_buf);
+    const err_w = &stderr.interface;
 
-    const project_root = try findProjectRoot(io, arena);
-    const toml_path = try std.fs.path.join(arena, &.{ project_root, "mc.toml" });
-    if (!fmt_pkg.fileExists(io, toml_path)) {
-        try stderr.interface.writeAll(
-            "mc build: no mc.toml found in this directory or its parents\n" ++
-                "Run `mc init` to scaffold one, or pass file(s) directly: mc build file.c -o out\n",
-        );
-        try stderr.interface.flush();
-        return 1;
-    }
-
-    const toml_src = try Io.Dir.cwd().readFileAlloc(io, toml_path, arena, .unlimited);
-    var doc = toml_pkg.parse(toml_src, arena) catch {
-        try stderr.interface.writeAll("mc build: failed to parse mc.toml\n");
-        try stderr.interface.flush();
-        return 1;
-    };
-    defer doc.deinit();
-
-    const build_sec = doc.section("build");
-    const project_sec = doc.section("project");
-    const name = if (project_sec) |p| p.getString("name") orelse "a" else "a";
-    const kind = packages_pkg.projectKind(&doc) catch {
-        try stderr.interface.writeAll("mc build: invalid project.kind (expected application or package)\n");
-        try stderr.interface.flush();
-        return 1;
-    };
-    if (kind == .package) {
-        try stderr.interface.writeAll("mc build: packages are built by a consuming application\n");
-        try stderr.interface.flush();
-        return 1;
-    }
-    const graph = packages_pkg.resolveLockedGraph(io, arena, env, project_root, locked) catch |err| {
-        return packageError(io, "mc build", err);
-    };
-    defer graph.deinit(arena);
+    var project = (try loadApplication(
+        arena,
+        io,
+        env,
+        err_w,
+        "mc build",
+        "Run `mc init` to scaffold one, or pass file(s) directly: mc build file.c -o out\n",
+        locked,
+    )) orelse return 1;
+    defer project.deinit(arena);
 
     // build.outputs turns one mc.toml into N child builds ([build.<name>]
     // per entry), each inheriting shared keys (defines, include_dirs, ...)
     // from [build] but resolving sources/main/target from its own section
     // first. Without build.outputs, [build] itself is the single build.
-    const outputs = if (build_sec) |b| b.getArray("outputs") else null;
-    if (outputs) |names| {
+    if (project.outputs()) |names| {
         if (names.len == 0) {
-            try stderr.interface.writeAll("mc build: build.outputs is empty in mc.toml\n");
-            try stderr.interface.flush();
+            try err_w.writeAll("mc build: build.outputs is empty in mc.toml\n");
+            try err_w.flush();
             return 1;
         }
         for (names) |out_name| {
-            const child_name = try std.fmt.allocPrint(arena, "build.{s}", .{out_name});
-            const view: BuildView = .{ .child = doc.section(child_name), .parent = build_sec };
-            const rc = try buildOne(arena, io, cache, &stderr, project_root, view, out_name, graph);
+            const rc = try buildOne(arena, io, cache, err_w, &project, try project.view(arena, out_name), out_name);
             if (rc != 0) return rc;
         }
         return 0;
     }
 
-    const view: BuildView = .{ .child = build_sec, .parent = null };
-    return try buildOne(arena, io, cache, &stderr, project_root, view, name, graph);
+    return try buildOne(arena, io, cache, err_w, &project, try project.view(arena, null), project.name);
 }
 
 /// Runs one resolve-sources/find-main/link-target build (either the sole
@@ -297,24 +422,75 @@ fn buildOne(
     arena: std.mem.Allocator,
     io: Io,
     cache: []const u8,
-    stderr: anytype,
-    project_root: []const u8,
+    stderr: *Io.Writer,
+    project: *const Project,
     view: BuildView,
     default_name: []const u8,
-    graph: packages_pkg.ResolvedGraph,
 ) !u8 {
+    var tcc_argv = (try compileArgs(arena, io, cache, stderr, "mc build", project, view)) orelse return 1;
+
+    const target_rel = try targetRel(arena, view, default_name);
+    const target_path = try joinRelative(arena, project.root, target_rel);
+    if (std.fs.path.dirname(target_path)) |target_dir| {
+        try Io.Dir.createDirPath(.cwd(), io, target_dir);
+    }
+    try tcc_argv.append(arena, "-o");
+    try tcc_argv.append(arena, try arena.dupeZ(u8, target_path));
+
+    const rc = try callTcc(arena, tcc_argv.items);
+    if (rc == 0) {
+        var stdout_buf: [512]u8 = undefined;
+        var stdout = Io.File.stdout().writer(io, &stdout_buf);
+        try stdout.interface.print("Built {s}\n", .{target_rel});
+        try stdout.interface.flush();
+    }
+    return exitCode(rc);
+}
+
+/// `build.target`, or `bin/<default_name>[.exe]`, relative to the root.
+fn targetRel(arena: std.mem.Allocator, view: BuildView, default_name: []const u8) ![]const u8 {
+    if (view.getString("target")) |t| return t;
+    const exe_suffix = if (builtin.os.tag == .windows) ".exe" else "";
+    return std.fmt.allocPrint(arena, "bin/{s}{s}", .{ default_name, exe_suffix });
+}
+
+/// Run the embedded tcc driver in-process with `args` (argv[0] is added).
+fn callTcc(arena: std.mem.Allocator, args: []const [:0]const u8) !c_int {
+    var argv_buf = try arena.alloc([*c]u8, args.len + 1);
+    argv_buf[0] = @constCast("mc");
+    for (args, 1..) |arg, i| argv_buf[i] = @constCast(arg.ptr);
+    return tcc_main(@intCast(argv_buf.len), argv_buf.ptr);
+}
+
+/// The tcc arguments every project-mode compile of one output shares:
+/// `-B<cache>`, `-I`/`-D`/`-L` flags, dependency then application sources,
+/// and `-l` libs, in that order. Checks that exactly one file defines
+/// `main()` (unless `build.main` names it). Prints why and returns null when
+/// the output cannot be compiled. `mc build` appends `-o <target>`; `mc run`
+/// appends `-run`.
+fn compileArgs(
+    arena: std.mem.Allocator,
+    io: Io,
+    cache: []const u8,
+    stderr: *Io.Writer,
+    cmd: []const u8,
+    project: *const Project,
+    view: BuildView,
+) !?std.ArrayList([:0]const u8) {
+    const project_root = project.root;
     var sources: std.ArrayList([]const u8) = .empty;
     try collectSources(arena, io, project_root, view, &sources);
     // Link source packages before application files. Package manifests are
     // checked by the resolver, so the application still owns the one main().
-    try sources.insertSlice(arena, 0, graph.sources);
+    try sources.insertSlice(arena, 0, project.graph.sources);
 
     if (sources.items.len == 0) {
-        try stderr.interface.writeAll(
-            "mc build: no source files found (checked build.sources in mc.toml, default src/**/*.c)\n",
+        try stderr.print(
+            "{s}: no source files found (checked build.sources in mc.toml, default src/**/*.c)\n",
+            .{cmd},
         );
-        try stderr.interface.flush();
-        return 1;
+        try stderr.flush();
+        return null;
     }
 
     // build.main is an explicit override for which file owns main() — skips
@@ -341,53 +517,147 @@ fn buildOne(
             if (try countMainDefs(io, s, arena) > 0) try main_files.append(arena, s);
         }
         if (main_files.items.len > 1) {
-            try stderr.interface.writeAll(
-                "mc build: multiple files define main() - narrow build.sources or set build.main in mc.toml:\n",
+            try stderr.print(
+                "{s}: multiple files define main() - narrow build.sources or set build.main in mc.toml:\n",
+                .{cmd},
             );
-            for (main_files.items) |f| try stderr.interface.print("  {s}\n", .{f});
-            try stderr.interface.flush();
-            return 1;
+            for (main_files.items) |f| try stderr.print("  {s}\n", .{f});
+            try stderr.flush();
+            return null;
         }
         if (main_files.items.len == 0) {
-            try stderr.interface.writeAll("mc build: no file defines main() among resolved sources\n");
-            try stderr.interface.flush();
-            return 1;
+            try stderr.print("{s}: no file defines main() among resolved sources\n", .{cmd});
+            try stderr.flush();
+            return null;
         }
-    }
-
-    const exe_suffix = if (builtin.os.tag == .windows) ".exe" else "";
-    const default_target = try std.fmt.allocPrint(arena, "bin/{s}{s}", .{ default_name, exe_suffix });
-    const target_rel = view.getString("target") orelse default_target;
-    const target_path = try joinRelative(arena, project_root, target_rel);
-
-    if (std.fs.path.dirname(target_path)) |target_dir| {
-        try Io.Dir.createDirPath(.cwd(), io, target_dir);
     }
 
     var tcc_argv: std.ArrayList([:0]const u8) = .empty;
     try tcc_argv.append(arena, try std.fmt.allocPrintSentinel(arena, "-B{s}", .{cache}, 0));
-
-    try appendCompileFlags(arena, io, project_root, view, graph.include_dirs, &tcc_argv);
-
+    try appendCompileFlags(arena, io, project_root, view, project.graph.include_dirs, &tcc_argv);
     for (sources.items) |s| try tcc_argv.append(arena, try arena.dupeZ(u8, s));
-
     try appendLibs(arena, view, &tcc_argv);
-
-    try tcc_argv.append(arena, "-o");
-    try tcc_argv.append(arena, try arena.dupeZ(u8, target_path));
-
-    var argv_buf = try arena.alloc([*c]u8, tcc_argv.items.len + 1);
-    argv_buf[0] = @constCast("mc");
-    for (tcc_argv.items, 1..) |arg, i| argv_buf[i] = @constCast(arg.ptr);
-    const rc = tcc_main(@intCast(argv_buf.len), argv_buf.ptr);
-    if (rc == 0) {
-        var stdout_buf: [512]u8 = undefined;
-        var stdout = Io.File.stdout().writer(io, &stdout_buf);
-        try stdout.interface.print("Built {s}\n", .{target_rel});
-        try stdout.interface.flush();
-    }
-    return @intCast(rc);
+    return tcc_argv;
 }
+
+/// Which `[build]` view `mc run` runs: null for a single-binary project
+/// (`[build]` itself), else one of `build.outputs`. `requested` is the
+/// output named on the command line, if any.
+pub fn pickRunOutput(
+    outputs: ?[]const []const u8,
+    requested: ?[]const u8,
+) error{ AmbiguousOutput, UnknownOutput, NoOutputs }!?[]const u8 {
+    const names = outputs orelse {
+        if (requested != null) return error.UnknownOutput;
+        return null;
+    };
+    if (names.len == 0) return error.NoOutputs;
+    if (requested) |r| {
+        for (names) |n| if (eql(n, r)) return n;
+        return error.UnknownOutput;
+    }
+    if (names.len == 1) return names[0];
+    return error.AmbiguousOutput;
+}
+
+/// `mc run` in a project: compile one output exactly as project-mode
+/// `mc build` would, but JIT-run it in memory (tcc `-run`) instead of
+/// writing a binary. tcc runs the program inside this process, so it shares
+/// the terminal's stdin/stdout/stderr, and its exit code is returned.
+fn projectRun(
+    arena: std.mem.Allocator,
+    io: Io,
+    cache: []const u8,
+    env: *const std.process.Environ.Map,
+    opts: ProjectRunOptions,
+) !u8 {
+    var stderr_buf: [1024]u8 = undefined;
+    var stderr = Io.File.stderr().writer(io, &stderr_buf);
+    const err_w = &stderr.interface;
+
+    var project = (try loadApplication(
+        arena,
+        io,
+        env,
+        err_w,
+        "mc run",
+        "Run `mc init` to scaffold one, or pass a file directly: mc run file.c\n",
+        opts.locked,
+    )) orelse return 1;
+    defer project.deinit(arena);
+
+    const outputs = project.outputs();
+    const output = pickRunOutput(outputs, opts.output) catch |err| {
+        switch (err) {
+            error.NoOutputs => try err_w.writeAll("mc run: build.outputs is empty in mc.toml\n"),
+            error.UnknownOutput => if (outputs == null)
+                try err_w.print("mc run: unknown output '{s}' (mc.toml has no build.outputs)\n", .{opts.output.?})
+            else
+                try err_w.print("mc run: unknown output '{s}'; build.outputs has:\n", .{opts.output.?}),
+            error.AmbiguousOutput => try err_w.writeAll("mc run: this project has several outputs; pick one with `mc run <output>`:\n"),
+        }
+        if (outputs) |names| for (names) |n| try err_w.print("  {s}\n", .{n});
+        try err_w.flush();
+        return 1;
+    };
+    const view = try project.view(arena, output);
+
+    var tcc_argv = (try compileArgs(arena, io, cache, err_w, "mc run", &project, view)) orelse return 1;
+
+    // tcc's `-run <file>` ends its own options and hands the rest of argv to
+    // the program, with <file> as argv[0]. Every project source and `-l` lib
+    // must come before it (a static library only resolves symbols referenced
+    // by the files ahead of it), so the file after `-run` is an empty stub
+    // named like the binary `mc build` would write: argv[0] ends in `app.exe`.
+    const binary = std.fs.path.basename(try targetRel(arena, view, output orelse project.name));
+    try tcc_argv.appendSlice(arena, &.{ "-xc", "-run", try runStub(arena, io, cache, binary) });
+    try tcc_argv.appendSlice(arena, opts.program_args);
+
+    if (try resolveLibDirs(arena, io, project.root, view)) |dirs| try addDllSearchDirs(arena, env, dirs);
+
+    return exitCode(try callTcc(arena, tcc_argv.items));
+}
+
+/// An empty C file in the runtime cache, `<cache>/run/<name>`, that `mc run`
+/// passes to tcc's `-run` so the program's argv[0] is its binary's name.
+fn runStub(arena: std.mem.Allocator, io: Io, cache: []const u8, name: []const u8) ![:0]const u8 {
+    const dir = try std.fs.path.join(arena, &.{ cache, "run" });
+    try Io.Dir.createDirPath(.cwd(), io, dir);
+    const path = try std.fs.path.joinZ(arena, &.{ dir, name });
+    if (!fmt_pkg.fileExists(io, path)) {
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "", .flags = .{ .exclusive = true } }) catch |err| switch (err) {
+            error.PathAlreadyExists => {}, // a concurrent `mc run` made it
+            else => |e| return e,
+        };
+    }
+    return path;
+}
+
+/// Make a project's vendored shared libraries loadable by a program that
+/// tcc runs in this process. On Windows, tcc's `-run` loads each DLL with
+/// `LoadLibrary("<name>.dll")`, which searches PATH, so the lib dirs go in
+/// front of it (the program and anything it spawns inherit that). On
+/// Linux/macOS, tcc `dlopen`s each `-l` library by the full path it found
+/// in a `-L` dir, so nothing is needed; see docs/run.md for the limits.
+fn addDllSearchDirs(arena: std.mem.Allocator, env: *const std.process.Environ.Map, dirs: []const []const u8) !void {
+    if (builtin.os.tag != .windows or dirs.len == 0) return;
+    const path = try dllSearchPath(arena, env, dirs);
+    const wide = try std.unicode.wtf8ToWtf16LeAllocZ(arena, path);
+    _ = SetEnvironmentVariableW(std.unicode.wtf8ToWtf16LeStringLiteral("PATH"), wide.ptr);
+}
+
+/// `dirs` in front of the current PATH, `;`-separated (Windows).
+pub fn dllSearchPath(arena: std.mem.Allocator, env: *const std.process.Environ.Map, dirs: []const []const u8) ![]const u8 {
+    var path: std.ArrayList(u8) = .empty;
+    for (dirs) |d| {
+        try path.appendSlice(arena, d);
+        try path.append(arena, ';');
+    }
+    try path.appendSlice(arena, env.get("PATH") orelse "");
+    return path.items;
+}
+
+extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) c_int;
 
 /// Resolve `sources` patterns from `view` (default: `src/**/*.c`). Test
 /// sources (`*.test.c`) are never part of a build, even when a pattern or
@@ -435,27 +705,11 @@ pub fn appendCompileFlags(
     // lib_dirs (-L) is order-independent in tcc, so it's fine alongside -I/-D.
     // libs (-l) is emitted after sources below: tcc resolves undefined symbols
     // against -l archives in argv order, so it must come after the files that
-    // reference them (GNU-ld convention). lib_dirs defaults to <root>/lib when
-    // present, so a project that vendors a library there needs only `libs`.
-    var lib_dirs = view.getArray("lib_dirs");
-    var default_lib_dirs: [1][]const u8 = undefined;
-    if (lib_dirs == null) {
-        const default_dir = try std.fs.path.join(arena, &.{ project_root, "lib" });
-        if (fmt_pkg.fileExists(io, default_dir)) {
-            default_lib_dirs[0] = "lib";
-            lib_dirs = default_lib_dirs[0..];
-        }
-    }
-    if (lib_dirs) |dirs| {
+    // reference them (GNU-ld convention).
+    if (try resolveLibDirs(arena, io, project_root, view)) |dirs| {
         for (dirs) |d| {
-            const full = try joinRelative(arena, project_root, d);
-            // tcc does not normalize `..` in -L paths, so a consumer whose
-            // lib_dir climbs out of its own tree (e.g. "../lib") would produce
-            // an unresolved path and a "library not found" error. Resolve it to
-            // a clean absolute path first.
-            const resolved = try std.fs.path.resolve(arena, &.{full});
             try tcc_argv.append(arena, "-L");
-            try tcc_argv.append(arena, try arena.dupeZ(u8, resolved));
+            try tcc_argv.append(arena, try arena.dupeZ(u8, d));
         }
         // Executables do not search their own directory for shared libraries
         // they link, so a vendored shared lib shipped next to the binary
@@ -468,6 +722,26 @@ pub fn appendCompileFlags(
             try tcc_argv.append(arena, "-Wl,-rpath,@executable_path");
         }
     }
+}
+
+/// `lib_dirs` as clean absolute paths, or null when there are none. It
+/// defaults to `<root>/lib` when that exists, so a project that vendors a
+/// library there needs only `libs`.
+pub fn resolveLibDirs(arena: std.mem.Allocator, io: Io, project_root: []const u8, view: BuildView) !?[]const []const u8 {
+    const dirs = view.getArray("lib_dirs") orelse blk: {
+        const default_dir = try std.fs.path.join(arena, &.{ project_root, "lib" });
+        if (!fmt_pkg.fileExists(io, default_dir)) return null;
+        break :blk &[_][]const u8{"lib"};
+    };
+    const out = try arena.alloc([]const u8, dirs.len);
+    for (dirs, out) |d, *o| {
+        // tcc does not normalize `..` in -L paths, so a consumer whose
+        // lib_dir climbs out of its own tree (e.g. "../lib") would produce
+        // an unresolved path and a "library not found" error. Resolve it to
+        // a clean absolute path first.
+        o.* = try std.fs.path.resolve(arena, &.{try joinRelative(arena, project_root, d)});
+    }
+    return out;
 }
 
 /// `-l` flags; must follow the sources that reference them.
@@ -777,6 +1051,60 @@ test "routes commands" {
     try std.testing.expectEqualStrings("-run", run_args[1]);
     try std.testing.expectEqualStrings("hello.c", run_args[2]);
     try std.testing.expectEqualStrings("one", run_args[3]);
+}
+
+test "parseRunArgs tells single-file from project mode" {
+    const file_mode = [_][]const [:0]const u8{
+        &.{"hello.c"},
+        &.{ "hello.c", "--", "one" },
+        &.{ "-bt", "src/main.c" },
+        &.{ "hello.c", "a", "b" },
+    };
+    for (file_mode) |args| try std.testing.expectEqual(RunMode.file, try parseRunArgs(args, null));
+
+    const bare = (try parseRunArgs(&.{}, null)).project;
+    try std.testing.expectEqual(@as(?[]const u8, null), bare.output);
+    try std.testing.expect(!bare.locked);
+    try std.testing.expectEqual(@as(usize, 0), bare.program_args.len);
+
+    const full = (try parseRunArgs(&.{ "--locked", "server", "--", "-v", "x.c", "--" }, null)).project;
+    try std.testing.expectEqualStrings("server", full.output.?);
+    try std.testing.expect(full.locked);
+    try std.testing.expectEqual(@as(usize, 3), full.program_args.len);
+    try std.testing.expectEqualStrings("-v", full.program_args[0]);
+    try std.testing.expectEqualStrings("x.c", full.program_args[1]);
+    try std.testing.expectEqualStrings("--", full.program_args[2]);
+
+    const args_only = (try parseRunArgs(&.{ "--", "a" }, null)).project;
+    try std.testing.expectEqual(@as(?[]const u8, null), args_only.output);
+    try std.testing.expectEqualStrings("a", args_only.program_args[0]);
+
+    // Program args need `--`; unknown flags are errors.
+    try std.testing.expectError(error.Usage, parseRunArgs(&.{ "server", "extra" }, null));
+    try std.testing.expectError(error.Usage, parseRunArgs(&.{"--release"}, null));
+}
+
+test "pickRunOutput selects one of build.outputs" {
+    const two: []const []const u8 = &.{ "client", "server" };
+    const one: []const []const u8 = &.{"tool"};
+    try std.testing.expectEqual(@as(?[]const u8, null), try pickRunOutput(null, null));
+    try std.testing.expectError(error.UnknownOutput, pickRunOutput(null, "app"));
+    try std.testing.expectEqualStrings("tool", (try pickRunOutput(one, null)).?);
+    try std.testing.expectEqualStrings("server", (try pickRunOutput(two, "server")).?);
+    try std.testing.expectError(error.AmbiguousOutput, pickRunOutput(two, null));
+    try std.testing.expectError(error.UnknownOutput, pickRunOutput(two, "tool"));
+    try std.testing.expectError(error.NoOutputs, pickRunOutput(&.{}, null));
+}
+
+test "dllSearchPath puts lib dirs ahead of PATH" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("PATH", "C:\\Windows");
+    try std.testing.expectEqualStrings("C:\\p\\lib;D:\\v;C:\\Windows", try dllSearchPath(arena, &env, &.{ "C:\\p\\lib", "D:\\v" }));
 }
 
 test "route rejects run with no source file" {

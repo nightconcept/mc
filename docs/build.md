@@ -45,6 +45,9 @@ from package source sets. Source walks also skip hidden directories (`.git`,
 `.mccache`, ...), `node_modules`, and the root `bin/`. Inline `TEST()`
 blocks in ordinary sources compile to nothing outside `mc test`.
 
+`mc run` (no file) compiles exactly this set and runs it in memory instead
+of writing `target`; see [Run command](run.md).
+
 `mc init` scaffolds `src/main.c` (with an inline `TEST`, see
 [Test command](test.md)) and a clean `mc.toml`.
 
