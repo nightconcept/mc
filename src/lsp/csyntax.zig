@@ -1114,7 +1114,7 @@ const Parser = struct {
 };
 
 /// The name of a directive (`if`, `define`, ...), from its full text.
-fn directiveName(text: []const u8) []const u8 {
+pub fn directiveName(text: []const u8) []const u8 {
     const s = skipSpace(text, 1);
     var e = s;
     while (e < text.len and ctoken.isIdentChar(text[e])) e += 1;

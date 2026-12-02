@@ -120,6 +120,7 @@ test {
     _ = @import("folding.zig");
     _ = @import("inactive.zig");
     _ = @import("formatting.zig");
+    _ = @import("codeaction.zig");
     _ = diagnostics;
     _ = server_mod;
     _ = project;

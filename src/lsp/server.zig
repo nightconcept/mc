@@ -8,7 +8,8 @@
 //! signature help (signature.zig), semantic tokens (semantic.zig), inlay
 //! hints (inlay.zig) and folding/selection ranges (folding.zig) run on the
 //! symbol index in index.zig. Formatting (formatting.zig) runs an external
-//! formatter on the buffer. New features add a capability in `InitializeResult` and a
+//! formatter on the buffer; code actions (codeaction.zig) are quick fixes for
+//! the server's own diagnostics. New features add a capability in `InitializeResult` and a
 //! case in `dispatchRequest`.
 
 const std = @import("std");
@@ -27,6 +28,7 @@ const inlay = @import("inlay.zig");
 const folding = @import("folding.zig");
 const inactive = @import("inactive.zig");
 const formatting = @import("formatting.zig");
+const codeaction = @import("codeaction.zig");
 const fmt_pkg = @import("fmt");
 
 const Value = std.json.Value;
@@ -199,6 +201,7 @@ pub const Server = struct {
             .{ "textDocument/selectionRange", selectionRange },
             .{ "textDocument/formatting", documentFormatting },
             .{ "textDocument/rangeFormatting", rangeFormatting },
+            .{ "textDocument/codeAction", codeAction },
         };
         for (navigation) |entry| {
             if (std.mem.eql(u8, method, entry[0])) {
@@ -693,6 +696,60 @@ pub const Server = struct {
         }
     }
 
+    /// Quick fixes for the `mc` diagnostics in `context.diagnostics`.
+    fn codeAction(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse
+            return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing textDocument.uri");
+        const context = field(params, "context");
+        var actions: std.ArrayList(CodeAction) = .empty;
+        const only = field(context, "only");
+        if (only == .array) {
+            // Every action here is a `quickfix`; `only` lists kinds or
+            // their parents.
+            const wanted = for (only.array.items) |k| {
+                if (k == .string and std.mem.startsWith(u8, "quickfix", k.string)) break true;
+            } else false;
+            if (!wanted) return jsonrpc.writeResult(self.out, arena, id, actions.items);
+        }
+        const diags = field(context, "diagnostics");
+        if (diags != .array) return jsonrpc.writeResult(self.out, arena, id, actions.items);
+        const view = try self.viewFor(arena, uri) orelse return jsonrpc.writeResult(self.out, arena, id, actions.items);
+        const version: ?i64 = if (self.docs.get(uri)) |doc| doc.version else null;
+        for (diags.array.items) |d| {
+            if (stringField(d, "source")) |src| if (!std.mem.eql(u8, src, "mc")) continue;
+            const message = stringField(d, "message") orelse continue;
+            const start = positionOf(field(field(d, "range"), "start")) orelse continue;
+            const at = view.file.offset(start);
+            const for_diag = try arena.dupe(Value, &.{d});
+            if (codeaction.undeclaredName(message)) |name| {
+                const headers = try codeaction.headersDeclaring(arena, &self.index, &self.docs, view, name, max_include_fixes);
+                for (headers) |h| {
+                    const line = try std.fmt.allocPrint(arena, "#include \"{s}\"", .{h.spelling});
+                    const ins = try codeaction.includeInsertion(arena, view.file, line);
+                    try appendAction(arena, &actions, .{
+                        .title = try std.fmt.allocPrint(arena, "Add {s}", .{line}),
+                        .diagnostics = for_diag,
+                        .isPreferred = headers.len == 1,
+                        .edit = .{ .uri = uri, .version = version, .document_changes = self.document_changes, .edits = try arena.dupe(TextEdit, &.{
+                            .{ .range = rangeOf(view.file, ins.offset, ins.offset), .newText = ins.text },
+                        }) },
+                    });
+                }
+            } else if (codeaction.missingSemicolon(message)) |got| {
+                const off = codeaction.semicolonOffset(view.file, at, got) orelse continue;
+                try appendAction(arena, &actions, .{
+                    .title = "Insert missing ';'",
+                    .diagnostics = for_diag,
+                    .isPreferred = true,
+                    .edit = .{ .uri = uri, .version = version, .document_changes = self.document_changes, .edits = try arena.dupe(TextEdit, &.{
+                        .{ .range = rangeOf(view.file, off, off), .newText = ";" },
+                    }) },
+                });
+            }
+        }
+        return jsonrpc.writeResult(self.out, arena, id, actions.items);
+    }
+
     fn markDirty(self: *Server, uri: []const u8) !void {
         if (self.dirty.contains(uri)) return;
         const owned = try self.gpa.dupe(u8, uri);
@@ -832,8 +889,53 @@ const PublishParams = struct {
 
 const max_workspace_symbols = 500;
 
+/// Most "Add #include" fixes offered for one undeclared name.
+const max_include_fixes = 5;
+
 const no_formatter_message = "formatting needs clang-format, which mc lsp did not find on PATH or in .tools/ " ++
     "when it started (install clang-format or run `just fetch-tools` in an mc checkout, then restart the server)";
+
+const CodeAction = struct {
+    title: []const u8,
+    kind: []const u8 = "quickfix",
+    diagnostics: []const Value,
+    isPreferred: bool,
+    edit: WorkspaceEdit,
+};
+
+/// Add `a` unless an action with the same title is already there (two
+/// diagnostics about one name): then it lists both diagnostics.
+fn appendAction(arena: std.mem.Allocator, actions: *std.ArrayList(CodeAction), a: CodeAction) !void {
+    for (actions.items) |*have| if (std.mem.eql(u8, have.title, a.title)) {
+        have.diagnostics = try std.mem.concat(arena, Value, &.{ have.diagnostics, a.diagnostics });
+        return;
+    };
+    try actions.append(arena, a);
+}
+
+/// Edits to one document: `documentChanges` (with the buffer's version)
+/// when the client supports it, else `changes`, as rename does.
+const WorkspaceEdit = struct {
+    uri: []const u8,
+    version: ?i64,
+    edits: []const TextEdit,
+    document_changes: bool,
+
+    pub fn jsonStringify(self: WorkspaceEdit, jw: anytype) !void {
+        try jw.beginObject();
+        if (self.document_changes) {
+            try jw.objectField("documentChanges");
+            try jw.write([_]TextDocumentEdit{.{ .textDocument = .{ .uri = self.uri, .version = self.version }, .edits = self.edits }});
+        } else {
+            try jw.objectField("changes");
+            try jw.beginObject();
+            try jw.objectField(self.uri);
+            try jw.write(self.edits);
+            try jw.endObject();
+        }
+        try jw.endObject();
+    }
+};
 
 const Location = struct { uri: []const u8, range: Range };
 
@@ -1017,6 +1119,7 @@ const InitializeResult = struct {
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
             resolveProvider: bool = false,
         } = .{},
+        codeActionProvider: struct { codeActionKinds: []const []const u8 = &.{"quickfix"} } = .{},
         /// Left out (null) when no formatter was found at startup.
         documentFormattingProvider: ?bool = null,
         documentRangeFormattingProvider: ?bool = null,
@@ -1426,4 +1529,36 @@ test "folding and selection range requests" {
     try std.testing.expect(std.mem.startsWith(u8, sel,
         \\{"jsonrpc":"2.0","id":8,"result":[{"range":{"start":{"line":2,"character":14},"end":{"line":2,"character":15}},"parent":{"range":{"start":{"line":2,"character":14},"end":{"line":2,"character":18}},"parent":{"range":{"start":{"line":2,"character":13},"end":{"line":2,"character":19}},"parent":
     ));
+}
+
+test "code action request: missing ';' and formatting without a formatter" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try h.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}") != null);
+    // No formatter: the capabilities are left out, and a request still
+    // gets an error that says what is missing.
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "FormattingProvider") == null);
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":3,"text":"int f(void) {\n    return 1\n}\n"}}}
+    );
+    const fmt_resp = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{"textDocument":{"uri":"untitled:1"},"options":{"tabSize":4,"insertSpaces":true}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, fmt_resp, "-32803") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fmt_resp, "formatting needs clang-format") != null);
+
+    const diag =
+        \\{"range":{"start":{"line":2,"character":0},"end":{"line":2,"character":1}},"severity":1,"source":"mc","message":"';' expected (got \"}\")"}
+    ;
+    const fix = try h.send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"untitled:1\"}," ++
+        "\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":0}},\"context\":{\"diagnostics\":[" ++ diag ++ "]}}}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[{\"title\":\"Insert missing ';'\",\"kind\":\"quickfix\",\"diagnostics\":[" ++ diag ++
+        "],\"isPreferred\":true,\"edit\":{\"changes\":{\"untitled:1\":[{\"range\":{\"start\":{\"line\":1,\"character\":12},\"end\":{\"line\":1,\"character\":12}},\"newText\":\";\"}]}}}]}", fix);
+
+    // Other sources' diagnostics and other kinds get nothing.
+    const other = try h.send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"untitled:1\"}," ++
+        "\"range\":{\"start\":{\"line\":2,\"character\":0},\"end\":{\"line\":2,\"character\":0}},\"context\":{\"only\":[\"refactor\"],\"diagnostics\":[" ++ diag ++ "]}}}");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[]}", other);
 }
