@@ -161,6 +161,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     if (style.disable_format) return .{ .text = src };
     e.markOffRegions();
     try e.parse();
+    e.commentLineLevels();
     e.resolveVerbatim();
     if (opts.lines) |r| e.restrictToLines(r);
     e.macroVerbatim();
@@ -188,8 +189,6 @@ const Engine = struct {
     macros: std.ArrayList(Macro) = .empty,
     /// Parsing a macro body: its `eod` ends the input.
     in_macro: bool = false,
-    /// Directly inside an `extern "C" {` block: the level of its line.
-    extern_outer: ?u32 = null,
     /// Comment lines waiting for the level of the next code line.
     pending: std.ArrayList(u32) = .empty,
     /// Parser cursor.
@@ -311,6 +310,33 @@ const Engine = struct {
         return idx;
     }
 
+    /// A comment line written at the same column as the next line, with no
+    /// empty line between, takes that line's level (column 0 before a
+    /// directive), as clang-format's setCommentLineLevels does.
+    fn commentLineLevels(e: *Engine) void {
+        var next: ?u32 = null;
+        var li = e.lines.items.len;
+        while (li > 0) {
+            li -= 1;
+            const l = &e.lines.items[li];
+            if (l.in_macro) {
+                next = null;
+                continue;
+            }
+            const first = e.toks[l.first];
+            if (next) |n| {
+                const nl = e.lines.items[n];
+                const nf = e.toks[nl.first];
+                if (l.kind == .comment and nf.t.nl_before < 2 and nf.t.col == first.t.col) {
+                    const pp = nl.kind == .pp or nl.kind == .dead;
+                    l.level = if (pp) (if (e.style.indent_pp_directives == .before_hash) nl.pp_depth else 0) else nl.level;
+                    continue;
+                }
+            }
+            next = if (e.isP(l.first, "}")) null else @intCast(li);
+        }
+    }
+
     /// Give waiting comment lines `level` (the inner level before a `}`).
     fn flushPending(e: *Engine, level: u32) void {
         for (e.pending.items) |p| e.lines.items[p].level = level;
@@ -353,13 +379,10 @@ const Engine = struct {
             if (ctx == .switch_body) {
                 const k = e.nextCode(e.i);
                 if (e.kind(e.i) != .hash and e.isComment(e.i) == false and (e.isW(k, "case") or (e.isW(k, "default") and e.isP(e.nextCode(k + 1), ":")))) {
-                    // Comments before a case label take its level unless
-                    // they were indented deeper than it.
-                    const case_col = e.toks[k].t.col;
-                    for (e.pending.items) |p| {
-                        const c = e.toks[e.lines.items[p].first].t.col;
-                        e.lines.items[p].level = if (c > case_col) stmt_level else case_level;
-                    }
+                    // Comments before a case label belong to the statements
+                    // before it (commentLineLevels moves those written at the
+                    // label's column).
+                    for (e.pending.items) |p| e.lines.items[p].level = stmt_level;
                     e.pending.clearRetainingCapacity();
                     try e.caseLabel(case_level);
                     stmt_level = case_level + 1;
@@ -456,10 +479,7 @@ const Engine = struct {
         const inner: u32 = if (bk == .extern_c and !indent_extern) level else level + 1;
         const bidx = e.blocks.items.len;
         try e.blocks.append(e.arena, .{ .kind = bk, .open_line = open_line, .header_line = header_line });
-        const saved_extern = e.extern_outer;
-        e.extern_outer = if (bk == .extern_c) level else null;
         try e.blockBody(inner, ctx);
-        e.extern_outer = saved_extern;
         e.flushPending(inner);
         if (e.isP(e.i, "}")) {
             e.toks[e.i].role = .block_rbrace;
@@ -551,9 +571,6 @@ const Engine = struct {
 
     fn directive(e: *Engine, level: u32) Error!void {
         const start = e.i;
-        // In an `extern "C"` block, comments right before a directive keep
-        // the block's own level (clang-format does not indent them).
-        if (e.extern_outer) |outer| e.flushPending(outer);
         const word = if (e.kind(start + 1) == .ident) e.text(start + 1) else "";
         if (!e.in_macro and std.mem.eql(u8, word, "define") and try e.defineDirective(start, level)) return;
         const is_if = std.mem.startsWith(u8, word, "if");
