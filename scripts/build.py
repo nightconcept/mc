@@ -219,6 +219,9 @@ def build(cpu=DEFAULT_CPU):
     for header in (compiler_dir / "include").glob("*.h"):
         shutil.copy(header, include_dst / header.name)
     shutil.copy(compiler_dir / "tcclib.h", include_dst / "tcclib.h")
+    # mc's own first-party runtime headers (e.g. <mc/test.h> and the
+    # mc/test_main.c runner used by `mc test`), on every platform.
+    shutil.copytree(ROOT / "src" / "runtime" / "include", include_dst, dirs_exist_ok=True)
     # libtcc1.a and the loose support objects (runmain/bt-*/bcheck) are found
     # via tcc's library search path at runtime. On ELF/Mach-O targets that path
     # is {B} itself, but on PE it is {B}/lib (CONFIG_TCC_LIBPATHS in tcc.h), so
