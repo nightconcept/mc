@@ -29,7 +29,8 @@ int MessageBoxA(void *owner, const char *text, const char *caption, unsigned int
     B(__bound_ptr_indir4) B(__bound_ptr_indir8) B(__bound_ptr_indir12)        \
     B(__bound_ptr_indir16) B(__bound_local_new) B(__bound_local_delete)       \
     B(__bound_new_region) B(__bound_free) B(__bound_malloc)                   \
-    B(__bound_realloc) B(__bound_memcpy) B(__bound_memcmp)                    \
+    B(__bound_realloc) B(__bound_calloc) B(__bound_memalign)                  \
+    B(__bound_memcpy) B(__bound_memcmp)                                       \
     B(__bound_memmove) B(__bound_memset) B(__bound_strlen)                    \
     B(__bound_strcpy) B(__bound_strncpy) B(__bound_strcmp)                    \
     B(__bound_strncmp) B(__bound_strcat) B(__bound_strchr)                    \
