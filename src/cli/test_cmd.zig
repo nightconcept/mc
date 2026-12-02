@@ -207,6 +207,8 @@ const Plan = struct {
     jobs: []*Job,
     /// Per-test limit in seconds; 0 for none.
     timeout_s: u32,
+    /// Runner environment, when it differs from mc's own.
+    env: ?*const std.process.Environ.Map,
 };
 
 const inline_label = "inline tests";
@@ -310,6 +312,18 @@ fn buildPlan(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.M
     var libs: std.ArrayList([:0]const u8) = .empty;
     try cli.appendLibs(arena, flags_view, &libs);
 
+    // As for `mc run`: on Windows tcc's -run loads DLLs by name through PATH,
+    // so a runner needs the vendored lib_dirs in front of it.
+    var runner_env: ?*const std.process.Environ.Map = null;
+    if (builtin.os.tag == .windows) {
+        if (try cli.resolveLibDirs(arena, io, project_root, flags_view)) |dirs| if (dirs.len > 0) {
+            const map = try arena.create(std.process.Environ.Map);
+            map.* = try env.clone(arena);
+            try map.put("PATH", try cli.dllSearchPath(arena, env, dirs));
+            runner_env = map;
+        };
+    }
+
     var jobs: std.ArrayList(*Job) = .empty;
     if (inline_tus.items.len > 0) {
         try jobs.append(arena, try newJob(arena, inline_label, self_exe, common.items, null, libs.items, runner, inline_tus.items, opts.names));
@@ -317,7 +331,7 @@ fn buildPlan(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.M
     for (selected_files.items) |f| {
         try jobs.append(arena, try newJob(arena, f, self_exe, common.items, f, libs.items, runner, &.{f}, opts.names));
     }
-    return .{ .root = project_root, .jobs = jobs.items, .timeout_s = timeout_s };
+    return .{ .root = project_root, .jobs = jobs.items, .timeout_s = timeout_s, .env = runner_env };
 }
 
 /// `[test] timeout` in seconds, `default_timeout_s` when unset, or null when
@@ -378,7 +392,7 @@ fn runOnce(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map
 
     const cpus = std.Thread.getCpuCount() catch 1;
     const workers = @max(1, @min(if (opts.jobs > 0) opts.jobs else cpus, plan.jobs.len));
-    var pool: Pool = .{ .io = io, .cwd = plan.root, .jobs = plan.jobs, .timeout_s = plan.timeout_s };
+    var pool: Pool = .{ .io = io, .cwd = plan.root, .jobs = plan.jobs, .timeout_s = plan.timeout_s, .env = plan.env };
     const threads = try arena.alloc(std.Thread, workers);
     var spawned: usize = 0;
     defer for (threads[0..spawned]) |t| t.join();
@@ -419,6 +433,7 @@ const Pool = struct {
     cwd: []const u8,
     jobs: []*Job,
     timeout_s: u32,
+    env: ?*const std.process.Environ.Map,
     next: std.atomic.Value(usize) = .init(0),
 
     fn work(pool: *Pool) void {
@@ -426,7 +441,7 @@ const Pool = struct {
             const i = pool.next.fetchAdd(1, .monotonic);
             if (i >= pool.jobs.len) return;
             const job = pool.jobs[i];
-            runJob(pool.io, pool.cwd, pool.timeout_s, job) catch |err| {
+            runJob(pool, job) catch |err| {
                 job.result.broken = @errorName(err);
             };
             job.done.store(true, .release);
@@ -436,14 +451,15 @@ const Pool = struct {
 
 /// Run one runner to completion, relaunching it past any test that kills
 /// the process or runs longer than `timeout_s` (0: no limit).
-fn runJob(io: Io, cwd: []const u8, timeout_s: u32, job: *Job) !void {
+fn runJob(pool: *const Pool, job: *Job) !void {
     const a = job.arena.allocator();
+    const timeout_s = pool.timeout_s;
     var start_after: ?usize = null;
     while (true) {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(a, job.argv);
         if (start_after) |n| try argv.appendSlice(a, &.{ "--start-after", try std.fmt.allocPrint(a, "{d}", .{n}) });
-        const res = try runRunner(a, io, argv.items, cwd, timeout_s);
+        const res = try runRunner(a, pool.io, argv.items, pool.cwd, pool.env, timeout_s);
         switch (try job.result.consume(a, res.stdout)) {
             .done => {
                 try job.result.output.appendSlice(a, res.stderr);
@@ -482,10 +498,18 @@ const RunnerResult = struct {
 /// `@@mc:start`/`@@mc:end` markers as they arrive and kills the process when
 /// one test has been running for `timeout_s` seconds (0: never). Compiling
 /// the runner does not count: the clock starts at each test's start marker.
-fn runRunner(a: std.mem.Allocator, io: Io, argv: []const []const u8, cwd: []const u8, timeout_s: u32) !RunnerResult {
+fn runRunner(
+    a: std.mem.Allocator,
+    io: Io,
+    argv: []const []const u8,
+    cwd: []const u8,
+    env: ?*const std.process.Environ.Map,
+    timeout_s: u32,
+) !RunnerResult {
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
+        .environ_map = env,
         .stdin = .ignore,
         .stdout = .pipe,
         .stderr = .pipe,

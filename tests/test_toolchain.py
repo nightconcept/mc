@@ -1102,6 +1102,14 @@ def project_mode_lib_test(tmp):
         assert res.returncode == 0 and res.stdout.strip() == "result: 5", (
             f"mc run with a vendored shared lib: rc={res.returncode}\nstdout: {res.stdout!r}\nstderr: {res.stderr!r}"
         )
+        # So does a `mc test` runner.
+        (project_dir / "src" / "add.test.c").write_text(
+            '#include <mc/test.h>\nint add(int a, int b);\nTEST(adds) { EXPECT_EQ(add(2, 3), 5); }\n'
+        )
+        res = subprocess.run([str(mc_bin), "test"], cwd=project_dir, capture_output=True, text=True)
+        assert res.returncode == 0 and "1 passed, 0 failed" in res.stdout, (
+            f"mc test with a vendored shared lib: rc={res.returncode}\nstdout: {res.stdout}\nstderr: {res.stderr}"
+        )
         subprocess.run([str(mc_bin), "build"], cwd=project_dir, check=True)
         bin_dir = project_dir / "bin"
         shutil.copy(dll_path, bin_dir / dll_name)

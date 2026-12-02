@@ -151,7 +151,9 @@ defines `main()` is included with `main` renamed (`-Dmain=mc__app_main`),
 so its inline tests run too. Dependency sources and include roots come from
 `mc.lock`; their inline tests compile but never run. `include_dirs`,
 `defines`, `lib_dirs`, and `libs` come from `[test]`, falling back to
-`[build]` per key. `<mc/test_main.c>` from the runtime provides `main()`.
+`[build]` per key. As with `mc run`, a runner finds vendored shared
+libraries in `lib_dirs` (on Windows they go in front of its `PATH`).
+`<mc/test_main.c>` from the runtime provides `main()`.
 
 One runner per file keeps `static` helpers and `TEST` names file-local and
 lets runners run in parallel. A runner that dies inside a test, or is
