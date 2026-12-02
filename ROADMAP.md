@@ -65,7 +65,7 @@ needs no external tools. The clangd bridge stays available behind
       each against the project's non-`main` sources, JIT-runs them, prints
       a summary and exits non-zero on failure. Filters by name. See
       [docs/test.md](docs/test.md).
-- [ ] Verify `mc test` on Linux and macOS (only exercised on Windows so far).
+- [x] `mc test` verified on Linux, macOS and Windows CI.
 - [~] Test ergonomics v2: `*.test.c` files anywhere (excluded from builds),
       inline `TEST` blocks in source files (Zig/Rust style, stripped from
       `mc build`), type-generic `EXPECT_*`/`ASSERT_*` via `_Generic`,
@@ -106,6 +106,8 @@ needs no external tools. The clangd bridge stays available behind
 
 ## Later
 
+- Sign Mach-O output in-process instead of shelling out to `codesign`
+  (tcc's `CONFIG_CODESIGN`), so macOS builds need no external tool.
 - Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
   the single executable.
 - `mc lsp` parity features: rename, references, semantic tokens,
