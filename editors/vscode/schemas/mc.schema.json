@@ -523,22 +523,37 @@
     },
     "lint": {
       "type": "object",
-      "description": "`mc lint` (clang-tidy) settings.",
+      "description": "`mc lint` settings. Each key set here replaces the same key of the nearest .clang-tidy; keys left out keep it. See docs/lint.md.",
       "additionalProperties": false,
       "properties": {
         "checks": {
-          "type": "string",
-          "description": "clang-tidy check list, replacing the default \"-*, bugprone-*, clang-analyzer-*, readability-*, -bugprone-easily-swappable-parameters, -readability-identifier-length\"."
-        },
-        "header_filter": {
-          "type": "string",
-          "default": ".*",
-          "description": "clang-tidy header filter regex. Default: \".*\"."
+          "type": ["string", "array"],
+          "items": { "type": "string" },
+          "description": "Check globs, as clang-tidy's Checks (\"-*,bugprone-*\" or [\"-*\", \"bugprone-*\"]). Appended to mc's defaults (clang-diagnostic-* and high-precision bugprone checks); the last matching glob wins, so start with \"-*\" to replace them. Replaces .clang-tidy's Checks."
         },
         "warnings_as_errors": {
+          "type": ["boolean", "string", "array"],
+          "items": { "type": "string" },
+          "description": "Checks whose findings are errors (exit 1), as clang-tidy's WarningsAsErrors: true for all, false for none, or globs. Default: none."
+        },
+        "header_filter_regex": {
           "type": "string",
-          "enum": ["true", "false"],
-          "description": "Treat clang-tidy warnings as errors. Must be the string \"true\" (a TOML boolean is ignored)."
+          "description": "clang-tidy's HeaderFilterRegex, for MC_LINT_ENGINE=clang-tidy (the native checks only report findings in the linted files)."
+        },
+        "exclude_header_filter_regex": {
+          "type": "string",
+          "description": "clang-tidy's ExcludeHeaderFilterRegex, for MC_LINT_ENGINE=clang-tidy."
+        },
+        "system_headers": {
+          "type": "boolean",
+          "description": "clang-tidy's SystemHeaders, for MC_LINT_ENGINE=clang-tidy."
+        },
+        "check_options": {
+          "type": "object",
+          "description": "clang-tidy's CheckOptions: \"check-name.Option\" = value (for example \"readability-braces-around-statements.ShortStatementLines\" = 2).",
+          "additionalProperties": {
+            "type": ["string", "integer", "boolean"]
+          }
         }
       }
     }

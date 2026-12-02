@@ -4,10 +4,12 @@ import { describe, it } from "node:test";
 import * as path from "node:path";
 import {
   absolutizeProblemLine,
+  MC_LINT_PROBLEM_REGEXP,
   MC_PROBLEM_REGEXP,
   MC_TEST_PROBLEM_REGEXP,
   ProblemPathRewriter,
   parseDiagnostic,
+  parseLintFinding,
   parseTestFailure,
 } from "../src/problemMatcher.ts";
 
@@ -85,6 +87,46 @@ describe("$mc-test problem matcher", () => {
     assert.equal(parseTestFailure("      actual:   4"), undefined);
     assert.equal(parseTestFailure("  src/calc.test.c:12: adds"), undefined);
     assert.equal(parseTestFailure("src/main.c:3: error: ';' expected"), undefined);
+  });
+});
+
+describe("$mc-lint problem matcher", () => {
+  it("package.json uses the same regexp as the source", () => {
+    const matcher = manifest.contributes.problemMatchers.find((m) => m.name === "mc-lint");
+    assert.ok(matcher, "problem matcher `mc-lint` is contributed");
+    assert.equal(matcher.pattern.regexp, MC_LINT_PROBLEM_REGEXP);
+  });
+
+  it("parses a finding with its check as the code", () => {
+    assert.deepEqual(
+      parseLintFinding(
+        "src/main.c:5:11: warning: using the result of an assignment as a condition without parentheses [clang-diagnostic-parentheses]",
+      ),
+      {
+        file: "src/main.c",
+        line: 5,
+        column: 11,
+        severity: "warning",
+        message: "using the result of an assignment as a condition without parentheses",
+        check: "clang-diagnostic-parentheses",
+      },
+    );
+  });
+
+  it("parses a WarningsAsErrors finding and Windows paths", () => {
+    const f = parseLintFinding(
+      "C:\\proj\\src\\main.c:9:5: error: function 'gets' is insecure [bugprone-unsafe-functions,-warnings-as-errors]\r",
+    );
+    assert.equal(f?.file, "C:\\proj\\src\\main.c");
+    assert.equal(f?.severity, "error");
+    assert.equal(f?.check, "bugprone-unsafe-functions");
+    assert.equal(f?.message, "function 'gets' is insecure");
+  });
+
+  it("ignores snippets, summaries and tcc lines without a check", () => {
+    assert.equal(parseLintFinding("    5 |     if (a = 3) a++;"), undefined);
+    assert.equal(parseLintFinding("3 warnings and 1 error generated."), undefined);
+    assert.equal(parseLintFinding("src/main.c:3: error: ';' expected"), undefined);
   });
 });
 

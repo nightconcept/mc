@@ -182,6 +182,24 @@
           "line": 2,
           "message": 3
         }
+      },
+      {
+        "name": "mc-lint",
+        "owner": "mc-lint",
+        "source": "mc lint",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+): (error|warning): (.*) \\[([^,\\]]+)(?:,-warnings-as-errors)?\\]$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5,
+          "code": 6
+        }
       }
     ],
     "languages": [

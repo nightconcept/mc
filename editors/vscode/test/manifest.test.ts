@@ -39,6 +39,17 @@ describe("mc.toml schema", () => {
     ]);
   });
 
+  it("lists the [lint] keys mc reads (src/lint/config.zig)", () => {
+    assert.deepEqual(Object.keys(schema.properties["lint"]?.properties ?? {}).sort(), [
+      "check_options",
+      "checks",
+      "exclude_header_filter_regex",
+      "header_filter_regex",
+      "system_headers",
+      "warnings_as_errors",
+    ]);
+  });
+
   it("describes [test] timeout as whole seconds, default 10", () => {
     const timeout = schema.properties["test"]?.properties["timeout"];
     assert.equal(timeout?.type, "integer");

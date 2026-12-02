@@ -61,6 +61,45 @@ export function parseTestFailure(line: string): McTestFailure | undefined {
   return { file, line: Number(lineNo), message };
 }
 
+// `mc lint` findings, in clang-tidy's format, shared by the `$mc-lint`
+// problem matcher. The check name becomes the problem's code; a finding
+// promoted by WarningsAsErrors carries `,-warnings-as-errors`:
+//
+//   src/main.c:5:11: warning: using the result of an assignment as a condition without parentheses [clang-diagnostic-parentheses]
+//   src/main.c:9:5: error: function 'gets' is insecure, ... [bugprone-unsafe-functions,-warnings-as-errors]
+
+export const MC_LINT_PROBLEM_REGEXP =
+  "^(.+?):(\\d+):(\\d+): (error|warning): (.*) \\[([^,\\]]+)(?:,-warnings-as-errors)?\\]$";
+
+export interface McLintFinding {
+  file: string;
+  line: number;
+  column: number;
+  severity: "error" | "warning";
+  message: string;
+  check: string;
+}
+
+const lintRe = new RegExp(MC_LINT_PROBLEM_REGEXP);
+
+/** Parse one line of `mc lint` output, or return undefined if it isn't a finding. */
+export function parseLintFinding(line: string): McLintFinding | undefined {
+  const m = lintRe.exec(line.replace(/\r$/, ""));
+  if (!m) return undefined;
+  const [, file, lineNo, col, severity, message, check] = m;
+  if (file === undefined || lineNo === undefined || col === undefined || message === undefined || check === undefined) {
+    return undefined;
+  }
+  return {
+    file,
+    line: Number(lineNo),
+    column: Number(col),
+    severity: severity === "warning" ? "warning" : "error",
+    message,
+    check,
+  };
+}
+
 
 // mc prints some paths relative to the directory it ran in (`mc test` always
 // does). VS Code's problem matchers can only resolve relative paths against

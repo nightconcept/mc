@@ -48,6 +48,10 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
   `file:line: error: msg` / `file:line: warning: msg` output; the test task
   adds `$mc-test`, which turns `mc test`'s failed checks
   (`file:line: EXPECT_EQ(...)`) and crash locations into problems.
+  `$mc-lint` reads `mc lint`'s findings
+  (`file:line:col: warning: msg [check]`, clang-tidy's format) with the
+  check as the problem's code, for a shell task:
+  `{ "type": "shell", "command": "mc lint", "problemMatcher": ["$mc-lint"] }`.
   In `tasks.json`:
 
   ```json

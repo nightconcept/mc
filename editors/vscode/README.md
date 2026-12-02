@@ -16,7 +16,9 @@ C toolchain:
   matcher for `file:line: error|warning: message` output; the test task also
   uses `$mc-test`, which reports failed `EXPECT_*`/`ASSERT_*` checks and
   crashes. Relative paths resolve against the project, not the workspace
-  folder.
+  folder. A `$mc-lint` matcher reads `mc lint` output (clang-tidy's format)
+  with the check name as the problem's code, for a shell task running
+  `mc lint`.
 - `mc.toml` validation and completion through a JSON schema, when the
   [Even Better TOML](https://marketplace.visualstudio.com/items?itemName=tamasfe.even-better-toml)
   extension is installed.
