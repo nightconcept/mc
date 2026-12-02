@@ -51,3 +51,66 @@ export function mcTaskLabel(def: McTaskFields): string {
   if (given(def.file)) return def.file === CURRENT_FILE ? "run current file" : `run ${def.file}`;
   return given(def.output) ? `run ${def.output}` : "run";
 }
+
+/** A project as the task provider sees it. */
+export interface TaskProject {
+  /** Directory containing mc.toml (the task's cwd). */
+  root: string;
+  /** Unique display name. */
+  label: string;
+  /** Root of the workspace folder holding the project, if any. */
+  folderRoot?: string | undefined;
+}
+
+export interface PlannedTask {
+  /** Task definition; `cwd` is set when the project isn't its folder's root. */
+  definition: McTaskFields & { cwd?: string };
+  /** Name shown in "Tasks: Run Task". */
+  label: string;
+  /** Directory mc runs in. */
+  cwd: string;
+}
+
+const PROVIDED: readonly McTaskFields[] = [
+  { command: "build" },
+  { command: "test" },
+  { command: "run" },
+  { command: "run", file: CURRENT_FILE },
+];
+
+function samePath(a: string, b: string): boolean {
+  const norm = (s: string): string => s.replace(/[\\/]+$/, "").replace(/\\/g, "/");
+  // Windows paths compare case-insensitively.
+  return /^[a-z]:/i.test(a) ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}
+
+/** True when a project task must pin `cwd`: the project isn't its workspace folder's root. */
+export function needsExplicitCwd(project: TaskProject): boolean {
+  return project.folderRoot === undefined || !samePath(project.folderRoot, project.root);
+}
+
+/** Label for a task of `project`, qualified by the project when there are several. */
+export function projectTaskLabel(def: McTaskFields, projectLabel: string | undefined): string {
+  const base = mcTaskLabel(def);
+  return projectLabel === undefined ? base : `${base} (${projectLabel})`;
+}
+
+/**
+ * The build/test/run/run-current-file tasks provided for each project. Task
+ * names carry the project name when there are several projects; tasks for a
+ * project below its workspace folder's root pin `cwd` in the definition so
+ * VS Code can tell same-named tasks in one folder apart.
+ */
+export function planProjectTasks(projects: readonly TaskProject[]): PlannedTask[] {
+  const many = projects.length > 1;
+  const out: PlannedTask[] = [];
+  for (const project of projects) {
+    const pin = needsExplicitCwd(project);
+    for (const fields of PROVIDED) {
+      const definition: McTaskFields & { cwd?: string } = { ...fields };
+      if (pin) definition.cwd = project.root;
+      out.push({ definition, label: projectTaskLabel(fields, many ? project.label : undefined), cwd: project.root });
+    }
+  }
+  return out;
+}
