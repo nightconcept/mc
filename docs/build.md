@@ -38,7 +38,8 @@ and compiles a project without needing any tcc flags:
   `lib<name>.dll` (or a `.def`) in a `-L` dir — no import `.lib` needed;
   elsewhere it resolves the usual `lib<name>.a`/`.so`.
 
-`mc init` scaffolds `src/main.c` and a clean `mc.toml`.
+`mc init` scaffolds `src/main.c`, `tests/main_test.c` (see
+[Test command](test.md)), and a clean `mc.toml`.
 
 ## Applications and packages
 
