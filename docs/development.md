@@ -46,6 +46,10 @@ workflow does nothing, so to cut a release bump `.version` in
 
 ## Notes
 
+- Recipes call Python through the justfile's `python` variable: `python`
+  on Windows (where mise and python.org installs ship no `python3`),
+  `python3` elsewhere. `lefthook.yml` hooks run `just gate-fast` /
+  `just gate`, so they pick up the same choice.
 - Every build path needs at least one prior `just build`: `mc.zig` embeds
   the compiled tcc runtime archive (`build/mc-runtime.tar`) as a Zig
   module, so even `zig build check`/unit tests fail without it.

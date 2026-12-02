@@ -1,48 +1,52 @@
 # justfile
 
+# Windows Python installs (mise, python.org) ship only `python`; Unix ships
+# `python3` (and often no bare `python`).
+python := if os_family() == "windows" { "python" } else { "python3" }
+
 default:
     just --list
 
 # ── build ─────────────────────────────────────────────────────────────────────
 build:
-    python3 scripts/build.py
+    {{python}} scripts/build.py
 
 # Portable build for published artifacts: generic CPU baseline instead of the
 # build machine's native ISA, so the binary runs on any CPU of the target arch.
 build-portable:
-    python3 scripts/build.py --cpu baseline
+    {{python}} scripts/build.py --cpu baseline
 
 clean:
     rm -rf build dist .mccache .zig-cache zig-out
 
 package:
-    python3 scripts/package.py
+    {{python}} scripts/package.py
 
 # ── test ──────────────────────────────────────────────────────────────────────
 test-legacy:
-    python3 tests/test_legacy.py
+    {{python}} tests/test_legacy.py
 
 test-toolchain:
-    python3 tests/test_toolchain.py
+    {{python}} tests/test_toolchain.py
 
 test: test-legacy test-toolchain
 
 test-stress:
-    python3 tests/test_stress.py
+    {{python}} tests/test_stress.py
 
 # ── quality gates ─────────────────────────────────────────────────────────────
 gate:
-    python3 scripts/gate.py
+    {{python}} scripts/gate.py
 
 gate-fast:
-    python3 scripts/gate.py --fast
+    {{python}} scripts/gate.py --fast
 
 hooks-install:
     lefthook install
 
 # ── Zig toolchain ─────────────────────────────────────────────────────────────
 fetch-tools version="22":
-    python3 scripts/fetch_tools.py --version {{version}}
+    {{python}} scripts/fetch_tools.py --version {{version}}
 
 check:
     zig build check

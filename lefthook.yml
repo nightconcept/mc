@@ -1,9 +1,11 @@
+# Delegate to just so the Python interpreter name (python vs python3) is
+# resolved per-OS in one place (see the `python` variable in justfile).
 pre-commit:
   commands:
     gate-fast:
-      run: python3 scripts/gate.py --fast
+      run: just gate-fast
 
 pre-push:
   commands:
     gate-full:
-      run: python3 scripts/gate.py
+      run: just gate
