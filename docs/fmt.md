@@ -29,7 +29,7 @@ This is separate from `mc fmt` (which formats target C/H files). The
 toolchain's own Zig sources are formatted via:
 
 ```sh
-just fmt         # zig fmt src/cli/mc.zig src/fmt/format.zig src/lint/lint.zig src/lsp/lsp.zig build.zig
+just fmt         # zig fmt src/cli/mc.zig src/fmt/format.zig src/lint/lint.zig src/lsp build.zig
 just fmt-check   # same, --check mode
 ```
 

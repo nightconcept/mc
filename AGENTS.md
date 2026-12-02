@@ -33,6 +33,8 @@ compiler is a thin `mc` frontend (Zig) around TinyCC; first-party packages
 - [Format](docs/fmt.md) — `mc fmt` style resolution and `just fmt` (Zig
   sources)
 - [Lint](docs/lint.md) — `mc lint` checks and usage
+- [Language server](docs/lsp.md) — native `mc lsp` (libtcc diagnostics),
+  supported methods, limitations; `--clangd` bridge
 - [Testing](docs/testing.md) — legacy/toolchain suites, quality gates
 - [Conventions](docs/conventions.md) — commit style, code style, tool pins
 - [PR Workflow](docs/conventions.md#branch-workflow) — topic branches, PR-only

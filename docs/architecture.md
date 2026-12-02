@@ -8,7 +8,9 @@
   to the matching package, or falls through to the raw `tcc` driver
 - `src/fmt/format.zig` — `mc fmt` (clang-format wrapper)
 - `src/lint/lint.zig` — `mc lint` (clang-tidy wrapper)
-- `src/lsp/lsp.zig` — `mc lsp` (clangd bridge)
+- `src/lsp/` — `mc lsp`: native language server (`lsp.zig` entry,
+  `server.zig`, `jsonrpc.zig`, `diagnostics.zig` via in-process libtcc, ...)
+  plus the legacy clangd bridge behind `--clangd` — see `docs/lsp.md`
 - `src/toml/toml.zig` — `mc.toml` config parsing, shared by fmt/lint
 - `src/packages/packages.zig` — package manifests, URL Git resolution,
   shared immutable checkout cache, `mc.lock`, and resolved C source graphs
@@ -22,6 +24,14 @@ TinyCC is not vendored in this repo. `build.zig.zon` pins a commit on
 nightconcept/tinycc's `mc` branch, fetched into the Zig global package
 cache. `just update-tinycc` pushes local tcc changes to that branch and
 re-pins the fetched revision.
+
+## In-process libtcc
+
+`tcc.c` is a unity build that `#include`s `libtcc.c`, so the object linked
+into `mc` (with `main` renamed to `tcc_main`) also exports the libtcc API
+(`tcc_new`, `tcc_compile_string`, ...). `mc lsp` uses it directly to
+compile open buffers without spawning a process; libtcc serializes
+compilations with its own internal lock.
 
 ## Runtime embedding
 

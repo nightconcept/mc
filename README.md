@@ -30,11 +30,14 @@ mc build                      # build the mc.toml project (reads [build])
 mc build [args]               # build artifact (-c/-S/-o, ...)
 mc lint [--syntax-only] file  # lint (syntax gate + clang-tidy)
 mc fmt [--check] [files|.]    # format with clang-format
-mc lsp                        # start LSP server (clangd bridge)
+mc lsp                        # language server on stdio (native, diagnostics via libtcc)
+mc lsp --clangd               # legacy clangd bridge
 mc init                       # scaffold mc.toml in current directory
 mc tcc [args...]              # pass args straight through to tcc driver
 mc --version                  # print mc and tcc versions (also -V)
 ```
+
+See [docs/lsp.md](docs/lsp.md) for what the language server supports.
 
 ## Development
 
