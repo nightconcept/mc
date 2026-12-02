@@ -158,6 +158,31 @@ src/routes.c:12: error: ';' expected (got '}')
   forwarded as run-time arguments.
 - `mc.toml` is not read, even inside a project.
 
+## Thread-local variables
+
+tcc's `-run` can't load a program that defines a thread-local variable
+(`_Thread_local`, `thread_local`, `__thread`), initialized or not: it stops
+before `main` with `tcc: error: thread-local storage not supported with
+-run` and exit code 1. `mc build` compiles and links such programs
+normally, so build and run the binary instead. Because tcc's message
+doesn't say that, `mc run` adds a note when the run failed and one of the
+compiled `.c` files defines a thread-local variable (`extern` declarations
+don't count):
+
+```text
+$ mc run tls.c
+tcc: error: thread-local storage not supported with -run
+mc run: note: thread-local variables can't run in memory (tcc -run); build with `mc build tls.c` and run the binary
+```
+
+In project mode the note says `mc build`. tcc prints its error straight to
+the terminal, so mc can't see it and looks at the sources instead. `mc test`
+runners use `-run` too: a test file whose runner fails with that message
+gets `note: mc test runs tests in memory (tcc -run), which can't load
+thread-local variables; ...` under it. The language server compiles to an
+object file and shows nothing for these variables (see
+[Language server](lsp.md)).
+
 ## Notes
 
 - Requires the embedded TinyCC runtime cache, extracted lazily on first

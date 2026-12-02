@@ -8,6 +8,9 @@ const server_mod = @import("server.zig");
 const diagnostics = @import("diagnostics.zig");
 const fmt_pkg = @import("fmt");
 
+/// The C tokenizer, also used by the CLI (`mc run`'s thread-local hint).
+pub const ctoken = @import("ctoken.zig");
+
 pub const Options = struct {
     /// Extracted mc runtime directory (tcc's `-B`), from mc.zig.
     runtime_dir: []const u8,

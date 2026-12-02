@@ -165,7 +165,9 @@ ordinary sources.
 
 Each runner is JIT-run via tcc's `-run` with `-bt` (a crash prints a
 `file:line` backtrace), working directory the project root, project paths
-relative to it:
+relative to it. So a runner whose sources define a thread-local variable
+can't run (see [Run](run.md#thread-local-variables)); `mc test` notes that
+under tcc's error.
 
 - **runner 0**: the project's sources, running the inline tests of each
   source that mentions `TEST(`;

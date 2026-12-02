@@ -194,7 +194,15 @@ fn run(init: std.process.Init) !u8 {
     var argv = try arena.alloc([*c]u8, routed.len + 1);
     argv[0] = @constCast(args[0].ptr);
     for (routed, 1..) |arg, i| argv[i] = @constCast(arg.ptr);
-    return exitCode(tcc_main(@intCast(argv.len), argv.ptr));
+    const rc = tcc_main(@intCast(argv.len), argv.ptr);
+    // `mc file.c` / `mc run file.c` (not raw `mc tcc`): the file follows `-run`.
+    const raw = eql(args[1], "tcc") or eql(args[1], "build");
+    if (rc != 0 and !raw) for (routed[0..routed.len -| 1], 1..) |arg, next| if (eql(arg, "-run")) {
+        const file = routed[next];
+        try threadLocalHint(arena, io, "mc run", &.{file}, try std.fmt.allocPrint(arena, "mc build {s}", .{file}));
+        break;
+    };
+    return exitCode(rc);
 }
 
 /// `mc help [command]` and `mc -h|--help [command]`.
@@ -731,7 +739,56 @@ fn projectRun(
 
     if (try resolveLibDirs(arena, io, project.root, view)) |dirs| try addDllSearchDirs(arena, env, dirs);
 
-    return exitCode(try callTcc(arena, tcc_argv.items));
+    const rc = try callTcc(arena, tcc_argv.items);
+    if (rc != 0) {
+        var sources: std.ArrayList([]const u8) = .empty;
+        for (tcc_argv.items) |a| if (std.mem.endsWith(u8, a, ".c")) try sources.append(arena, a);
+        try threadLocalHint(arena, io, "mc run", sources.items, "mc build");
+    }
+    return exitCode(rc);
+}
+
+/// After a failed `mc run`: tcc's `-run` refuses to load a program with
+/// thread-local storage ("thread-local storage not supported with -run"),
+/// which doesn't say what to do instead. tcc prints straight to the
+/// terminal, so mc can't see that message; when one of `sources` defines a
+/// thread-local variable, it adds a note pointing at `build_cmd`.
+fn threadLocalHint(arena: std.mem.Allocator, io: Io, cmd: []const u8, sources: []const []const u8, build_cmd: []const u8) !void {
+    for (sources) |path| {
+        const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch continue;
+        if (!try definesThreadLocal(arena, text)) continue;
+        var buf: [256]u8 = undefined;
+        // Streaming: tcc has written to stderr already, and a positional
+        // writer would overwrite that when stderr is a file.
+        var stderr = Io.File.stderr().writerStreaming(io, &buf);
+        try stderr.interface.print("{s}: note: thread-local variables can't run in memory (tcc -run); build with `{s}` and run the binary\n", .{ cmd, build_cmd });
+        try stderr.interface.flush();
+        return;
+    }
+}
+
+/// Whether C source `text` defines a thread-local variable:
+/// `_Thread_local`, `thread_local` or `__thread` in a declaration without
+/// `extern` (comments, strings and preprocessor lines don't count).
+pub fn definesThreadLocal(arena: std.mem.Allocator, text: []const u8) !bool {
+    const ctoken = lsp_pkg.ctoken;
+    const toks = (try ctoken.tokenize(arena, text)).tokens;
+    var stmt: usize = 0; // first token of the current statement
+    for (toks, 0..) |t, k| {
+        if (t.isPunct(text, ';') or t.isPunct(text, '{') or t.isPunct(text, '}')) {
+            stmt = k + 1;
+            continue;
+        }
+        if (t.kind != .identifier) continue;
+        const w = t.text(text);
+        if (!eql(w, "_Thread_local") and !eql(w, "thread_local") and !eql(w, "__thread")) continue;
+        const is_extern = for (toks[stmt..]) |u| {
+            if (u.isPunct(text, ';') or u.isPunct(text, '{')) break false;
+            if (u.is(text, .identifier, "extern")) break true;
+        } else false;
+        if (!is_extern) return true;
+    }
+    return false;
 }
 
 /// An empty C file in the runtime cache, `<cache>/run/<name>`, that `mc run`
@@ -1200,6 +1257,17 @@ fn writeGitFailure(w: *Io.Writer, failure: packages_pkg.GitFailure) !void {
     if (path_limit) {
         try w.writeAll("  hint: the package cache path is too long for Git; set MC_PACKAGE_CACHE_DIR to a shorter directory\n");
     }
+}
+
+test "definesThreadLocal: thread-local definitions, not declarations" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try std.testing.expect(try definesThreadLocal(a, "_Thread_local int x = 5;"));
+    try std.testing.expect(try definesThreadLocal(a, "int f(void) { static __thread int n; return n; }"));
+    try std.testing.expect(try definesThreadLocal(a, "#include <threads.h>\nthread_local int z;"));
+    try std.testing.expect(!try definesThreadLocal(a, "extern _Thread_local int x;\n_Thread_local extern int y;"));
+    try std.testing.expect(!try definesThreadLocal(a, "// __thread int x;\nconst char *s = \"_Thread_local\";\n#define TLS __thread\n"));
 }
 
 test "routes commands" {

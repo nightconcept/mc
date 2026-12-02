@@ -595,6 +595,11 @@ fn describeTerm(a: std.mem.Allocator, term: std.process.Child.Term) ![]const u8 
 
 const Status = enum { pass, fail, crash, timeout };
 
+/// What tcc's `-run` says when the runner defines a thread-local variable,
+/// and the note `mc test` adds after it (tcc's text doesn't say what to do).
+const tls_run_error = "thread-local storage not supported with -run";
+const tls_run_note = "note: mc test runs tests in memory (tcc -run), which can't load thread-local variables; `mc build` compiles them\n";
+
 const TestResult = struct {
     index: usize,
     name: []const u8,
@@ -723,6 +728,7 @@ const Report = struct {
             });
             // Unindented, so compiler diagnostics stay `file:line:` lines.
             try writeTrimmed(w, r.output.items, "");
+            if (std.mem.indexOf(u8, r.output.items, tls_run_error) != null) try w.writeAll(tls_run_note);
             try self.failures.append(self.arena, try std.fmt.allocPrint(self.arena, "{s}: did not compile or crashed before its first test ({s})", .{ job.label, why }));
             return;
         }
