@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Polished the CLI: one shared help format for every command, grouped `mc --help`, `mc help <cmd>`, usage errors exit 2 with a hint, and "did you mean" for misspelled commands.
 - [x] Removed the `mc lsp --clangd` bridge; `mc lint` now generates `.mccache/compile_commands.json` itself (and a freed `-p` argument bug is fixed).
 - [x] Added LGPL change notices to the tinycc fork's modified files (re-pinned) and generated, CI-checked third-party notices in the `.vsix`.
 - [x] Added native `mc lsp` document/range formatting and quick fixes (add missing project #include, insert missing ';').

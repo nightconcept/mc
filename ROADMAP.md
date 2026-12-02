@@ -102,6 +102,8 @@ bridge (`mc lsp --clangd`) has been removed.
       65001 — user to confirm that trade-off).
 
 ### Shipping 0.1.0
+- [x] Consistent CLI help (`mc help <cmd>`, `-h/--help` everywhere), grouped
+      top-level help, one usage-error style (exit 2) with "did you mean".
 - [x] Removed the pre-semver dated releases (`yyyy.mm.dd-mc-<hash>`) and
       `edge` tags from GitHub; `v0.1.0` will be the first release.
 - [ ] Merge `dev/0.1.0` into `main` via one reviewed PR, then re-enable the
