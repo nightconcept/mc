@@ -3,7 +3,7 @@
 `mc lsp` is a language server built into `mc`. It speaks LSP over stdio and
 needs no external tools: diagnostics come from the same TinyCC that `mc build`
 uses, linked in-process as libtcc, and navigation (symbols, go to definition,
-hover) comes from a small C indexer written in Zig.
+hover) and completion come from a small C indexer written in Zig.
 
 ```sh
 mc lsp            # native server (default)
@@ -18,7 +18,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 
 | Method | Notes |
 | --- | --- |
-| `initialize` / `initialized` | Advertises `textDocumentSync` (open/close, full), `positionEncoding: utf-16` and the four navigation providers below. |
+| `initialize` / `initialized` | Advertises `textDocumentSync` (open/close, full), `positionEncoding: utf-16`, the four navigation providers below and `completionProvider`. |
 | `shutdown` / `exit` | Exit code 0 after `shutdown`, 1 if `exit` comes first or stdin closes before `exit`. |
 | `textDocument/didOpen` | Stores the buffer and publishes diagnostics. |
 | `textDocument/didChange` | Full-text sync only (the last change's `text` wins). |
@@ -28,6 +28,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `workspace/symbol` | `SymbolInformation[]` over the project's files (see below), matched case-insensitively by exact name, prefix, substring, then subsequence; at most 500 results. A function or global with a definition is listed once, at the definition. |
 | `textDocument/definition` | `Location[]` for the identifier under the cursor (see the lookup order below), or the header itself on an `#include` line. `null` when nothing matches. |
 | `textDocument/hover` | Markdown: a `c` code block with the declaration (whole body for structs/enums, full text for macros), then its doc comment. Same lookup as definition. |
+| `textDocument/completion` | `CompletionList` of identifiers in scope, struct/union members after `.`/`->`, tag names after `struct`/`union`/`enum`, header names in `#include`, and directive names after `#` (see below). Trigger characters: `.`, `>`, `"`, `<`, `/`. |
 
 Requests that arrive before `initialize` get `ServerNotInitialized` (-32002);
 requests after `shutdown` get `InvalidRequest` (-32600). Other requests get
@@ -59,7 +60,9 @@ All code lives in `src/lsp/`:
 - `csyntax.zig`: declaration recognizer (symbols, includes, doc comments,
   the local-scope scan).
 - `index.zig`: the cached per-file index, project file discovery, include
-  resolution and the definition lookup.
+  resolution and listing, and the definition lookup.
+- `complete.zig`: completion: the context at the cursor, candidate ranking
+  and receiver type resolution for members.
 - `clangd.zig`: the legacy bridge. It writes `.mccache/compile_commands.json`
   and proxies stdio to clangd.
 
@@ -143,8 +146,10 @@ declarations that matter for navigation.
 navigation request. Each file is parsed on demand and cached. An open buffer
 is reused while its document `version` is unchanged, and it always takes
 precedence over the disk copy. A file on disk is reused while its
-modification time is unchanged. Edits made through `didChange` are therefore
-picked up on the next request, as are saved files.
+modification time is unchanged; the time is checked at most every 2 seconds
+per file, so completion doesn't stat every project file on each keystroke.
+Edits made through `didChange` are therefore picked up on the next request,
+and saved files within 2 seconds.
 
 The project's files are:
 
@@ -189,6 +194,60 @@ input goes idle. Files over 2 MB are skipped. The project list stops at 5000
 files. System (runtime) headers are reached only through `#include` lines and
 are never listed by `workspace/symbol`.
 
+### Completion
+
+Completion runs on the same cached parses as navigation. The open buffer is
+reparsed at most once per `version`, and completion never runs libtcc, so it
+can answer every keystroke. What is offered depends on the text before the
+cursor:
+
+- **Identifiers**: the locals and parameters of the enclosing function
+  (same scan as definition), then the current file, the headers it
+  includes, the rest of the project, and the C keywords (C99 plus the C11
+  `_Alignas`, `_Alignof`, `_Generic`, `_Noreturn`, `_Static_assert` that
+  tcc accepts). Macros, typedefs and enum constants are included; struct
+  members and tags are not. Results are deduplicated by name: the nearest
+  tier wins, and within a tier a definition beats a declaration. Inside
+  `#if`, `#ifdef`, `#ifndef`, `#elif` and `#undef` lines only macros are
+  offered.
+- **Tags** after `struct`, `union` or `enum`: tag names of that kind.
+- **Members** after `.` or `->`: the server walks back over the receiver
+  (`a`, `a.b->c`, `a[i]`, `f()`) and takes the type from the base's
+  declaration: a local, a parameter, a global, or a function's return type.
+  It follows typedef chains (`typedef struct Node *NodeRef;`) and member
+  types along the chain, ignoring pointers and array subscripts. Members of
+  C11 anonymous structs/unions are included. If the type can't be resolved
+  (a cast, `(*p).`, an anonymous struct variable), every member name in
+  scope and in the project is offered instead, ranked last.
+- **`#include "` / `<`**: `.h` files and subdirectories from the include
+  search path. A quoted include lists the file's own directory first, then
+  `build.include_dirs`, package include roots and the system headers; an
+  angled one skips the file's directory. Typing `/` lists that
+  subdirectory. A file item adds the closing `"`/`>` when the line doesn't
+  have it yet.
+- **Directives** after a `#` that starts a line: `define`, `include`, `if`,
+  and the other directive names.
+
+Nothing is offered inside comments, string literals and numbers. A trigger
+character only counts in its own context: `>` that isn't part of `->`, or
+`/` outside an `#include`, returns an empty list.
+
+Candidates are filtered against the word before the cursor with the same
+matcher as `workspace/symbol` (exact, prefix, substring, subsequence; case
+insensitive). Prefix matches rank above fuzzy ones, then the tiers above
+(locals, current file, headers, project, keywords), then the name. At most
+200 items are returned, with `isIncomplete` set when the list was cut.
+
+Each item has a `kind` (Function, Variable, Field, Struct, Enum,
+EnumMember, Constant for object-like macros, TypeParameter for typedefs,
+Keyword, File, Folder), `detail` (the one-line declaration), the doc
+comment as Markdown `documentation` (from another declaration of the same
+name if the chosen one has none, as hover does), and a `textEdit` that
+replaces the typed word, computed from the buffer in UTF-16 columns. A
+function or function-like macro inserts just its name, unless the client
+advertises `snippetSupport`: then it inserts `name($1)`, or `name()` for a
+`(void)` function, except when a `(` already follows the cursor.
+
 ## Limitations
 
 - **One error per compile.** tcc stops at the first error, so a buffer with
@@ -208,10 +267,19 @@ are never listed by `workspace/symbol`.
   header overrides, so an unsaved edit to a header is not seen by the files
   that include it until it is saved.
 - `[lsp] clangd_args` in `mc.toml` only applies to `--clangd`.
-- Navigation works on names, not types. `p->x` finds every member named `x`
-  in the searched files, not just the members of `p`'s struct. Macro
-  expansion isn't followed: a name declared via a macro (`DECLARE(foo)`) is
-  not found, but the macro itself is.
+- Definition and hover work on names, not types. `p->x` finds every member
+  named `x` in the searched files, not just the members of `p`'s struct
+  (completion does resolve `p`'s type). Macro expansion isn't followed: a
+  name declared via a macro (`DECLARE(foo)`) is not found, but the macro
+  itself is.
+- Completion resolves receiver types from declaration text only: no casts,
+  `(*p).x`, expressions, `typeof`, or members whose type comes from a
+  macro. Those fall back to all member names. Locals declared in sibling
+  blocks that have closed are still offered (see the local-scope scan
+  below).
+- Completion items never carry `additionalTextEdits` (no automatic
+  `#include` insertion for project symbols from headers that aren't
+  included yet).
 - The local-scope scan ignores block nesting: the nearest earlier
   declaration of the name in the function wins, even one in a sibling block
   that has already closed.
@@ -219,22 +287,17 @@ are never listed by `workspace/symbol`.
 - Only the first `#if` branch of a function whose braces differ per branch
   is indexed (see above).
 
-## Next: Phase 4 (completion)
+## Next: Phase 5 and parity
 
-`textDocument/completion` can reuse the index:
-
-- **Identifiers in scope**: `Index.lookup` already walks the current file,
-  its includes and the project. A prefix variant of `collect` over the same
-  views, plus the locals and parameters from `csyntax.File.findLocal`'s scan,
-  gives the candidates.
-- **Members after `.`/`->`**: the index has every aggregate's fields (as
-  children through `Symbol.parent`), but the receiver's type is not known.
-  The cheapest useful step is to find the receiver's declaration (local,
-  parameter or global signature) and take the `struct X`/typedef name from
-  it.
-- **`#include` names**: list files under the same directories
-  `Index.resolveInclude` searches.
-
-Completion fires on every keystroke. Keep it off the diagnostics path: the
-cached parse of the open buffer is keyed by version, so it is reparsed at
-most once per edit.
+- **References and rename**: a name-based scan over the same views as
+  definition (current file, headers, project), filtered by namespace, with
+  locals limited to their function. Rename needs the same, plus a check
+  that the new name doesn't collide in the affected scopes.
+- **Signature help**: on `(` and `,`, walk back to the callee as completion
+  does for receivers, and show the function's or function-like macro's
+  `signature`, highlighting the argument index from the comma count.
+- **Semantic tokens**: classify identifiers with the namespace rules from
+  the lookup (locals, parameters, macros, types, members) over the cached
+  token list.
+- **Formatting and code actions** route through `mc fmt` / `mc lint` once
+  those no longer need clang tools (see ROADMAP Later).
