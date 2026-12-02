@@ -3,14 +3,17 @@
 //! time, and buffers changed by a burst of messages are compiled once the
 //! burst has been read (see `run`).
 //!
-//! New features (Phase 3+: documentSymbol, definition, hover, ...) add a
-//! capability in `initializeResult` and a case in `dispatchRequest`.
+//! Navigation (documentSymbol, workspace/symbol, definition, hover) runs on
+//! the symbol index in index.zig. New features add a capability in
+//! `InitializeResult` and a case in `dispatchRequest`.
 
 const std = @import("std");
 const jsonrpc = @import("jsonrpc.zig");
 const documents = @import("documents.zig");
 const diagnostics = @import("diagnostics.zig");
 const uri_mod = @import("uri.zig");
+const index_mod = @import("index.zig");
+const csyntax = @import("csyntax.zig");
 
 const Value = std.json.Value;
 
@@ -21,20 +24,28 @@ pub const Server = struct {
     out: *std.Io.Writer,
     compile_options: diagnostics.CompileOptions,
     docs: documents.Store,
+    index: index_mod.Index,
     /// URIs whose diagnostics are stale (opened/changed since last publish).
     dirty: std.StringArrayHashMapUnmanaged(void) = .empty,
     state: State = .uninitialized,
     /// Set by the `exit` notification: 0 after `shutdown`, 1 otherwise.
     exit_code: ?u8 = null,
 
-    pub fn init(gpa: std.mem.Allocator, out: *std.Io.Writer, compile_options: diagnostics.CompileOptions) Server {
-        return .{ .gpa = gpa, .out = out, .compile_options = compile_options, .docs = .init(gpa) };
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, compile_options: diagnostics.CompileOptions, index_cfg: index_mod.Config) Server {
+        return .{
+            .gpa = gpa,
+            .out = out,
+            .compile_options = compile_options,
+            .docs = .init(gpa),
+            .index = .init(gpa, io, index_cfg),
+        };
     }
 
     pub fn deinit(self: *Server) void {
         for (self.dirty.keys()) |k| self.gpa.free(k);
         self.dirty.deinit(self.gpa);
         self.docs.deinit();
+        self.index.deinit();
     }
 
     /// Serve until `exit` or end of input; returns the process exit code.
@@ -102,7 +113,6 @@ pub const Server = struct {
     }
 
     fn dispatchRequest(self: *Server, arena: std.mem.Allocator, id: Value, method: []const u8, params: Value) !void {
-        _ = params;
         if (std.mem.eql(u8, method, "initialize")) {
             if (self.state != .uninitialized) {
                 return jsonrpc.writeError(self.out, arena, id, .invalid_request, "initialize sent twice");
@@ -114,12 +124,28 @@ pub const Server = struct {
             self.state = .shutting_down;
             return jsonrpc.writeResult(self.out, arena, id, null);
         }
+        const navigation = [_]struct { []const u8, *const fn (*Server, std.mem.Allocator, Value, Value) anyerror!void }{
+            .{ "textDocument/documentSymbol", documentSymbol },
+            .{ "workspace/symbol", workspaceSymbol },
+            .{ "textDocument/definition", definition },
+            .{ "textDocument/hover", hover },
+        };
+        for (navigation) |entry| {
+            if (std.mem.eql(u8, method, entry[0])) {
+                self.index.beginRequest();
+                return entry[1](self, arena, id, params);
+            }
+        }
         const message = try std.fmt.allocPrint(arena, "method not implemented: {s}", .{method});
         return jsonrpc.writeError(self.out, arena, id, .method_not_found, message);
     }
 
     fn dispatchNotification(self: *Server, arena: std.mem.Allocator, method: []const u8, params: Value) !void {
-        if (std.mem.eql(u8, method, "textDocument/didOpen")) return self.didOpen(params);
+        if (std.mem.eql(u8, method, "textDocument/didOpen")) {
+            // A new file may not be in the project file list yet.
+            self.index.invalidateFileList();
+            return self.didOpen(params);
+        }
         if (std.mem.eql(u8, method, "textDocument/didChange")) return self.didChange(params);
         if (std.mem.eql(u8, method, "textDocument/didClose")) return self.didClose(arena, params);
         // `initialized`, `$/cancelRequest`, `$/setTrace`, and anything else
@@ -154,6 +180,96 @@ pub const Server = struct {
         if (self.dirty.fetchSwapRemove(uri)) |kv| self.gpa.free(kv.key);
         // Clear the problems panel for the closed file.
         try self.publish(arena, uri, null, &.{});
+    }
+
+    // ── navigation ──────────────────────────────────────────────────────────
+
+    /// The parsed text of `uri`: its open buffer, else the file on disk.
+    fn viewFor(self: *Server, arena: std.mem.Allocator, uri: []const u8) !?index_mod.View {
+        if (self.docs.get(uri)) |doc| return try self.index.document(arena, doc);
+        const path = uri_mod.toPath(arena, uri) catch return null;
+        return self.index.file(arena, &self.docs, path);
+    }
+
+    const At = struct { view: index_mod.View, offset: u32 };
+
+    /// The document and byte offset named by TextDocumentPositionParams.
+    fn positionParams(self: *Server, arena: std.mem.Allocator, params: Value) !?At {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse return null;
+        const pos = field(params, "position");
+        const line = intField(pos, "line") orelse return null;
+        const character = intField(pos, "character") orelse return null;
+        if (line < 0 or character < 0) return null;
+        const view = try self.viewFor(arena, uri) orelse return null;
+        const off = view.file.offset(.{
+            .line = @intCast(@min(line, std.math.maxInt(u32))),
+            .character = @intCast(@min(character, std.math.maxInt(u32))),
+        });
+        return .{ .view = view, .offset = off };
+    }
+
+    fn documentSymbol(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const uri = stringField(field(params, "textDocument"), "uri") orelse
+            return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing textDocument.uri");
+        const view = try self.viewFor(arena, uri) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        return jsonrpc.writeResult(self.out, arena, id, try documentSymbols(arena, view.file));
+    }
+
+    fn workspaceSymbol(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const query = stringField(params, "query") orelse "";
+        const matches = try self.index.search(arena, &self.docs, query, max_workspace_symbols);
+        const out = try arena.alloc(SymbolInformation, matches.len);
+        for (matches, out) |m, *o| {
+            o.* = .{
+                .name = m.symbol.name,
+                .kind = symbolKind(m.symbol),
+                .location = .{ .uri = m.view.uri, .range = rangeOf(m.view.file, m.symbol.name_start, m.symbol.name_end) },
+                .containerName = if (m.symbol.parent) |p| m.view.file.symbols[p].name else null,
+            };
+        }
+        return jsonrpc.writeResultWith(self.out, arena, id, out, .{ .emit_null_optional_fields = false });
+    }
+
+    fn definition(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        // On an `#include` line: go to the header.
+        if (at.view.file.includeAt(at.offset)) |inc| {
+            const path = try self.index.resolveInclude(arena, at.view.path, inc) orelse
+                return jsonrpc.writeResult(self.out, arena, id, null);
+            const zero: Position = .{ .line = 0, .character = 0 };
+            const loc: Location = .{ .uri = try uri_mod.fromPath(arena, path), .range = .{ .start = zero, .end = zero } };
+            return jsonrpc.writeResult(self.out, arena, id, [_]Location{loc});
+        }
+        const found = try self.index.lookup(arena, &self.docs, at.view, at.offset) orelse
+            return jsonrpc.writeResult(self.out, arena, id, null);
+        const out = try arena.alloc(Location, found.targets.len);
+        for (found.targets, out) |t, *o| o.* = .{ .uri = t.view.uri, .range = rangeOf(t.view.file, t.name_start, t.name_end) };
+        return jsonrpc.writeResult(self.out, arena, id, out);
+    }
+
+    fn hover(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
+        const at = try self.positionParams(arena, params) orelse return jsonrpc.writeResult(self.out, arena, id, null);
+        const found = try self.index.lookup(arena, &self.docs, at.view, at.offset) orelse
+            return jsonrpc.writeResult(self.out, arena, id, null);
+        const t = found.targets[0];
+        var md: std.ArrayList(u8) = .empty;
+        try md.appendSlice(arena, "```c\n");
+        if (t.local) |local| {
+            try md.appendSlice(arena, local.signature);
+        } else {
+            const sym = t.symbol.?;
+            if (sym.parent) |p| try md.print(arena, "// in {s}\n", .{t.view.file.symbols[p].signature});
+            try md.appendSlice(arena, csyntax.File.hoverText(sym));
+        }
+        try md.appendSlice(arena, "\n```");
+        if (try hoverDoc(arena, t, found.all)) |doc| {
+            try md.appendSlice(arena, "\n\n");
+            try md.appendSlice(arena, doc);
+        }
+        return jsonrpc.writeResult(self.out, arena, id, .{
+            .contents = .{ .kind = "markdown", .value = md.items },
+            .range = rangeOf(at.view.file, found.ident.start, found.ident.end),
+        });
     }
 
     fn markDirty(self: *Server, uri: []const u8) !void {
@@ -212,6 +328,89 @@ const PublishParams = struct {
     diagnostics: []const LspDiagnostic,
 };
 
+const max_workspace_symbols = 500;
+
+const Location = struct { uri: []const u8, range: Range };
+
+const SymbolInformation = struct {
+    name: []const u8,
+    kind: u8,
+    location: Location,
+    containerName: ?[]const u8,
+};
+
+const DocumentSymbol = struct {
+    name: []const u8,
+    detail: []const u8,
+    kind: u8,
+    range: Range,
+    selectionRange: Range,
+    children: []const DocumentSymbol,
+};
+
+fn rangeOf(file: *const csyntax.File, start: u32, end: u32) Range {
+    const s = file.position(start);
+    const e = file.position(end);
+    return .{ .start = .{ .line = s.line, .character = s.character }, .end = .{ .line = e.line, .character = e.character } };
+}
+
+/// LSP SymbolKind for a recognized declaration.
+fn symbolKind(sym: csyntax.Symbol) u8 {
+    return switch (sym.kind) {
+        .function => 12, // Function
+        .variable => 13, // Variable
+        .field => 8, // Field
+        .@"struct", .@"union" => 23, // Struct
+        .@"enum" => 10, // Enum
+        .enum_member => 22, // EnumMember
+        .typedef => 26, // TypeParameter (what clangd uses for typedefs)
+        .macro => 14, // Constant
+    };
+}
+
+/// The file's symbols as a DocumentSymbol tree: members under their
+/// struct/union/enum.
+fn documentSymbols(arena: std.mem.Allocator, file: *const csyntax.File) ![]const DocumentSymbol {
+    const syms = file.symbols;
+    const kids = try arena.alloc(std.ArrayList(u32), syms.len);
+    for (kids) |*k| k.* = .empty;
+    var roots: std.ArrayList(u32) = .empty;
+    for (syms, 0..) |s, i| {
+        if (s.parent) |p| try kids[p].append(arena, @intCast(i)) else try roots.append(arena, @intCast(i));
+    }
+    return buildSymbols(arena, file, kids, roots.items);
+}
+
+fn buildSymbols(arena: std.mem.Allocator, file: *const csyntax.File, kids: []const std.ArrayList(u32), which: []const u32) error{OutOfMemory}![]const DocumentSymbol {
+    const out = try arena.alloc(DocumentSymbol, which.len);
+    for (which, out) |i, *o| {
+        const s = file.symbols[i];
+        o.* = .{
+            .name = s.name,
+            .detail = s.signature,
+            .kind = symbolKind(s),
+            .range = rangeOf(file, s.start, s.end),
+            .selectionRange = rangeOf(file, s.name_start, s.name_end),
+            .children = try buildSymbols(arena, file, kids, kids[i].items),
+        };
+    }
+    return out;
+}
+
+/// The doc comment for a hover: the target's own, else one on another
+/// declaration of the same symbol (a definition in a .c file usually has
+/// its documentation on the prototype in the header).
+fn hoverDoc(arena: std.mem.Allocator, t: index_mod.Target, all: []const index_mod.Target) !?[]const u8 {
+    const sym = t.symbol orelse return null;
+    if (try t.view.file.docComment(arena, sym)) |d| return d;
+    for (all) |other| {
+        const o = other.symbol orelse continue;
+        if (o.kind != sym.kind) continue;
+        if (try other.view.file.docComment(arena, o)) |d| return d;
+    }
+    return null;
+}
+
 /// Capabilities advertised to the client: only what is implemented.
 fn initializeResult() InitializeResult {
     return .{};
@@ -222,6 +421,10 @@ const InitializeResult = struct {
         positionEncoding: []const u8 = "utf-16",
         /// openClose + full-text change sync (TextDocumentSyncKind.Full = 1).
         textDocumentSync: struct { openClose: bool = true, change: u8 = 1 } = .{},
+        documentSymbolProvider: bool = true,
+        workspaceSymbolProvider: bool = true,
+        definitionProvider: bool = true,
+        hoverProvider: bool = true,
     } = .{},
     serverInfo: struct { name: []const u8 = "mc" } = .{},
 };
@@ -255,11 +458,11 @@ const TestHarness = struct {
     fn init(self: *TestHarness) void {
         self.out = .init(std.testing.allocator);
         self.arena = .init(std.testing.allocator);
-        self.server = .init(std.testing.allocator, &self.out.writer, .{
+        self.server = .init(std.testing.allocator, std.testing.io, &self.out.writer, .{
             .runtime_dir = "",
             .include_dirs = &.{},
             .defines = &.{},
-        });
+        }, .{ .project_root = "/nonexistent-mc-lsp-test" });
     }
 
     fn deinit(self: *TestHarness) void {
@@ -291,7 +494,7 @@ test "lifecycle: initialize, shutdown, exit" {
 
     try std.testing.expectEqualStrings("", try h.send("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
 
-    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/hover\",\"params\":{}}");
+    const unknown = try h.send("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"textDocument/completion\",\"params\":{}}");
     try std.testing.expect(std.mem.indexOf(u8, unknown, "\"id\":\"x\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "-32601") != null);
 
@@ -344,4 +547,49 @@ test "document sync tracks text and clears diagnostics on close" {
         \\{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///tmp/a.c","version":null,"diagnostics":[]}}
     , closed);
     try std.testing.expect(!h.server.dirty.contains("file:///tmp/a.c"));
+}
+
+test "navigation requests on an open buffer" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    const init_resp = try h.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"definitionProvider\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"hoverProvider\":true") != null);
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":1,
+        \\"text":"struct P { int x; };\n// Twice.\nstatic int twice(int v) { return v * 2; }\nint main(void) { return twice(3); }\n"}}}
+    );
+
+    const syms = try h.send(
+        \\{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"untitled:1"}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, syms, "\"name\":\"P\",\"detail\":\"struct P\",\"kind\":23") != null);
+    try std.testing.expect(std.mem.indexOf(u8, syms, "\"children\":[{\"name\":\"x\",\"detail\":\"int x\",\"kind\":8") != null);
+
+    // The `twice` in `return twice(3);` on line 3.
+    const def = try h.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":3,"character":26}}}
+    );
+    try std.testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":3,"result":[{"uri":"untitled:1","range":{"start":{"line":2,"character":11},"end":{"line":2,"character":16}}}]}
+    , def);
+
+    const hov = try h.send(
+        \\{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":3,"character":26}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, hov,
+        \\```c\nstatic int twice(int v)\n```\n\nTwice.
+    ) != null);
+
+    // The parameter `v` used in the body resolves to the parameter.
+    const param = try h.send(
+        \\{"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":2,"character":33}}}
+    );
+    try std.testing.expect(std.mem.indexOf(u8, param, "\"start\":{\"line\":2,\"character\":21}") != null);
+
+    const nothing = try h.send(
+        \\{"jsonrpc":"2.0","id":6,"method":"textDocument/hover","params":{"textDocument":{"uri":"untitled:1"},"position":{"line":0,"character":0}}}
+    );
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":null}", nothing);
 }

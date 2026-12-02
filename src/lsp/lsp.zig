@@ -4,6 +4,7 @@
 //! See docs/lsp.md.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const project = @import("project.zig");
 const clangd = @import("clangd.zig");
 const server_mod = @import("server.zig");
@@ -68,10 +69,31 @@ fn runNative(io: std.Io, env: *const std.process.Environ.Map, runtime_dir: []con
     var stdin = std.Io.File.stdin().readerStreaming(io, &in_buf);
     var stdout = std.Io.File.stdout().writerStreaming(io, &out_buf);
 
-    var server = server_mod.Server.init(gpa, &stdout.interface, .{
+    // System headers for navigation through `#include <...>`: the mc
+    // runtime's, as tcc searches them.
+    var system_dirs: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (system_dirs.items) |d| gpa.free(d);
+        system_dirs.deinit(gpa);
+    }
+    try system_dirs.append(gpa, try std.fs.path.join(gpa, &.{ runtime_dir, "include" }));
+    if (builtin.os.tag == .windows) {
+        try system_dirs.append(gpa, try std.fs.path.join(gpa, &.{ runtime_dir, "include", "winapi" }));
+    } else {
+        try system_dirs.append(gpa, try gpa.dupe(u8, "/usr/local/include"));
+        try system_dirs.append(gpa, try gpa.dupe(u8, "/usr/include"));
+    }
+
+    var server = server_mod.Server.init(gpa, io, &stdout.interface, .{
         .runtime_dir = runtime_dir,
         .include_dirs = include_dirs,
         .defines = cfg.defines,
+    }, .{
+        .project_root = project_root,
+        .include_dirs = include_dirs,
+        .system_include_dirs = system_dirs.items,
+        .source_patterns = cfg.sources,
+        .package_sources = cfg.package_sources,
     });
     defer server.deinit();
     return server.run(&stdin.interface);

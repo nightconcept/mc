@@ -92,6 +92,24 @@ pub fn writeResult(
     try writeMessage(writer, body);
 }
 
+/// `writeResult` with explicit stringify options (e.g. to omit null
+/// optional fields, which LSP spells as absent rather than `null`).
+pub fn writeResultWith(
+    writer: *std.Io.Writer,
+    allocator: std.mem.Allocator,
+    id: std.json.Value,
+    result: anytype,
+    options: std.json.Stringify.Options,
+) !void {
+    const body = try std.json.Stringify.valueAlloc(allocator, .{
+        .jsonrpc = "2.0",
+        .id = id,
+        .result = result,
+    }, options);
+    defer allocator.free(body);
+    try writeMessage(writer, body);
+}
+
 /// Serialize an error response.
 pub fn writeError(
     writer: *std.Io.Writer,
