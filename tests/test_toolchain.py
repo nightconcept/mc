@@ -713,8 +713,17 @@ def project_mode_lib_test(tmp):
         bin_dir = project_dir / "bin"
         shutil.copy(dll_path, bin_dir / dll_name)
         exe = bin_dir / f"{project_dir.name}{EXE}"
-        out = subprocess.run([str(exe)], cwd=bin_dir, capture_output=True, text=True, check=True).stdout
-        assert out.strip() == "result: 5", f"lib link test failed: {out!r}"
+        res = subprocess.run([str(exe)], cwd=bin_dir, capture_output=True, text=True)
+        if res.returncode != 0 and sys.platform == "darwin":
+            # Show how dyld sees the binaries: load commands name the dylib
+            # the loader looks for, and its own install name/rpaths.
+            for args in (["otool", "-L", str(exe)], ["otool", "-l", str(exe)], ["otool", "-D", str(dll_path)]):
+                diag = subprocess.run(args, capture_output=True, text=True)
+                print(f"$ {' '.join(args)}\n{diag.stdout}{diag.stderr}")
+        assert res.returncode == 0, (
+            f"lib link test: {exe.name} exited {res.returncode}\nstdout: {res.stdout!r}\nstderr: {res.stderr!r}"
+        )
+        assert res.stdout.strip() == "result: 5", f"lib link test failed: {res.stdout!r}"
 
     build_and_run(tmp / "consumer_explicit", 'lib_dirs = ["../libproj/lib"]\nlibs = ["addlib"]')
 
