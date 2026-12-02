@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Fixed `mc lsp` treating 8.3 short and long spellings of a path as different files (Windows CI duplicate references) by canonicalizing the project root and document paths.
 - [x] Audited third-party licenses (docs/licensing.md) and made releases ship LICENSE-MIT/APACHE, THIRD_PARTY_NOTICES and the exact tinycc source for LGPL-2.1 compliance.
 - [x] Added native `mc lsp` references, documentHighlight, rename (with clash checks) and signatureHelp.
 - [x] Redesigned `mc test`: `*.test.c` anywhere plus inline `TEST` blocks in sources, type-generic checks, ASSERT from helpers, labelled failure output, per-test crash isolation, `--watch`, `-j` and a JUnit reporter.
