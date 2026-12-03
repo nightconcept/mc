@@ -247,6 +247,7 @@ def main():
     env.pop("MC_FMT_ENGINE", None)
     scratch = Path(tempfile.mkdtemp(prefix="mc-fmt-diff-"))
     summary = []
+    crashes = 0
     try:
         for name in args.config or list(CONFIGS):
             keys = CONFIGS[name]
@@ -270,6 +271,11 @@ def main():
                 paths.append(p)
             t_native, runs = run_batched([str(MC), "fmt"], paths, tree, env)
             unsafe = sum(text.count("internal error") for _, text in runs)
+            # A crash leaves a whole batch unformatted: say so loudly.
+            crashed = [text for _, text in runs if "panic" in text]
+            if crashed:
+                print(f"error: mc fmt crashed on {len(crashed)} batch(es) ({name}): {crashed[0][:2000]}", file=sys.stderr)
+                crashes += 1
             got = [p.read_bytes() for p in paths]
             # Idempotency: a second run must change nothing.
             _, checks = run_batched([str(MC), "fmt", "--check"], paths, tree, env)
@@ -359,6 +365,8 @@ def main():
             if args.bench:
                 row += f" {tb:.1f} |"
             print(row)
+        if crashes:
+            sys.exit(f"mc fmt crashed in {crashes} config(s)")
     finally:
         if args.keep:
             print(f"\nscratch trees kept in {scratch}")
