@@ -16,6 +16,7 @@
 const std = @import("std");
 const lex = @import("lex.zig");
 const style_mod = @import("style.zig");
+const comment = @import("comment.zig");
 const Style = style_mod.Style;
 
 const none: u32 = std.math.maxInt(u32);
@@ -125,6 +126,8 @@ pub const Tok = struct {
     ends_bin: bool = false,
     /// Index into `Line.lists` for a `{` with a comma separated list.
     list: u32 = none,
+    /// A line comment as printed (see comment.normalizeLine).
+    norm: []const u8 = "",
 
     fn isP(t: Tok, s: []const u8) bool {
         return t.kind == .punct and std.mem.eql(u8, t.text, s);
@@ -291,6 +294,7 @@ fn annotate(l: *Line) Error!void {
     const s = l.style;
     // Widths.
     for (toks) |*t| {
+        if (t.kind == .line_comment) t.norm = try comment.normalizeLine(l.arena, t.text, s.spaces_in_line_comment_prefix_min);
         if (std.mem.indexOfScalar(u8, t.text, '\n')) |nl| {
             t.multiline = true;
             t.width = textWidth(std.mem.trimEnd(u8, t.text[0..nl], "\r"));
@@ -364,10 +368,18 @@ fn annotate(l: *Line) Error!void {
             const pc = l.prevNonComment(@intCast(i));
             if (pc != none and (toks[pc].isP(",") or toks[pc].isP("{"))) t.typ = .designated_period;
         }
-        // An operator the engine has no role for (`a < b` in a macro).
-        if (t.typ == .unknown and t.role == .none and t.isBinaryOperator() and !t.isP("*") and !t.isP("&")) {
+        // Operators the engine has no role for (in `#if` conditions).
+        if (t.typ == .unknown and t.role == .none and t.kind == .punct) {
             const pc = l.prevNonComment(@intCast(i));
-            if (pc != none and !toks[pc].isP("[")) t.typ = .binary;
+            const operand_end = pc != none and (toks[pc].kind == .ident or toks[pc].kind == .number or
+                toks[pc].kind == .char or toks[pc].kind == .string or toks[pc].isP(")") or toks[pc].isP("]"));
+            if (t.isP("!") or t.isP("~")) {
+                t.typ = .unary;
+            } else if (t.isP("-") or t.isP("+") or t.isP("*") or t.isP("&")) {
+                t.typ = if (operand_end) .binary else .unary;
+            } else if (t.isBinaryOperator() and operand_end) {
+                t.typ = .binary;
+            }
         }
     }
     for (toks) |*t| {
@@ -1404,13 +1416,14 @@ const Indenter = struct {
                 if (used > limit) penalty +|= s.penalty_excess_character *| (used - limit);
             }
         }
-        if (st.column > limit and s.column_limit > 0) {
-            var excess = st.column - limit;
-            // A comment or string literal over the limit could be broken by
-            // clang-format; the native breaker keeps it whole, so do not let
-            // its length force other breaks.
-            _ = &excess;
-            penalty +|= s.penalty_excess_character *| excess;
+        if (cur.kind == .line_comment and s.reflow_comments and s.column_limit > 0) {
+            // A line comment past the limit is broken (see comment.zig).
+            const start = st.column - cur.width;
+            const b = try comment.breakLineComment(null, cur.norm, start, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
+            penalty +|= b.penalty;
+            st.column = b.end_col;
+        } else if (st.column > limit and s.column_limit > 0) {
+            penalty +|= s.penalty_excess_character *| (st.column - limit);
         }
         // Comma separated lists in columns.
         if (cur.list != none) {

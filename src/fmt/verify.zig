@@ -1,11 +1,14 @@
 //! The formatter's safety net: formatted text must lex to the same tokens as
 //! the input. Whitespace may change; inside comments only whitespace may
 //! change; directives must still start and end at the same tokens (so a
-//! line break was not added or removed where it matters). When this check
-//! fails the caller keeps the original text.
+//! line break was not added or removed where it matters). A run of line
+//! comments may be broken into more lines (ReflowComments): the words of
+//! the run must stay the same. When this check fails the caller keeps the
+//! original text.
 
 const std = @import("std");
 const lex = @import("lex.zig");
+const comment = @import("comment.zig");
 
 pub const Mismatch = struct {
     /// Byte offsets of the first differing token in each text.
@@ -15,8 +18,8 @@ pub const Mismatch = struct {
 
 /// null when `before` and `after` have the same tokens.
 pub fn check(arena: std.mem.Allocator, before: []const u8, after: []const u8) error{OutOfMemory}!?Mismatch {
-    const a = try lex.tokenize(arena, before, 8);
-    const b = try lex.tokenize(arena, after, 8);
+    const a = try mergeLineComments(arena, before, try lex.tokenize(arena, before, 8));
+    const b = try mergeLineComments(arena, after, try lex.tokenize(arena, after, 8));
     if (a.len != b.len) {
         const n = @min(a.len, b.len);
         for (0..n) |k| if (!same(before, a[k], after, b[k])) return .{ .before = a[k].start, .after = b[k].start };
@@ -26,10 +29,44 @@ pub fn check(arena: std.mem.Allocator, before: []const u8, after: []const u8) er
     return null;
 }
 
-fn same(sa: []const u8, a: lex.Token, sb: []const u8, b: lex.Token) bool {
+const Tok = struct {
+    kind: lex.Kind,
+    start: u32,
+    end: u32,
+    nl_before: u32,
+    in_pp: bool,
+    /// The words of a run of line comments (their prefixes dropped).
+    words: ?[]const u8 = null,
+};
+
+/// Each run of adjacent line comments becomes one token.
+fn mergeLineComments(arena: std.mem.Allocator, src: []const u8, toks: []const lex.Token) error{OutOfMemory}![]Tok {
+    var out: std.ArrayList(Tok) = .empty;
+    var k: usize = 0;
+    while (k < toks.len) {
+        const t = toks[k];
+        if (t.kind != .line_comment) {
+            try out.append(arena, .{ .kind = t.kind, .start = t.start, .end = t.end, .nl_before = t.nl_before, .in_pp = t.in_pp });
+            k += 1;
+            continue;
+        }
+        var words: std.ArrayList(u8) = .empty;
+        const first = k;
+        while (k < toks.len and toks[k].kind == .line_comment) : (k += 1) {
+            const s = toks[k].text(src);
+            const p = comment.linePrefixWithBlanks(s);
+            for (s[p.len..]) |c| if (!std.ascii.isWhitespace(c)) try words.append(arena, c);
+        }
+        try out.append(arena, .{ .kind = .line_comment, .start = t.start, .end = toks[k - 1].end, .nl_before = toks[first].nl_before, .in_pp = t.in_pp, .words = words.items });
+    }
+    return out.items;
+}
+
+fn same(sa: []const u8, a: Tok, sb: []const u8, b: Tok) bool {
     if (a.kind != b.kind) return false;
-    const ta = a.text(sa);
-    const tb = b.text(sb);
+    if (a.words != null and b.words != null) return std.mem.eql(u8, a.words.?, b.words.?);
+    const ta = sa[a.start..a.end];
+    const tb = sb[b.start..b.end];
     switch (a.kind) {
         .line_comment, .block_comment, .pp_text => return eqlIgnoringSpace(ta, tb),
         else => return std.mem.eql(u8, ta, tb),

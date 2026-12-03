@@ -26,6 +26,7 @@ const std = @import("std");
 const lex = @import("lex.zig");
 const style_mod = @import("style.zig");
 const breaker = @import("breaker.zig");
+const comment = @import("comment.zig");
 const Style = style_mod.Style;
 
 pub const Options = struct {
@@ -92,6 +93,9 @@ const Tok = struct {
     /// Spaces before the `\` that ends the row before this token (a
     /// line break inside a macro body); 0 = no backslash.
     esc: u32 = 0,
+    /// A comment broken to fit the column limit: its rows, the first at the
+    /// token's column and the others below it.
+    pieces: ?[]const []const u8 = null,
 };
 
 const LineKind = enum { code, pp, comment, dead };
@@ -173,11 +177,13 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     }
     e.lineGaps();
     e.computeColumns();
+    try e.reflowComments();
     if (e.style.align_consecutive_macros.enabled) e.alignMacros();
     if (e.style.align_consecutive_declarations.enabled) e.alignConsecutive(.declarations);
     if (e.style.align_consecutive_assignments.enabled) e.alignConsecutive(.assignments);
     if (e.style.align_trailing_comments != .never) e.alignTrailingComments();
     e.alignEscapedNewlines();
+    e.alignBrokenDirectives();
     return e.print();
 }
 
@@ -190,6 +196,9 @@ const Engine = struct {
     blocks: std.ArrayList(Block) = .empty,
     shorts: std.ArrayList(ShortStmt) = .empty,
     macros: std.ArrayList(Macro) = .empty,
+    /// Directive lines (not macro bodies) the breaker broke: their rows
+    /// end with an escaped newline.
+    broken_pp: std.ArrayList(u32) = .empty,
     /// Parsing a macro body: its `eod` ends the input.
     in_macro: bool = false,
     /// Comment lines waiting for the level of the next code line.
@@ -1721,7 +1730,8 @@ const Engine = struct {
         for (1..e.toks.len) |k| e.toks[k].sp = e.spaceBefore(@intCast(k));
         for (e.lines.items, 0..) |*l, li| if (l.pp_multi and !l.verbatim) {
             const w = e.joinedWidth(@intCast(li), @intCast(li));
-            if (w == null or (e.style.column_limit != 0 and e.indentOf(l.*) + w.? > e.style.column_limit)) l.verbatim = true;
+            const cond = e.kind(l.first) == .hash and l.first + 1 < l.end and (e.isW(l.first + 1, "if") or e.isW(l.first + 1, "elif"));
+            if (w == null or (!cond and e.style.column_limit != 0 and e.indentOf(l.*) + w.? > e.style.column_limit)) l.verbatim = true;
         };
 
         const s = e.style;
@@ -1941,7 +1951,13 @@ const Engine = struct {
     /// for a line the breaker does not handle.
     fn breakLine(e: *Engine, li: u32, end: u32, indent: u32, needed: bool) bool {
         const l = e.lines.items[li];
-        if (l.kind != .code or l.verbatim) return false;
+        if (l.verbatim) return false;
+        if (l.kind == .pp) {
+            // Only `#if` and `#elif` conditions are laid out like code.
+            if (e.kind(l.first) != .hash or l.first + 1 >= end) return false;
+            const w = e.text(l.first + 1);
+            if (!std.mem.eql(u8, w, "if") and !std.mem.eql(u8, w, "elif")) return false;
+        } else if (l.kind != .code) return false;
         var want = needed;
         var k = l.first + 1;
         while (k < end) : (k += 1) {
@@ -1979,7 +1995,7 @@ const Engine = struct {
                 .decl_lparen => .decl_lparen,
                 else => .none,
             };
-            const nl = if (k == l.first) 0 else t.t.nl_before + @intFromBool(t.t.esc_nl_before and l.in_macro and t.t.nl_before == 0);
+            const nl = if (k == l.first) 0 else t.t.nl_before + @intFromBool(t.t.esc_nl_before);
             bt.append(e.arena, .{
                 .text = e.text(k),
                 .kind = t.t.kind,
@@ -2014,6 +2030,7 @@ const Engine = struct {
         }
         if (e.style.column_limit > 0 and e.rowWidth(row_start, end) > e.style.column_limit) over = true;
         if (over) e.overflow += 1;
+        if (l.kind == .pp and row_start != l.first) e.broken_pp.append(e.arena, li) catch return false;
         return true;
     }
 
@@ -2524,6 +2541,47 @@ const Engine = struct {
         }
     }
 
+    /// Breaks line comments that run past the column limit (ReflowComments).
+    fn reflowComments(e: *Engine) Error!void {
+        const s = e.style;
+        if (s.column_limit == 0 or !s.reflow_comments) return;
+        for (e.toks, 0..) |*t, k| {
+            if (t.t.kind != .line_comment or t.verbatim or t.off or t.t.in_pp) continue;
+            const norm = try comment.normalizeLine(e.arena, e.text(@intCast(k)), s.spaces_in_line_comment_prefix_min);
+            if (t.col + textWidth(norm) <= s.column_limit) continue;
+            const b = try comment.breakLineComment(e.arena, norm, t.col, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
+            if (b.pieces.len > 1) t.pieces = b.pieces;
+        }
+    }
+
+    /// The escaped newlines of a directive the breaker broke over several
+    /// rows, aligned like a macro's.
+    fn alignBrokenDirectives(e: *Engine) void {
+        const s = e.style;
+        const mode = s.align_escaped_newlines;
+        for (e.broken_pp.items) |li| {
+            const l = e.lines.items[li];
+            var eod = l.first + 1;
+            while (eod < e.toks.len and e.toks[eod].t.kind != .eod) eod += 1;
+            var column: u32 = if (mode == .left or mode == .left_with_last_line) 0 else s.column_limit;
+            var k = l.first + 1;
+            while (k <= eod) : (k += 1) {
+                const last = k == eod;
+                if (!last and !e.rowStart(k)) continue;
+                const row_end = e.toks[k - 1].col + e.tokenWidth(k - 1);
+                if (!last or (mode == .left_with_last_line and (s.column_limit == 0 or row_end + 2 <= s.column_limit))) {
+                    column = @max(column, row_end + 2);
+                }
+            }
+            k = l.first + 1;
+            while (k < eod) : (k += 1) {
+                if (!e.rowStart(k)) continue;
+                const row_end = e.toks[k - 1].col + e.tokenWidth(k - 1);
+                e.toks[k].esc = if (mode == .dont_align or row_end + 1 > column) 1 else @max(1, column - row_end - 1);
+            }
+        }
+    }
+
     fn rowStart(e: *const Engine, k: u32) bool {
         return e.kind(k) != .eod and (e.toks[k].nl > 0 or e.isFirstOfLine(k));
     }
@@ -2620,6 +2678,7 @@ const Engine = struct {
     }
 
     fn firstLineWidth(e: *const Engine, k: u32) u32 {
+        if (e.toks[k].pieces) |p| return textWidth(p[0]);
         const s = e.text(k);
         const line = if (std.mem.indexOfScalar(u8, s, '\n')) |n| s[0..n] else s;
         // A line comment's trailing whitespace is not printed.
@@ -2727,7 +2786,15 @@ const Engine = struct {
                 col += t.sp;
             }
             switch (t.t.kind) {
-                .line_comment => try e.printLineComment(&out, s),
+                .line_comment => if (t.pieces) |pieces| {
+                    for (pieces, 0..) |p, i| {
+                        if (i > 0) {
+                            try out.append(e.arena, '\n');
+                            try e.appendIndent(&out, t.level, t.col, 0);
+                        }
+                        try out.appendSlice(e.arena, p);
+                    }
+                } else try e.printLineComment(&out, s),
                 .block_comment => try e.printBlockComment(&out, s, t.t.col, col),
                 // Tokens can span lines (`\` continuations in #pragma text,
                 // strings): line endings are restored below.
