@@ -245,6 +245,9 @@ proposal; with exact tags only it would be `#v0.1.3`.)
 
 ## Comparison
 
+[005](005-existing-c-libraries.md) surveys existing C libraries that mc
+could adopt instead, with license checks and hands-on TinyCC results.
+
 - **Zig std:** ships with the compiler, explicit allocators everywhere,
   error unions, no hidden allocation. `std` copies the allocator discipline
   and "errors are values"; it does not copy lockstep shipping, because C has
