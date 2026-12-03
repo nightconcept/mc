@@ -120,21 +120,25 @@ fn run(init: std.process.Init) !u8 {
     }
 
     if (eql(sub, "lint")) {
-        if (unknownFlag(rest, &.{ "--syntax-only", "--list-checks" })) |a| return help.usageError(io, "lint", "unknown flag '{s}'", .{a});
+        if (unknownFlag(rest, &.{ "--syntax-only", "--list-checks", "--fix" })) |a| return help.usageError(io, "lint", "unknown flag '{s}'", .{a});
         var syntax_only = false;
         var list_checks = false;
+        var fix = false;
         var files: std.ArrayList([]const u8) = .empty;
         for (rest) |arg| {
             if (eql(arg, "--syntax-only")) {
                 syntax_only = true;
             } else if (eql(arg, "--list-checks")) {
                 list_checks = true;
+            } else if (eql(arg, "--fix")) {
+                fix = true;
             } else {
                 try files.append(arena, arg);
             }
         }
         const project_root = try findProjectRoot(io, arena);
         if (list_checks) {
+            if (fix) return help.usageError(io, "lint", "--fix and --list-checks can't be combined", .{});
             if (files.items.len > 1) return help.usageError(io, "lint", "--list-checks takes at most one file", .{});
             return lint_pkg.listChecks(io, arena, project_root, if (files.items.len == 1) files.items[0] else null);
         }
@@ -165,6 +169,7 @@ fn run(init: std.process.Init) !u8 {
             .environ_map = init.environ_map,
             .compiler = .{ .ctx = &compiler, .compile = LintCompiler.compile },
             .syntax_only = syntax_only,
+            .fix = fix,
             .compile_db = if (lint_pkg.engineFromEnv(init.environ_map) == .clang_tidy)
                 try lintCompileDb(arena, io, init.environ_map, project_root, files.items)
             else

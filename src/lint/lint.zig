@@ -18,11 +18,14 @@ pub const rules = @import("rules.zig");
 pub const engine = @import("engine.zig");
 pub const nolint = @import("nolint.zig");
 pub const source = @import("source.zig");
+pub const fix = @import("fix.zig");
 
 pub const Finding = engine.Finding;
 pub const CompileDiag = engine.CompileDiag;
 pub const Compiled = engine.Compiled;
 pub const LineRange = engine.LineRange;
+pub const Fix = fix.Fix;
+pub const Edit = fix.Edit;
 
 /// Compiles one file for its diagnostics (tcc, provided by the CLI: the
 /// lint package does not link libtcc itself).
@@ -54,6 +57,8 @@ pub const RunArgs = struct {
     syntax_only: bool = false,
     /// The project's compile flags, for clang-tidy (`MC_LINT_ENGINE`).
     compile_db: ?compdb.CompileDb = null,
+    /// Apply the fixes of the reported findings in place (`--fix`).
+    fix: bool = false,
 };
 
 /// Entry point called by mc.zig for `mc lint`. Returns the exit code: 0
@@ -74,6 +79,8 @@ pub fn run(ra: RunArgs) !u8 {
     var errors: u32 = 0;
     var suppressed: u32 = 0;
     var failed = false;
+    var fixes_suggested: u32 = 0;
+    var fixes_applied: u32 = 0;
     for (ra.files) |path| {
         var file_arena: std.heap.ArenaAllocator = .init(arena);
         defer file_arena.deinit();
@@ -88,12 +95,46 @@ pub fn run(ra: RunArgs) !u8 {
         try noteUnknownChecks(&cfg, &msgs);
         const compiled: Compiled = if (ra.compiler) |c| try c.compile(c.ctx, fa, path, text) else .{};
         const r = try engine.lintTextWith(fa, path, text, &cfg, compiled, !ra.syntax_only);
-        for (r.findings) |f| {
+        const compile_error = for (r.findings) |f| {
+            if (std.mem.eql(u8, f.check, "clang-diagnostic-error")) break true;
+        } else false;
+        const plan: ?FixPlan = if (ra.fix and !compile_error) try planFixes(fa, r) else null;
+        for (r.findings, 0..) |f, k| {
             try printFinding(out, path, r, f);
+            if (plan) |p| if (p.state[k] != .none) {
+                const lc = engine.lineCol(r, f.offset);
+                try out.print("{s}:{d}:{d}: note: {s}\n", .{ path, lc[0], lc[1], switch (p.state[k]) {
+                    .applied => "FIX-IT applied suggested code changes",
+                    else => "this fix will not be applied because it overlaps with another fix",
+                } });
+            };
             if (f.severity == .@"error") errors += 1 else warnings += 1;
         }
         suppressed += r.suppressed;
         try out.flush();
+        if (ra.fix and compile_error) {
+            try err.print("mc lint: {s}: found compile errors; fixes were not applied\n", .{path});
+        }
+        const p = plan orelse continue;
+        fixes_suggested += p.suggested;
+        if (p.applied == 0) continue;
+        // The fixed file must still compile before it replaces the original.
+        const broken: ?CompileDiag = if (ra.compiler) |c| blk: {
+            const again = try c.compile(c.ctx, fa, path, p.text);
+            for (again.diags) |d| if (d.severity == .@"error") break :blk d;
+            break :blk null;
+        } else null;
+        if (broken) |d| {
+            try err.print("mc lint: {s}: fixes not applied: the fixed file does not compile (line {d}: {s})\n", .{ path, d.line + 1, d.message });
+            failed = true;
+            continue;
+        }
+        std.Io.Dir.cwd().writeFile(ra.io, .{ .sub_path = path, .data = p.text }) catch |e| {
+            try err.print("mc lint: cannot write {s}: {s}\n", .{ path, @errorName(e) });
+            failed = true;
+            continue;
+        };
+        fixes_applied += p.applied;
     }
     try out.flush();
     for (msgs.notes.items) |n| try err.print("mc lint: note: {s}\n", .{n});
@@ -104,8 +145,45 @@ pub fn run(ra: RunArgs) !u8 {
     }
     // clang-tidy says "warnings" even for one.
     if (suppressed > 0) try err.print("Suppressed {d} warnings ({d} NOLINT).\n", .{ suppressed, suppressed });
+    if (ra.fix and fixes_suggested > 0) try err.print("mc lint: applied {d} of {d} suggested fixes.\n", .{ fixes_applied, fixes_suggested });
     try err.flush();
     return if (errors > 0 or failed) 1 else 0;
+}
+
+/// What `--fix` does with one file's findings.
+pub const FixPlan = struct {
+    /// Per finding: no automatic fix, applied, or left out because it
+    /// overlaps the fix of an earlier finding.
+    state: []const State,
+    /// The file with the applied fixes.
+    text: []const u8,
+    suggested: u32,
+    applied: u32,
+
+    pub const State = enum { none, applied, overlaps };
+};
+
+/// The automatic fix (`Fix.auto`) of each finding, applied in source
+/// order unless it overlaps one before it, as clang-tidy's `--fix` does.
+pub fn planFixes(arena: std.mem.Allocator, r: engine.Result) !FixPlan {
+    const state = try arena.alloc(FixPlan.State, r.findings.len);
+    var edits: std.ArrayList([]const Edit) = .empty;
+    var owner: std.ArrayList(usize) = .empty;
+    for (r.findings, state, 0..) |f, *st, k| {
+        st.* = .none;
+        const auto = autoFix(f) orelse continue;
+        try edits.append(arena, auto.edits);
+        try owner.append(arena, k);
+    }
+    const applied = try fix.apply(arena, r.text, edits.items);
+    for (owner.items, applied.taken) |k, t| state[k] = if (t) .applied else .overlaps;
+    return .{ .state = state, .text = applied.text, .suggested = @intCast(edits.items.len), .applied = applied.count };
+}
+
+/// The fix `mc lint --fix` applies for `f`, if any.
+pub fn autoFix(f: Finding) ?Fix {
+    for (f.fixes) |x| if (x.auto) return x;
+    return null;
 }
 
 /// Checks named outright (no `*`) in the configuration that mc does not
@@ -221,6 +299,7 @@ fn runClangTidy(ra: RunArgs) !u8 {
         try argv.append(alloc, try std.fmt.allocPrint(alloc, "--header-filter={s}", .{cfg.header_filter_regex orelse ""}));
         if (cfg.exclude_header_filter_regex) |x| try argv.append(alloc, try std.fmt.allocPrint(alloc, "--exclude-header-filter={s}", .{x}));
         if (cfg.system_headers) try argv.append(alloc, "--system-headers");
+        if (ra.fix) try argv.append(alloc, "--fix");
         if (db_dir) |d| try argv.append(alloc, try std.fmt.allocPrint(alloc, "-p={s}", .{d})) else try argv.append(alloc, "--");
         var child = try std.process.spawn(ra.io, .{ .argv = argv.items, .stdout = .inherit, .stderr = .inherit });
         const term = try child.wait(ra.io);
@@ -300,4 +379,5 @@ test {
     _ = engine;
     _ = nolint;
     _ = source;
+    _ = fix;
 }
