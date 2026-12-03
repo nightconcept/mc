@@ -216,6 +216,8 @@ const Engine = struct {
     /// Parser cursor.
     i: u32 = 0,
     pp_depth: u32 = 0,
+    /// Blocks (`{`) the parser is inside.
+    open_blocks: u32 = 0,
     overflow: u32 = 0,
     pointer_alignment: style_mod.PointerAlign = .right,
 
@@ -501,7 +503,9 @@ const Engine = struct {
         const inner: u32 = if (bk == .extern_c and !indent_extern) level else level + 1;
         const bidx = e.blocks.items.len;
         try e.blocks.append(e.arena, .{ .kind = bk, .open_line = open_line, .header_line = header_line });
+        e.open_blocks += 1;
         try e.blockBody(inner, ctx);
+        e.open_blocks -= 1;
         e.flushPending(inner);
         if (e.isP(e.i, "}")) {
             e.toks[e.i].role = .block_rbrace;
@@ -944,7 +948,14 @@ const Engine = struct {
                 const p = e.text(k);
                 if (p.len == 1) switch (p[0]) {
                     '(', '[' => depth += 1,
-                    ')', ']' => depth -|= 1,
+                    ')', ']' => {
+                        depth -|= 1;
+                        if (depth == 0 and p[0] == ')' and e.knrParameterDeclAfter(start, k)) {
+                            e.i = k + 1;
+                            _ = try e.finishLine(start, level, ctx);
+                            return;
+                        }
+                    },
                     ';' => if (depth == 0) {
                         e.i += 1;
                         _ = try e.finishLine(start, level, ctx);
@@ -974,6 +985,40 @@ const Engine = struct {
             e.i += 1;
         }
         if (e.i > start) _ = try e.finishLine(start, level, ctx);
+    }
+
+    /// At file level, a `)` followed by what looks like a K&R parameter
+    /// declaration (`int f(a, b)` then `int a;`) ends the line, as
+    /// clang-format's isC78ParameterDecl decides: a function name after a
+    /// type word or `*`, a parameter list ending in a plain name, then a type
+    /// word and `*` or a name.
+    fn knrParameterDeclAfter(e: *const Engine, start: u32, close: u32) bool {
+        if (e.open_blocks > 0 or e.in_macro or !e.isP(close, ")")) return false;
+        const open = e.matchingOpen(start, close) orelse return false;
+        // The function name, after `*` or a type word.
+        const name = e.prevCode(start, open) orelse return false;
+        if (e.kind(name) != .ident or isKeyword(e.text(name))) return false;
+        const before_name = e.prevCode(start, name) orelse return false;
+        if (!e.isP(before_name, "*") and !isC78Type(e, before_name)) return false;
+        const last = e.prevCode(start, close) orelse return false;
+        if (e.kind(last) != .ident or isKeyword(e.text(last))) return false;
+        const before = e.prevCode(start, last) orelse return false;
+        if (!e.isP(before, "(") and !e.isP(before, ",")) return false;
+        const t = e.nextCode(close + 1);
+        if (e.isEnd(t)) return false;
+        if (!isC78Type(e, t) and !e.isW(t, "register") and !e.isW(t, "struct") and !e.isW(t, "union")) return false;
+        const n = e.nextCode(t + 1);
+        if (e.isEnd(n)) return false;
+        return e.isP(n, "*") or e.kind(n) == .ident;
+    }
+
+    fn isC78Type(e: *const Engine, k: u32) bool {
+        if (e.kind(k) != .ident) return false;
+        const w = e.text(k);
+        if (!isKeyword(w)) return true;
+        const types = [_][]const u8{ "char", "short", "int", "long", "unsigned", "float", "double" };
+        for (types) |ty| if (eql(w, ty)) return true;
+        return false;
     }
 
     fn continueVerbatim(e: *Engine, start: u32, level: u32, ctx: Ctx, depth0: u32) Error!void {

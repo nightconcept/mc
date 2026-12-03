@@ -1563,3 +1563,27 @@ test "pointer parameters after macro types" {
         \\
     );
 }
+
+test "K&R parameter declarations end the line" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(a, b)
+        \\int a;
+        \\char *b;
+        \\{
+        \\return a;
+        \\}
+        \\X2 chain4(two,o,p,q)
+        \\X3 chain4(o,two,p,q)
+        \\
+    ,
+        \\int f(a, b)
+        \\int a;
+        \\char *b;
+        \\{
+        \\  return a;
+        \\}
+        \\X2 chain4(two, o, p, q)
+        \\X3 chain4(o, two, p, q)
+        \\
+    );
+}
