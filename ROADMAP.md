@@ -65,7 +65,8 @@ bridge (`mc lsp --clangd`) has been removed.
       failing function blanked), token-narrowed error ranges.
 - [x] Formatting/range formatting (native formatter; clang-format only via `MC_FMT_ENGINE`)
       and quick fixes (add missing project `#include`, insert missing `;`).
-- [ ] Lint fix-its as quick-fix code actions and `mc lint --fix`.
+- [x] Lint fix-its as quick-fix code actions (plus `source.fixAll.mc-lint`)
+      and `mc lint --fix`; fixed files are re-compiled before writing.
 
 ### VS Code extension
 - [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
@@ -185,7 +186,7 @@ bridge (`mc lsp --clangd`) has been removed.
       so the fork currently makes them a compile error there. Implement TLV
       in the fork's arm64 code generator and Mach-O writer.
 
-- [ ] Native `mc lint` phases 2+ (macro-aware checks, fix-its, type-aware
+- [ ] Native `mc lint` phases 2+ (macro-aware checks, type-aware
       checks) — see [plan 003](docs/exec-plans/active/003-native-lint.md).
       Phase 1 is done: native checks named after clang-tidy's, `.clang-tidy`
       with `[lint]` overriding per key, findings in `mc lsp`.

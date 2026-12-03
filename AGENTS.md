@@ -75,12 +75,12 @@ One line per completed `docs/TASKS.md` item, most recent first. Prune old
 entries to keep this file ≤100 lines; the detailed record lives in
 `docs/TASKS.md`.
 
+- Added lint fix-its: `mc lint --fix` and LSP quick fixes/fix-all for macro-parentheses, braces-around-statements, else-after-return, suspicious-string-compare, suspicious-semicolon, duplicate-include and parentheses; token-identical to clang-tidy's fixes in most cases, re-compiled before writing.
 - Replaced TinyCC's `bcheck.o` (-b) with a clean-room first-party bounds checker (fixes signal()/SIG_IGN crashes, invalid free, calloc overflow, never-fatal modes; MC_BOUNDS_* aliases; 5 more legacy -b tests on Windows, 2 on Linux); independent review clean.
 - Native `mc fmt` phase 2: macro bodies, continued directives, #pragma, comment levels, AlignConsecutiveAssignments/Declarations, string-literal chains; no-break-subset identity vs clang-format 22 rose from 60-79% to 86-92%; one YAML parser shared by fmt and lint.
 - Replaced TinyCC's `bt-exe.o` (-bt backtraces) with a clean-room first-party engine (stabs/DWARF, stack-overflow backtraces, Windows only 0xC… exceptions fatal, no assert deadlock on Linux); independent review clean; record in docs/cleanroom/bounds-backtrace.
 - Added native `mc lint` (phase 1): checks named after clang-tidy's (precision 89-100% vs clang-tidy 22), `.clang-tidy` with `[lint]` overriding per key, NOLINT, findings published by `mc lsp`; shared C parser moved to src/cparse.
 - Fixed mc output overwriting earlier text when stdout/stderr is redirected to a file: all terminal I/O goes through the new streaming `stdio` module, enforced by a source check.
-- Brought `mc lsp` and the CLI along with the TinyCC update: one keyword list checked against tcctok.h (typeof_unqual, typeof/_Atomic locals), narrowed read-only/conversion diagnostics, and a thread-local note for `mc run`/`mc test`.
 
 ## Engineering Standards
 
