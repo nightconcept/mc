@@ -63,7 +63,7 @@ bridge (`mc lsp --clangd`) has been removed.
 - [x] Phase 5b (part 2) — inactive `#if` regions greyed out (probe through
       tcc's own preprocessor), up to 5 errors per check (re-compiles with the
       failing function blanked), token-narrowed error ranges.
-- [x] Formatting/range formatting (clang-format behind a swappable backend)
+- [x] Formatting/range formatting (native formatter; clang-format only via `MC_FMT_ENGINE`)
       and quick fixes (add missing project `#include`, insert missing `;`).
 - [ ] Phase 5b (rest) — lint fix-its as code actions (after native lint),
       type-aware member lookup, errors outside
@@ -176,9 +176,5 @@ bridge (`mc lsp --clangd`) has been removed.
       with `[lint]` overriding per key, findings in `mc lsp`.
 - Sign Mach-O output in-process instead of shelling out to `codesign`
   (tcc's `CONFIG_CODESIGN`), so macOS builds need no external tool.
-- Drop external clang-format/clang-tidy so `mc fmt` and `mc lint` work from
-  the single executable.
-- `mc lsp` parity features: rename, references, semantic tokens,
-  signature help.
 - Neovim/Helix/Zed configuration docs for `mc lsp`.
 - Cross-compilation targets from `mc.toml`.
