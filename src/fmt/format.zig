@@ -189,8 +189,8 @@ fn runNative(io: std.Io, project_root: []const u8, paths: []const []const u8, ch
         try stderr.writeAll(" (MC_FMT_ENGINE=clang-format uses clang-format instead)\n");
     }
     if (overflow_lines > 0) {
-        try stderr.print("mc fmt: note: {d} line(s) in {d} file(s) exceed ColumnLimit and keep their line breaks " ++
-            "(the native formatter does not break long lines yet)\n", .{ overflow_lines, overflow_files });
+        try stderr.print("mc fmt: note: {d} line(s) in {d} file(s) exceed ColumnLimit: they could not be broken " ++
+            "to fit (long tokens, or lines the native formatter keeps as written)\n", .{ overflow_lines, overflow_files });
     }
     try stderr.flush();
     return status;

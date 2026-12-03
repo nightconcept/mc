@@ -393,6 +393,21 @@ test "format: the native formatter formats a buffer and a line range" {
     try std.testing.expectEqualStrings("int f(void){\nint x=1;\n    int y = 2;\nreturn x+y;\n}\n", ranged.formatted);
 }
 
+test "format: a line range breaks its long lines and leaves the others" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const call = "compute_the_first_value(first_argument_value, second_argument_value, third_argument_value, fourth_argument_value);\n";
+    const text = try std.mem.concat(arena, u8, &.{ "int f(void){\nint x=", call, "int y=", call, "return x+y;\n}\n" });
+    const ranged = try format(.native, arena, std.testing.io, .{ .text = text, .path = "mc-no-such-dir/x.c", .project_root = "mc-no-such-dir", .lines = .{ 3, 3 } });
+    const want = try std.mem.concat(arena, u8, &.{
+        "int f(void){\nint x=",                                                                                     call,
+        "    int y = compute_the_first_value(first_argument_value, second_argument_value, third_argument_value,\n", "                                    fourth_argument_value);\n",
+        "return x+y;\n}\n",
+    });
+    try std.testing.expectEqualStrings(want, ranged.formatted);
+}
+
 test "format: a tool that can't be started is a failure, not an error" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

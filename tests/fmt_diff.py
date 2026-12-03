@@ -20,9 +20,9 @@ Needs build/mc and clang-format (PATH or .tools/).
 
 The "no-break" subset is the files that need no line breaking: clang-format
 gives the same output with the config's ColumnLimit and with ColumnLimit
-raised to 10000 (ignoring the padding before a macro's `\\`). The native
-engine does not break long lines yet (plan 002 phase 3), so this subset is
-what phase 2 measures. Every native output is also formatted a second time:
+raised to 10000 (ignoring the padding before a macro's `\\`). It measures
+the engine without its line breaker (plan 002 phase 2); the full corpus
+measures the breaker too (phase 3). Every native output is also formatted a second time:
 files that change again are reported as not idempotent.
 
 clang-format's outputs are cached in tests/.cache/fmt-oracle, keyed by the
