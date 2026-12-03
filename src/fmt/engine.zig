@@ -851,6 +851,9 @@ const Engine = struct {
             if (e.isP(j, "(")) {
                 if (depth == 0) return null;
                 depth -= 1;
+                // `struct S f(...) {` is a function returning a struct.
+                if (depth == 0 and j > start and e.kind(j - 1) == .ident and !e.isW(j - 1, "__attribute__") and
+                    !e.isW(j - 1, "__declspec") and !e.isW(j - 1, "_Alignas") and !e.isW(j - 1, "alignas")) return null;
                 continue;
             }
             if (depth > 0) continue;
