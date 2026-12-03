@@ -1678,3 +1678,26 @@ test "casts and calling convention function pointers" {
         \\
     );
 }
+
+test "inline asm operand lists break before every colon" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f() {
+        \\  __asm__("x" : "=r" (a) : "0" (b), "r"(c));
+        \\  asm volatile("bswapl %0 ; bswapl %1 ; xchgl %0,%1 more more" : "=r"(v.s.a), "=r"(v.s.b) : "0"(v.s.a), "1"(v.s.b));
+        \\  __asm__ __volatile__("mov %0, %1" : [out] "=r"(x) : [in] "r"(y) : "memory", "cc", "more", "clobbers");
+        \\}
+        \\
+    ,
+        \\void f() {
+        \\  __asm__("x" : "=r"(a) : "0"(b), "r"(c));
+        \\  asm volatile("bswapl %0 ; bswapl %1 ; xchgl %0,%1 more more"
+        \\               : "=r"(v.s.a), "=r"(v.s.b)
+        \\               : "0"(v.s.a), "1"(v.s.b));
+        \\  __asm__ __volatile__("mov %0, %1"
+        \\                       : [out] "=r"(x)
+        \\                       : [in] "r"(y)
+        \\                       : "memory", "cc", "more", "clobbers");
+        \\}
+        \\
+    );
+}

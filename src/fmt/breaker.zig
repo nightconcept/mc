@@ -59,6 +59,7 @@ pub const Role = enum(u8) {
     case_colon,
     label_colon,
     bitfield_colon,
+    asm_colon,
     ctrl_lparen,
     call_lparen,
     decl_lparen,
@@ -82,6 +83,7 @@ const Type = enum(u8) {
     bitfield_colon,
     case_colon,
     label_colon,
+    asm_colon,
 };
 
 const BlockKind = enum(u8) { unknown, block, braced };
@@ -385,6 +387,7 @@ fn annotate(l: *Line) Error!void {
             .case_colon => .case_colon,
             .label_colon => .label_colon,
             .bitfield_colon => .bitfield_colon,
+            .asm_colon => .asm_colon,
             else => .unknown,
         };
         if (t.role == .block_lbrace) t.block = .block;
@@ -527,7 +530,7 @@ fn currentPrecedence(l: *const Line) i32 {
     if (l.cur >= l.n()) return -1;
     const t = l.toks[l.cur];
     if (t.typ == .conditional) return prec.conditional;
-    if (t.isP(";")) return 0;
+    if (t.isP(";") or t.typ == .asm_colon) return 0;
     if (t.typ == .binary or t.isP(",")) return t.precedence();
     if (t.isP(".") or t.isP("->")) return prec.arrow_and_period;
     return -1;
@@ -725,7 +728,7 @@ fn canBreakBefore(l: *const Line, k: u32) bool {
     if (left.isP("?") and right.isP(":")) return false;
     if (right.typ == .conditional) return s.break_before_ternary_operators;
     if (left.typ == .conditional) return !s.break_before_ternary_operators;
-    if (right.isP(":") and right.typ != .bitfield_colon) return false;
+    if (right.isP(":") and right.typ != .bitfield_colon and right.typ != .asm_colon) return false;
     if (left.isW("__attribute__") and right.isP("(")) return false;
     if (right.typ == .binary and s.break_before_binary_operators != .none and
         (s.break_before_binary_operators == .all or right.precedence() != prec.assignment)) return true;
@@ -1119,6 +1122,8 @@ const Indenter = struct {
         const prev = t[k - 1];
         const cs = st.topC();
         if (cur.must) return true;
+        // BreakBeforeInlineASMColon: OnlyMultiline.
+        if (cur.typ == .asm_colon and s.column_limit > 0) return true;
         if (cs.break_before_closing_brace and (ind.l.closesBlockOrBlockTypeList(k) or (cur.isP("}") and cur.match != none and blockIndentedInitRBrace(ind.l, k)))) return true;
         if (cs.break_before_closing_paren and cur.isP(")")) return true;
         if ((startsNextParameter(ind.l, k) or prev.isP(";") or

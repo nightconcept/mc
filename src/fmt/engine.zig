@@ -69,6 +69,8 @@ const Role = enum(u8) {
     case_colon,
     label_colon,
     bitfield_colon,
+    /// `:` between the operand lists of a statement starting with `asm`.
+    asm_colon,
 };
 
 const Tok = struct {
@@ -1264,6 +1266,8 @@ const Engine = struct {
                 if (ternary > 0) {
                     ternary -= 1;
                     t.role = .ternary_colon;
+                } else if (isAsmWord(e.text(e.nextCode(first)))) {
+                    t.role = .asm_colon;
                 } else if (ctx == .record) {
                     t.role = .bitfield_colon;
                 } else t.role = .binary;
@@ -1768,6 +1772,9 @@ const Engine = struct {
             while (j > 0 and e.isP(j - 1, ":") and e.origSpace(j) == 0) : (j -= 1) n += 1;
             if (n % 2 == 0) return 0;
         }
+        if (C.role == .asm_colon or P.role == .asm_colon) return 1;
+        // `"r"(x)`: an asm operand.
+        if (ck == .punct and eql(c, "(") and pk == .string) return 0;
         if (C.role == .assign) return if (s.space_before_assignment_operators) 1 else 0;
         if (C.role == .binary or C.role == .ternary_q or C.role == .ternary_colon) return 1;
         if (P.role == .binary or P.role == .assign or P.role == .ternary_q or P.role == .ternary_colon) return 1;
@@ -2180,6 +2187,7 @@ const Engine = struct {
                 .case_colon => .case_colon,
                 .label_colon => .label_colon,
                 .bitfield_colon => .bitfield_colon,
+                .asm_colon => .asm_colon,
                 .ctrl_lparen => .ctrl_lparen,
                 .call_lparen => .call_lparen,
                 .decl_lparen => .decl_lparen,
@@ -3261,6 +3269,10 @@ fn isClangTypeName(w: []const u8) bool {
     };
     for (names) |n| if (std.mem.eql(u8, w, n)) return true;
     return false;
+}
+
+fn isAsmWord(w: []const u8) bool {
+    return std.mem.eql(u8, w, "asm") or std.mem.eql(u8, w, "__asm__") or std.mem.eql(u8, w, "__asm");
 }
 
 /// Words that name or qualify a type.
