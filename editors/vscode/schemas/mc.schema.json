@@ -168,7 +168,7 @@
         "column_limit": {
           "type": "integer",
           "minimum": 0,
-          "description": "Line width (mc default 120). Long lines are not broken yet."
+          "description": "Line width (mc default 120). Longer lines are broken; 0 keeps the author's line breaks."
         },
         "indent_width": {
           "type": "integer",
@@ -510,6 +510,130 @@
         },
         "disable_format": {
           "type": "boolean"
+        },
+        "align_after_open_bracket": {
+          "type": "string",
+          "enum": [
+            "align",
+            "dont_align",
+            "always_break",
+            "block_indent"
+          ]
+        },
+        "align_operands": {
+          "type": "string",
+          "enum": [
+            "dont_align",
+            "align",
+            "align_after_operator"
+          ]
+        },
+        "bin_pack_arguments": {
+          "type": "boolean"
+        },
+        "bin_pack_parameters": {
+          "type": "string",
+          "enum": [
+            "bin_pack",
+            "one_per_line",
+            "always_one_per_line"
+          ]
+        },
+        "allow_all_arguments_on_next_line": {
+          "type": "boolean"
+        },
+        "allow_all_parameters_of_declaration_on_next_line": {
+          "type": "boolean"
+        },
+        "break_before_binary_operators": {
+          "type": "string",
+          "enum": [
+            "none",
+            "non_assignment",
+            "all"
+          ]
+        },
+        "break_before_ternary_operators": {
+          "type": "boolean"
+        },
+        "break_after_return_type": {
+          "type": "string",
+          "enum": [
+            "none",
+            "automatic",
+            "exceptshortype",
+            "all",
+            "top_level",
+            "all_definitions",
+            "top_level_definitions"
+          ]
+        },
+        "break_string_literals": {
+          "type": "boolean"
+        },
+        "reflow_comments": {
+          "anyOf": [{ "type": "boolean" }, { "type": "string", "enum": ["never", "indent_only", "always"] }]
+        },
+        "cpp11_braced_list_style": {
+          "type": "boolean"
+        },
+        "braced_initializer_indent_width": {
+          "type": "integer"
+        },
+        "indent_wrapped_function_names": {
+          "type": "boolean"
+        },
+        "always_break_before_multiline_strings": {
+          "type": "boolean"
+        },
+        "penalty_break_assignment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_before_first_call_parameter": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_before_member_access": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_comment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_first_less_less": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_open_parenthesis": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_scope_resolution": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_string": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_break_template_declaration": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_excess_character": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Line-breaking cost per character past column_limit; the other penalty_* keys weigh the kinds of break (see clang-format's Penalty* options)."
+        },
+        "penalty_indented_whitespace": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "penalty_return_type_on_its_own_line": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {

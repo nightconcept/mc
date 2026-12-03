@@ -107,9 +107,10 @@ below) and ignores them; it never fails because of the style.
 | Status | Options |
 |---|---|
 | Supported | `IndentWidth`, `TabWidth`, `UseTab` (all modes), `ContinuationIndentWidth`, `BreakBeforeBraces` (Attach, Linux, Mozilla, Stroustrup, Allman, Whitesmiths, GNU, WebKit, Custom) with `BraceWrapping` (`AfterCaseLabel`, `AfterControlStatement`, `AfterEnum`, `AfterExternBlock`, `AfterFunction`, `AfterStruct`, `AfterUnion`, `BeforeElse`, `BeforeWhile`, `SplitEmptyFunction`, `SplitEmptyRecord`), `PointerAlignment`, `DerivePointerAlignment`, `SpaceBeforeParens` (+ `SpaceBeforeParensOptions`), `SpacesInParens`/`SpacesInParentheses`, `SpacesInCStyleCastParentheses`, `SpaceInEmptyParentheses`, `SpacesInSquareBrackets`, `SpaceAfterCStyleCast`, `SpaceAfterLogicalNot`, `SpaceBeforeAssignmentOperators`, `SpaceBeforeCaseColon`, `SpaceBeforeSquareBrackets`, `SpaceInEmptyBraces`/`SpaceInEmptyBlock`, `SpacesBeforeTrailingComments`, `SpacesInLineCommentPrefix`, `BitFieldColonSpacing`, `Cpp11BracedListStyle`, `IndentCaseLabels`, `IndentGotoLabels`, `IndentPPDirectives`, `PPIndentWidth`, `IndentExternBlock`, `AllowShortFunctionsOnASingleLine`, `AllowShortIfStatementsOnASingleLine`, `AllowShortLoopsOnASingleLine`, `AllowShortBlocksOnASingleLine`, `AllowShortCaseLabelsOnASingleLine`, `AllowShortEnumsOnASingleLine`, `AlignConsecutiveMacros`, `AlignConsecutiveAssignments`/`AlignConsecutiveDeclarations` (with `AcrossEmptyLines`/`AcrossComments`, on one-row statements), `AlignTrailingComments`, `AlignEscapedNewlines`, `BreakAdjacentStringLiterals`, `SortIncludes`, `IncludeBlocks` (Preserve, Merge, Regroup with the preset's categories), `MaxEmptyLinesToKeep`, `KeepEmptyLines` (and the older `KeepEmptyLinesAtTheStartOfBlocks`, `KeepEmptyLinesAtEOF`), `InsertNewlineAtEOF`, `LineEnding`, `DisableFormat` |
-| Partial | `ColumnLimit`: used to decide whether short blocks, functions, enums and statements fit on one line, and for `AlignEscapedNewlines`; long lines are **not broken** yet (they keep the author's line breaks, re-indented, and `mc fmt` says how many lines exceed the limit). `AlignAfterOpenBracket`: used for the arguments after a broken string literal chain and braced lists with a trailing comma; otherwise, like `BinPackArguments`/`Parameters`, `BreakAfterReturnType`, `ReflowComments`, `AlwaysBreakBeforeMultilineStrings` and the `AlignConsecutive*` options' `AlignCompound`/`PadOperators`, accepted and taking effect only with line breaking (plan 002 phase 3). |
+| Line breaking | `ColumnLimit` (lines that do not fit are broken by a penalty-based line breaker modelled on clang-format's; with `0`, the author's breaks are kept where a break is allowed), `ContinuationIndentWidth`, `AlignAfterOpenBracket`, `AlignOperands`, `BinPackArguments`, `BinPackParameters`, `AllowAllArgumentsOnNextLine`, `AllowAllParametersOfDeclarationOnNextLine`, `BreakBeforeBinaryOperators`, `BreakBeforeTernaryOperators`, `BreakAfterReturnType` (and the older `AlwaysBreakAfterReturnType`/`AlwaysBreakAfterDefinitionReturnType`), `IndentWrappedFunctionNames`, `BracedInitializerIndentWidth`, `Cpp11BracedListStyle`, `BreakStringLiterals` (not inside directives or `#define` bodies), `ReflowComments` (line comments past the limit are split; see below), `AlwaysBreakBeforeMultilineStrings`, `PenaltyBreakAssignment`, `PenaltyBreakBeforeFirstCallParameter`, `PenaltyBreakBeforeMemberAccess`, `PenaltyBreakComment`, `PenaltyBreakFirstLessLess`, `PenaltyBreakOpenParenthesis`, `PenaltyBreakScopeResolution`, `PenaltyBreakString`, `PenaltyBreakTemplateDeclaration`, `PenaltyExcessCharacter`, `PenaltyIndentedWhitespace`, `PenaltyReturnTypeOnItsOwnLine` |
+| Partial | `AlignConsecutive*`: `AlignCompound`/`PadOperators` are accepted without effect, and statements broken over several rows are not aligned. `ReflowComments`: line comments are split but not re-joined with the next line of their section, and block comments are kept as written. A line the breaker gives up on (very deep nesting, or a statement a directive interrupts) keeps the author's breaks, re-indented; `mc fmt` says how many lines still exceed the limit. |
 | Not supported (one note, then ignored) | `InsertBraces`, `RemoveBracesLLVM`, `RemoveParentheses`, `RemoveSemicolon`, `RemoveEmptyLinesInUnwrappedLines`, `SeparateDefinitionBlocks`, `QualifierAlignment`, `InsertTrailingCommas`, `EnumTrailingComma`, `IntegerLiteralSeparator`, `NumericLiteralCase`, `IndentCaseBlocks`, `BraceWrapping.IndentBraces`, `AlignConsecutiveBitFields`, and any key mc doesn't know |
-| No effect in C (silently ignored) | C++/ObjC/Java/JS-only options (`AccessModifierOffset`, `Namespace*`, `ObjC*`, `Java*`, ...), `Penalty*`, `IncludeCategories`/`IncludeIsMainRegex` (presets' categories are used), `Standard`, `Language` |
+| No effect in C (silently ignored) | C++/ObjC/Java/JS-only options (`AccessModifierOffset`, `Namespace*`, `ObjC*`, `Java*`, ...), `IncludeCategories`/`IncludeIsMainRegex` (presets' categories are used), `Standard`, `Language` |
 
 ## Comments, directives and verbatim regions
 
@@ -118,6 +119,11 @@ below) and ignores them; it never fails because of the style.
 - Comment text is kept. Own-line comments take the indentation of the code
   that follows; the continuation lines of a block comment move with its
   first line; `//foo` becomes `// foo` as clang-format does.
+- With `ReflowComments`, a line comment that runs past the column limit is
+  split at a blank, each piece starting with the comment's `// ` at its
+  column; the line breaker weighs that (`PenaltyBreakComment`) against
+  breaking the code before a trailing comment. Block comments keep their
+  text and line breaks.
 - Directives stay at column 0 (unless `IndentPPDirectives`); their
   arguments get the same spacing as code. A comment written at the column
   of the line after it takes that line's level (column 0 before a
@@ -127,13 +133,17 @@ below) and ignores them; it never fails because of the style.
   fits. Other directives continued with `\` are joined when they fit.
 - `#if 0` / `#if false` regions are kept as written (clang-format does not
   format unreachable code either).
+- `#if`/`#elif` conditions that do not fit are broken like expressions,
+  their `\` aligned per `AlignEscapedNewlines`.
 - A statement that a directive interrupts is formatted up to the
   directive; the rest keeps its original text.
 
 ## Safety
 
 After formatting, mc lexes the input and the output and compares the token
-streams (comment text ignoring whitespace). If they differ, the file is left
+streams (comment text ignoring whitespace; a run of line comments by its
+words, so a split comment passes; adjacent string literals by their
+concatenation, so a split literal passes). If they differ, the file is left
 unchanged and `mc fmt` reports an internal error with the location. Set
 `MC_FMT_DEBUG=1` with `--stdout` to see the rejected output.
 
