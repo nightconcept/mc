@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Native `mc fmt` line breaker (phase 3, first part): ColumnLimit with penalty search, bin-packing, return-type breaks, string and line-comment splitting, `#if` breaking; byte-identical files vs clang-format 22 rose to 67-73% (from 41-58%), still ~7x faster.
 - [x] Added lint fix-its: `mc lint --fix` and LSP quick fixes/fix-all for macro-parentheses, braces-around-statements, else-after-return, suspicious-string-compare, suspicious-semicolon, duplicate-include and parentheses; token-identical to clang-tidy's fixes in most cases, re-compiled before writing.
 - [x] Replaced TinyCC's `bcheck.o` (-b) with a clean-room first-party bounds checker (fixes signal()/SIG_IGN crashes, invalid free, calloc overflow, never-fatal modes; MC_BOUNDS_* aliases; 5 more legacy -b tests on Windows, 2 on Linux); independent review clean.
 - [x] Native `mc fmt` phase 2: macro bodies, continued directives, #pragma, comment levels, AlignConsecutiveAssignments/Declarations, string-literal chains; no-break-subset identity vs clang-format 22 rose from 60-79% to 86-92%; one YAML parser shared by fmt and lint.

@@ -102,7 +102,11 @@ bridge (`mc lsp --clangd`) has been removed.
 ### Formatter
 - [ ] Native `mc fmt` phase 3: the line breaker (ColumnLimit, penalties,
       bin-packing, joining short blocks) — see
-      [plan 002](docs/exec-plans/active/002-native-fmt.md).
+      [plan 002](docs/exec-plans/active/002-native-fmt.md). The breaker is in:
+      67-73% of corpus files byte-identical with clang-format (was 41-58%).
+      Left for the ≥95% exit: block-comment reflow and re-joining line
+      comments, cast/pointer guesses on broken lines, strings in `#define`
+      bodies, braced lists with comments.
 
 ### Shipping 0.1.0
 - [x] Consistent CLI help (`mc help <cmd>`, `-h/--help` everywhere), grouped
