@@ -1619,3 +1619,29 @@ test "block comments are re-indented, broken and reflowed" {
         \\
     );
 }
+
+test "comments after a scope end are not aligned" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f() {
+        \\  if (x) {
+        \\    y = 1;
+        \\  } /* end if */
+        \\  z = 2; /* set */
+        \\  do {
+        \\    w = 3;
+        \\  } while (w); /* loop */
+        \\}
+        \\
+    ,
+        \\void f() {
+        \\  if (x) {
+        \\    y = 1;
+        \\  } /* end if */
+        \\  z = 2; /* set */
+        \\  do {
+        \\    w = 3;
+        \\  } while (w); /* loop */
+        \\}
+        \\
+    );
+}

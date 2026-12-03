@@ -2821,7 +2821,7 @@ const Engine = struct {
             var change_max: u32 = if (s.column_limit == 0) std.math.maxInt(u32) else if (s.column_limit >= len) s.column_limit - len else change_min;
             if (e.toks[k].verbatim) change_max = change_min;
             const pk = e.prevNonEod(k);
-            const follows_rbrace_col0 = nl == 0 and pk != null and e.isP(pk.?, "}") and e.toks[pk.?].col == 0;
+            const ends_scope = nl == 0 and pk != null and e.endsScope(pk.?);
             var was_aligned = false;
             if (nl >= 1) {
                 var j = k + 1;
@@ -2832,11 +2832,12 @@ const Engine = struct {
                     was_aligned = cc == nc or cc == nc + s.indent_width;
                 }
             }
-            if (follows_rbrace_col0) {
+            if (ends_scope) {
+                // Not aligned, and not part of a sequence.
                 e.alignCommentRange(start, k, min_col);
-                min_col = change_min;
-                max_col = change_min;
-                start = k;
+                min_col = 0;
+                max_col = std.math.maxInt(u32);
+                start = k + 1;
             } else if (break_before_next or newlines > threshold or change_min > max_col or change_max < min_col or
                 (nl == 1 and !first_change and !prev_trailing) or was_aligned)
             {
@@ -2852,6 +2853,46 @@ const Engine = struct {
             newlines = 0;
         }
         e.alignCommentRange(start, e.toks.len, min_col);
+    }
+
+    /// A trailing comment after `k` documents the end of a scope: `k` is
+    /// a `}` starting its line (or ends `};`, `} while (x);`), as
+    /// clang-format's alignTrailingComments decides; such comments are not
+    /// aligned.
+    fn endsScope(e: *const Engine, k0: u32) bool {
+        var k = k0;
+        if (e.isP(k, ";")) k = e.prevCodeTok(k) orelse return false;
+        if (e.isP(k, ")")) {
+            var depth: u32 = 0;
+            var j = k + 1;
+            const open = while (j > 0) {
+                j -= 1;
+                if (e.isP(j, ")")) depth += 1;
+                if (e.isP(j, "(")) {
+                    depth -= 1;
+                    if (depth == 0) break j;
+                }
+            } else return false;
+            k = e.prevCodeTok(open) orelse return false;
+            if (e.isW(k, "while")) {
+                const p = e.prevCodeTok(k) orelse return true;
+                if (!e.isP(p, "}")) return false;
+                k = p;
+            }
+        }
+        if (!e.isP(k, "}")) return false;
+        while (k > 0 and e.isP(k - 1, "}")) k -= 1;
+        return e.toks[k].t.nl_before > 0 or k == 0;
+    }
+
+    /// The token before `k` that is not a comment or a directive end.
+    fn prevCodeTok(e: *const Engine, k: u32) ?u32 {
+        var j = k;
+        while (j > 0) {
+            j -= 1;
+            if (!e.isComment(j) and e.kind(j) != .eod) return j;
+        }
+        return null;
     }
 
     fn prevNonEod(e: *const Engine, k: u32) ?u32 {
