@@ -65,10 +65,7 @@ bridge (`mc lsp --clangd`) has been removed.
       failing function blanked), token-narrowed error ranges.
 - [x] Formatting/range formatting (native formatter; clang-format only via `MC_FMT_ENGINE`)
       and quick fixes (add missing project `#include`, insert missing `;`).
-- [ ] Phase 5b (rest) — lint fix-its as code actions (after native lint),
-      type-aware member lookup, errors outside
-      function bodies / more than one per function. See
-      [docs/lsp.md](docs/lsp.md).
+- [ ] Lint fix-its as quick-fix code actions and `mc lint --fix`.
 
 ### VS Code extension
 - [x] `editors/vscode/`: starts `mc lsp` for folders containing `mc.toml`,
@@ -100,6 +97,11 @@ bridge (`mc lsp --clangd`) has been removed.
 - [x] `mc.exe` manifest: long-path aware (needs `LongPathsEnabled=1`) and
       UTF-8 active code page (non-ASCII paths; `mc run` programs see ACP
       65001 — user to confirm that trade-off).
+
+### Formatter
+- [ ] Native `mc fmt` phase 3: the line breaker (ColumnLimit, penalties,
+      bin-packing, joining short blocks) — see
+      [plan 002](docs/exec-plans/active/002-native-fmt.md).
 
 ### Shipping 0.1.0
 - [x] Consistent CLI help (`mc help <cmd>`, `-h/--help` everywhere), grouped
@@ -136,8 +138,8 @@ bridge (`mc lsp --clangd`) has been removed.
       `MC_BOUNDS_*` aliases), same record. No TinyCC runtime code is linked
       into `-b`/`-bt` programs any more; `tccdefs.h` stays (macros only,
       LGPL §5).
-- [x] The tinycc fork's modified files carry LGPL §2(a) change notices
-      (fork-only files such as `ztcc.zig` still need a license decision).
+- [x] The tinycc fork's modified files carry LGPL §2(a) change notices;
+      its own build glue (`ztcc.zig`, scripts, bench) is MIT OR Apache-2.0.
 - [x] The `.vsix` ships generated third-party notices, checked in CI.
 
 ## 0.2.0 — packages for real: stdlib and registry
@@ -159,17 +161,21 @@ bridge (`mc lsp --clangd`) has been removed.
 
 ## Later
 
-- [ ] Thread-local variables on macOS: tcc emits ELF local-exec TLS on arm64
-      and has no Mach-O TLV descriptors (`__thread_vars`, `tlv_bootstrap`),
-      so the fork currently makes them a compile error there. Implement TLV
-      in the fork's arm64 code generator and Mach-O writer.
-
-- [ ] Native `mc fmt` phases 2-4 — see
+- [ ] Native `mc fmt` phase 4 — see
       [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 is done.
       Phase 2 (non-breaking layout: macro bodies, directives, comments,
       alignment) reaches 86-92% byte-identical with clang-format on files
       that need no line breaks (91.6% llvm, 91.7% google, 85.8% mc
       default); the remaining gaps mostly need the phase 3 line breaker.
+      Phase 3 (the line breaker, ColumnLimit) is pulled into 0.1.0 above.
+- [ ] Language server: type-aware member lookup; errors outside function
+      bodies and more than one per function (see [docs/lsp.md](docs/lsp.md)).
+
+- [ ] Thread-local variables on macOS: tcc emits ELF local-exec TLS on arm64
+      and has no Mach-O TLV descriptors (`__thread_vars`, `tlv_bootstrap`),
+      so the fork currently makes them a compile error there. Implement TLV
+      in the fork's arm64 code generator and Mach-O writer.
+
 - [ ] Native `mc lint` phases 2+ (macro-aware checks, fix-its, type-aware
       checks) — see [plan 003](docs/exec-plans/active/003-native-lint.md).
       Phase 1 is done: native checks named after clang-tidy's, `.clang-tidy`

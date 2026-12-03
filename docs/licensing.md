@@ -27,8 +27,8 @@ Audited against TinyCC commit `da44b601fa08646b3dd06a0b7aff03dcbb958de2`
 (nightconcept/tinycc `mc` branch, `build.zig.zon` hash
 `N-V-__8AAO09RgB1lnVFXGTlWdy_VkdQiv0BL2Tw733FsEqg`, VERSION `0.9.28rc`),
 zig-toml `8685923e`, and Zig 0.16.0. The current pin, commit
-`e54ac521a162765377daea449a754011a62d2225` (fork branch `dev/0.1.0`, hash
-`N-V-__8AANAIRwCJgwor8QOPYpQqHecFUMqRlyqE1-E7_Eqp`), merges upstream `mob`
+`de1a137898cfef32bfc1825aa0868d9e61ca0501` (fork branch `dev/0.1.0`, hash
+`N-V-__8AADg9RwBWnf8aL25dDvz6-UVc9_uMsIwhA95L8bDE`), merges upstream `mob`
 up to `79ba9908` (2026-12-02) and keeps the fork's own changes on top: the
 macOS include-order fix in `src/libtcc.c`, the aarch64 compare-exchange in
 `src/lib/atomic.S` taking its memory order from the success-order argument,
@@ -90,8 +90,9 @@ the fork touches but that are not part of the library get no notice:
 and `COPYING`, moved verbatim to `LICENSE` and copied to `src/COPYING`.
 Files the fork adds (`ztcc.zig`, `scripts/*.py`, `bench/**`, `justfile`,
 `mise.toml`, `lefthook.yml`, docs and CI) are not compiled into the tcc that
-mc builds and have no license headers of their own. The fork's `README.md`
-puts the whole repository under LGPL-2.1 (`LICENSE`).
+mc builds. They are original build glue, licensed MIT OR Apache-2.0 like mc
+(SPDX headers, `LICENSE-MIT`/`LICENSE-APACHE` in the fork); the fork's
+`README.md` says so and keeps TinyCC under `src/` LGPL-2.1 (`LICENSE`).
 
 ### (a) Inside the shipped `mc` binary
 
@@ -274,10 +275,6 @@ is only about the runtime pieces from table (b) that end up in your binary:
 ## Open items
 
 - **Review:** the §6(a)+(d) source-offer approach for the `mc` binary (above).
-- **Review:** files the TinyCC fork adds (`ztcc.zig`, `scripts/*.py`,
-  `bench/**`) have no license header. The fork's README puts the repository
-  under LGPL-2.1. Decide whether that build glue should say so per file or
-  be MIT OR Apache-2.0 like mc. None of it is compiled into mc.
 - glibc's `LICENSES` notices file is not included in `THIRD_PARTY_NOTICES`.
   The glibc pieces Zig links into the Linux `mc` (start files) are LGPL with
   the unlimited-link exception, so the BSD-style notices in that file should
