@@ -1157,3 +1157,363 @@ test "identifiers next to strings and empty macro arguments" {
         \\
     );
 }
+
+// Line breaking (phase 3): expected outputs are clang-format 22.1.8's.
+
+test "break call arguments" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  result = some_function_name(first_argument_value, second_argument_value, third_argument_value);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  result = some_function_name(first_argument_value, second_argument_value,
+        \\                              third_argument_value);
+        \\}
+        \\
+    );
+}
+
+test "align after open bracket off" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignAfterOpenBracket: DontAlign}",
+        \\void f(void) {
+        \\  result = some_function_name(first_argument_value, second_argument_value, third_argument_value);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  result = some_function_name(
+        \\      first_argument_value, second_argument_value, third_argument_value);
+        \\}
+        \\
+    );
+}
+
+test "bin pack arguments off" {
+    try expectFormat("{BasedOnStyle: LLVM, BinPackArguments: false}",
+        \\void f(void) {
+        \\  call(first_argument_value, second_argument_value, third_argument_value, fourth_argument);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  call(first_argument_value,
+        \\       second_argument_value,
+        \\       third_argument_value,
+        \\       fourth_argument);
+        \\}
+        \\
+    );
+}
+
+test "bin pack parameters off" {
+    try expectFormat("{BasedOnStyle: LLVM, BinPackParameters: OnePerLine}",
+        \\int function_with_many_parameters(int first_parameter, int second_parameter, int third);
+        \\
+    ,
+        \\int function_with_many_parameters(int first_parameter,
+        \\                                  int second_parameter,
+        \\                                  int third);
+        \\
+    );
+}
+
+test "break before binary operators" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakBeforeBinaryOperators: All}",
+        \\int f(void) {
+        \\  return first_operand_value + second_operand_value * third_operand_value - fourth_operand_value;
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  return first_operand_value + second_operand_value * third_operand_value
+        \\         - fourth_operand_value;
+        \\}
+        \\
+    );
+}
+
+test "binary operators break after" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(void) {
+        \\  if (first_condition_value && second_condition_value || third_condition_value && fourth_value)
+        \\    return 1;
+        \\  return 0;
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  if (first_condition_value && second_condition_value ||
+        \\      third_condition_value && fourth_value)
+        \\    return 1;
+        \\  return 0;
+        \\}
+        \\
+    );
+}
+
+test "ternary operators" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(void) {
+        \\  value = some_long_condition_expression ? first_alternative_value : second_alternative_value;
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  value = some_long_condition_expression ? first_alternative_value
+        \\                                         : second_alternative_value;
+        \\}
+        \\
+    );
+}
+
+test "ternary operators break after" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakBeforeTernaryOperators: false}",
+        \\int f(void) {
+        \\  value = some_long_condition_expression ? first_alternative_value : second_alternative_value;
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  value = some_long_condition_expression ? first_alternative_value :
+        \\                                           second_alternative_value;
+        \\}
+        \\
+    );
+}
+
+test "continuation indent width" {
+    try expectFormat("{BasedOnStyle: LLVM, ContinuationIndentWidth: 8}",
+        \\void f(void) {
+        \\  some_variable_name = first_operand_value + second_operand_value + third_operand_value;
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  some_variable_name =
+        \\          first_operand_value + second_operand_value + third_operand_value;
+        \\}
+        \\
+    );
+}
+
+test "break after return type" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakAfterReturnType: All}",
+        \\static int f(int a) { return a; }
+        \\int g(int b);
+        \\
+    ,
+        \\static int
+        \\f(int a) {
+        \\  return a;
+        \\}
+        \\int
+        \\g(int b);
+        \\
+    );
+}
+
+test "break after return type top level definitions" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakAfterReturnType: TopLevelDefinitions}",
+        \\static int f(int a) { return a; }
+        \\int g(int b);
+        \\
+    ,
+        \\static int
+        \\f(int a) {
+        \\  return a;
+        \\}
+        \\int g(int b);
+        \\
+    );
+}
+
+test "long declaration breaks before function name" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\static struct very_long_structure_type_name *lookup_the_structure(const char *name, int flags);
+        \\
+    ,
+        \\static struct very_long_structure_type_name *
+        \\lookup_the_structure(const char *name, int flags);
+        \\
+    );
+}
+
+test "string literals are broken" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  printf("  -b           compile with built-in memory and bounds checker (implies -g)\n", x);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  printf("  -b           compile with built-in memory and bounds checker "
+        \\         "(implies -g)\n",
+        \\         x);
+        \\}
+        \\
+    );
+}
+
+test "string literals kept with BreakStringLiterals off" {
+    try expectFormat("{BasedOnStyle: LLVM, BreakStringLiterals: false}",
+        \\void f(void) {
+        \\  printf("  -b           compile with built-in memory and bounds checker (implies -g)\n", x);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  printf(
+        \\      "  -b           compile with built-in memory and bounds checker (implies -g)\n",
+        \\      x);
+        \\}
+        \\
+    );
+}
+
+test "line comments are broken" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\// boolean is cast to int* in doom. so to keep size the same, make boolean an int.
+        \\int x;
+        \\
+    ,
+        \\// boolean is cast to int* in doom. so to keep size the same, make boolean an
+        \\// int.
+        \\int x;
+        \\
+    );
+}
+
+test "trailing comment breaks instead of code" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(void) {
+        \\  i_obj = i_obj ? i_obj : argc; // An empty archive will be generated if no input file is given
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  i_obj = i_obj ? i_obj : argc; // An empty archive will be generated if no
+        \\                                // input file is given
+        \\}
+        \\
+    );
+}
+
+test "comments kept with ReflowComments off" {
+    try expectFormat("{BasedOnStyle: LLVM, ReflowComments: Never}",
+        \\// boolean is cast to int* in doom. so to keep size the same, make boolean an int.
+        \\int x;
+        \\
+    ,
+        \\// boolean is cast to int* in doom. so to keep size the same, make boolean an int.
+        \\int x;
+        \\
+    );
+}
+
+test "long if condition in a directive" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#if defined(HAVE_IMMINTRIN_H) && !defined(SDL_DISABLE_IMMINTRIN_H) && (defined(__x86_64__) || defined(_M_X64))
+        \\#include <immintrin.h>
+        \\#endif
+        \\
+    ,
+        \\#if defined(HAVE_IMMINTRIN_H) && !defined(SDL_DISABLE_IMMINTRIN_H) &&          \
+        \\    (defined(__x86_64__) || defined(_M_X64))
+        \\#include <immintrin.h>
+        \\#endif
+        \\
+    );
+}
+
+test "braced initializer breaks" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\static const struct entry table_entry = {first_member_value, second_member_value, third_value};
+        \\
+    ,
+        \\static const struct entry table_entry = {first_member_value,
+        \\                                         second_member_value, third_value};
+        \\
+    );
+}
+
+test "short lines are joined" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(int a,
+        \\      int b) {
+        \\  return a +
+        \\         b;
+        \\}
+        \\
+    ,
+        \\int f(int a, int b) { return a + b; }
+        \\
+    );
+}
+
+test "google penalties" {
+    try expectFormat("{BasedOnStyle: Google}",
+        \\void f(void) {
+        \\  result = some_function_name(first_argument_value, second_argument_value, third_argument_value);
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  result = some_function_name(first_argument_value, second_argument_value,
+        \\                              third_argument_value);
+        \\}
+        \\
+    );
+}
+
+test "column limit zero keeps breaks" {
+    try expectFormat("{BasedOnStyle: LLVM, ColumnLimit: 0}",
+        \\int f(void) {
+        \\  return first_operand_value +
+        \\      second_operand_value + third_operand_value;
+        \\}
+        \\
+    ,
+        \\int f(void) {
+        \\  return first_operand_value +
+        \\         second_operand_value + third_operand_value;
+        \\}
+        \\
+    );
+}
+
+test "function returning a struct" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\struct big_struct tst_big(struct big_struct tst)
+        \\{
+        \\   return tst;
+        \\}
+        \\
+    ,
+        \\struct big_struct tst_big(struct big_struct tst) { return tst; }
+        \\
+    );
+}
+
+test "comment before an unbraced body" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\int f(int idx) {
+        \\  if (idx == 0)
+        \\    /* idx=0: r10 */
+        \\    return idx + 10;
+        \\  else
+        \\    return 0;
+        \\}
+        \\
+    ,
+        \\int f(int idx) {
+        \\  if (idx == 0)
+        \\    /* idx=0: r10 */
+        \\    return idx + 10;
+        \\  else
+        \\    return 0;
+        \\}
+        \\
+    );
+}

@@ -1692,7 +1692,21 @@ const Engine = struct {
                 e.style.break_adjacent_string_literals) return false;
         }
         const limit = e.style.column_limit;
+        // Without a column limit, lines the author broke stay broken.
+        if (limit == 0) for (a + 1..b + 1) |li| if (e.toks[e.lines.items[li].first].t.nl_before > 0) return false;
         return limit == 0 or e.indentOf(e.lines.items[a]) + w <= limit;
+    }
+
+    /// Whether BreakAfterReturnType may put a break after the return type
+    /// of the function declared on line `l` (the breaker decides).
+    fn returnTypeBreaks(e: *const Engine, l: Line) bool {
+        switch (e.style.break_after_return_type) {
+            .none, .automatic, .exceptshortype => return false,
+            else => {},
+        }
+        if (l.kind != .code or l.ctx != .top or l.in_macro) return false;
+        for (l.first..l.end) |k| if (e.isP(@intCast(k), "(")) return true;
+        return false;
     }
 
     fn joinRange(e: *Engine, a: u32, b: u32) void {
@@ -1767,7 +1781,7 @@ const Engine = struct {
                     const short = close_simple and ((empty and allow_empty) or
                         (single and s.allow_short_functions == .all and !e.startsBlockish(e.lines.items[open + 1])));
                     const brace_comment = wrapped and e.isComment(e.lines.items[open].end - 1);
-                    if (short and !brace_comment and e.fitsJoined(b.header_line, close)) {
+                    if (short and !brace_comment and !e.returnTypeBreaks(e.lines.items[b.header_line]) and e.fitsJoined(b.header_line, close)) {
                         e.joinRange(b.header_line, close);
                     } else if (wrapped and empty and !s.brace_wrapping.split_empty_function and close_simple and e.fitsJoined(open, close)) {
                         e.joinRange(open, close);
@@ -1980,6 +1994,7 @@ const Engine = struct {
             if (e.isComment(k) and e.toks[k].t.nl_before > 0) want = true;
             if (e.style.column_limit == 0 and e.toks[k].t.nl_before > 0) want = true;
         }
+        if (!want and e.returnTypeBreaks(l)) want = true;
         if (!want) return false;
         var bt: std.ArrayList(breaker.Tok) = .empty;
         var idx: std.ArrayList(u32) = .empty;
