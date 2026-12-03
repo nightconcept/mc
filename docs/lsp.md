@@ -56,7 +56,7 @@ project by walking up from its working directory to the nearest `mc.toml`.
 | `textDocument/foldingRange` | `{...}` blocks, multi-line `/* */` comments and runs of `//` lines, `#if`/`#ifdef` regions (each `#elif`/`#else` branch on its own) and runs of `#include` lines. With the client's `lineFoldingOnly`, a block ends on the line before its `}`. |
 | `textDocument/selectionRange` | For each position: the token (or comment, or word in a preprocessor line), then each enclosing bracket pair's contents and the pair itself, the top-level declaration, the document. |
 | `textDocument/formatting`, `/rangeFormatting` | `TextEdit[]` that format the open buffer with the project's `mc fmt` style, one edit per run of changed lines (see below). Always advertised (with `MC_FMT_ENGINE=clang-format`, only when clang-format was found at startup); `formattingOptions` are ignored. |
-| `textDocument/codeAction` | `quickfix` actions for the server's own diagnostics in `context.diagnostics`: "Add #include" for a name declared in a project header that isn't included, "Insert missing ';'" (see below). |
+| `textDocument/codeAction` | `quickfix` actions for the server's own diagnostics in `context.diagnostics`: "Add #include" for a name declared in a project header that isn't included, "Insert missing ';'", and the fix-its of `mc lint` findings; `source.fixAll.mc-lint` applies every `mc lint` fix-it in the buffer (see below). |
 
 Requests that arrive before `initialize` get `ServerNotInitialized` (-32002);
 requests after `shutdown` get `InvalidRequest` (-32600). Other requests get
@@ -105,7 +105,8 @@ All code lives in `src/lsp/`:
 - `formatting.zig`: running the formatter (mc's native one, or
   clang-format with `MC_FMT_ENGINE=clang-format`, behind a small `Tool`
   union) and the line diff that turns its output into `TextEdit`s.
-- `codeaction.zig`: matching diagnostics to quick fixes, the `#include`
+- `codeaction.zig`: matching diagnostics to quick fixes (the `mc lint`
+  fix-its come with the findings, `src/lint/fix.zig`), the `#include`
   insertion point and spelling, the `;` position.
 
 The server runs on one thread. It handles a single message at a time, and
@@ -294,7 +295,8 @@ second compile. On `tccgen.c` (9.1k lines) they add about 30 ms to a
 check, measured as `mc lint` against `mc lint --syntax-only` on the same
 file; a typical file adds a few milliseconds. With
 `MC_LINT_ENGINE=clang-tidy` the server publishes no lint findings.
-No fix-its are offered yet (see [Code actions](#code-actions)).
+Findings with a fix-it get a quick fix, and "fix all" applies them
+together (see [Code actions](#code-actions)).
 
 ### Navigation via the C indexer
 
@@ -665,10 +667,11 @@ answers with `RequestFailed` and clang-format's first error line.
 ### Code actions
 
 `textDocument/codeAction` returns quick fixes (`kind: "quickfix"`) for the
-diagnostics the client passes in `context.diagnostics`, matched by message.
-Diagnostics with a `source` other than `mc` are skipped, and so is the
-whole request when `context.only` doesn't include `quickfix`. Nothing is
-compiled: the fixes come from the buffer and the index.
+diagnostics the client passes in `context.diagnostics`: those of source
+`mc` matched by message, those of source `mc lint` by check (`code`) and
+position. Diagnostics with another `source` are skipped, and quick fixes
+are left out when `context.only` lists neither `quickfix` nor a parent of
+it. Nothing is compiled: the fixes come from the buffer and the index.
 
 - **Add `#include "hdr.h"`** for `'X' undeclared` (an unknown identifier or
   type name) and `implicit declaration of function 'X'`. Offered for each
@@ -692,10 +695,26 @@ compiled: the fixes come from the buffer and the index.
 The edit is a `WorkspaceEdit` with `documentChanges` (and the buffer's
 version) when the client supports them, else `changes`, as for rename.
 
-Fix-its for `mc lint` findings are not offered yet. The native checks
-make them cheap (no clang run); phase 2 of the native-lint plan adds the
-token-safe ones (`readability-braces-around-statements`,
-`clang-diagnostic-parentheses`, `bugprone-macro-parentheses`).
+- **`mc lint` fix-its**: the buffer is linted again (native checks only,
+  with the last inactive regions, a few milliseconds) and each fix of the
+  finding at the diagnostic's position becomes an action with the fix's
+  title ("Add braces", "Remove 'else' after 'return'", "Enclose the macro
+  argument in parentheses", ...). `isPreferred` unless the fix guesses at
+  the intent (removing a suspicious `;`) or is one of two alternatives
+  (`clang-diagnostic-parentheses`: "Place parentheses around the
+  assignment" or "Use '=='", clang's two notes). Which checks have fix-its
+  and what they change: [Lint](lint.md#fix-its).
+- **Fix all mc lint findings** (`kind: "source.fixAll.mc-lint"`): every
+  fix `mc lint --fix` would apply to the buffer, in one edit (fixes that
+  overlap an earlier one are left for the next run). Returned when
+  `context.only` asks for it (`source`, `source.fixAll`), as
+  `editor.codeActionsOnSave` does, and alongside the quick fixes of an
+  `mc lint` diagnostic. The capability lists the kind, so clients can
+  offer it on save:
+
+  ```json
+  "editor.codeActionsOnSave": { "source.fixAll.mc-lint": "explicit" }
+  ```
 
 ## Limitations
 
@@ -772,7 +791,6 @@ token-safe ones (`readability-braces-around-statements`,
 
 Features a full C language server offers that `mc lsp` still lacks:
 
-- **Lint fix-its as code actions** (see [Code actions](#code-actions)).
 - **Call hierarchy** (incoming calls from the references scan).
 - **Type-aware navigation**: resolve `p->x` by `p`'s type for definition,
   hover and references, as completion already does.

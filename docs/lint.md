@@ -69,6 +69,8 @@ Findings go to stdout; the summary (`3 warnings and 1 error generated.`,
   (hidden directories, `node_modules` and the root `bin/` skipped), from
   anywhere inside the project. Outside a project it fails with `no mc.toml
   found`.
+- `--fix` applies the fix-its of the reported findings to the files in
+  place (see [Fix-its](#fix-its)).
 - `--syntax-only` reports only the compile step (`clang-diagnostic-*`).
 - `--list-checks` prints the checks enabled for a file (default: one in
   the current directory), which `.clang-tidy` applies and the effective
@@ -119,6 +121,51 @@ file's declarations, without macro expansion or types. A finding inside a
 macro's expansion (an assignment in `luaV_fastget(...)`, a body that a
 macro turns into a block) is missed or reported where clang wouldn't.
 Header-only code is linted when the header itself is given.
+
+## Fix-its
+
+Where the change is unambiguous and keeps the code compiling, a finding
+carries a fix-it, as in clang-tidy. `mc lint --fix` applies them in place
+and `mc lsp` offers them as quick fixes ([Language server](lsp.md#code-actions)).
+
+| Check | Fix-it | Compared with clang-tidy's |
+|---|---|---|
+| `bugprone-macro-parentheses` | `(` `)` around the argument, or the replacement list; none when the list is code (`{`, `;`) | same edits |
+| `readability-braces-around-statements` | ` {` after the condition; ` }` after a body on the condition's line, `} ` before a following `else`/`while`, else `}` on its own line, indented as the statement's first line; none when a preprocessor line is in the body or before the `else`, the body ends in a macro that may hold the `;`, or calls a macro of the file whose body is several statements (macros from headers are not looked into) | same tokens; clang-tidy puts every `}` on a new line at column 1 and leaves the layout to a formatter |
+| `readability-else-after-return` | remove the `else` (and a block's braces), moving its lines to the `if`'s indentation; none when the block declares a name that could clash, or a comment would be lost | same tokens; clang-tidy keeps the old indentation, and needs a second run for an `else if` inside a removed `else` block |
+| `readability-duplicate-include` | remove the line | same result |
+| `bugprone-suspicious-semicolon` | remove the `;` (the next statement becomes the body: not the preferred quick fix); none when no statement follows | same edit |
+| `bugprone-suspicious-string-compare` | ` != 0` after the call; `!` removed and ` == 0` for `WarnOnLogicalNotComparison` | same edits |
+| `clang-diagnostic-parentheses` | two alternatives, in the editor only: parentheses around the assignment, or `==` | clang's two notes, which clang-tidy's `--fix` doesn't apply either |
+
+No fix-it, as in clang-tidy: `misc-unused-parameters` (clang-tidy comments out
+or removes the name only in C++; for C, even C23, it offers nothing),
+`cert-err33-c` (the `(void)` cast is the documented way to silence it,
+not a fix clang-tidy makes), `bugprone-switch-missing-default-case`,
+`clang-diagnostic-empty-body`, `bugprone-assignment-in-if-condition`,
+`bugprone-unsafe-functions`, `bugprone-sizeof-expression` and the
+`clang-diagnostic-unused-*` checks.
+
+`mc lint --fix` follows clang-tidy's `--fix`:
+
+- Only the reported findings are fixed: `NOLINT` comments and disabled
+  checks keep theirs. Each applied fix gets a note under its finding
+  (`note: FIX-IT applied suggested code changes`), and stderr ends with
+  `mc lint: applied N of M suggested fixes.`
+- A fix that overlaps an earlier one in the file is left out (`note: this
+  fix will not be applied because it overlaps with another fix`); the next
+  run applies it. Insertions at one place go in finding order, so nested
+  bodies get both closing braces.
+- A file with compile errors is not changed (clang-tidy's `-fix-errors`
+  is not offered).
+- The fixed file is compiled again; when it no longer compiles (a macro
+  whose body only works without the parentheses), the file is left as it
+  was, with an error naming the line, and `mc lint` exits 1.
+- One pass: a fix can expose a new finding (a parenthesized macro list
+  whose arguments now need parentheses), which the next run fixes.
+
+`python tests/lint_diff.py --fixes` compares the results with
+`clang-tidy --fix` on the corpus (the plan has the numbers).
 
 ## Configuration
 
@@ -205,7 +252,8 @@ package sources. Outside a project clang-tidy runs with no flags (`--`).
 ## Editors
 
 `mc lsp` publishes the native findings with tcc's diagnostics, as source
-`mc lint` with the check name as `code` (see `docs/lsp.md`). VS Code's
+`mc lint` with the check name as `code` (see `docs/lsp.md`), with their
+fix-its as quick fixes and a `source.fixAll.mc-lint` action. VS Code's
 `$mc-lint` problem matcher reads `mc lint` output in tasks.
 
 ## Layout
@@ -223,5 +271,7 @@ package sources. Outside a project clang-tidy runs with no flags (`--`).
   `readability.zig`, `misc.zig`, `diagnostics.zig`: the checks.
 - `engine.zig`: one file's findings: checks, compiler diagnostics, NOLINT,
   `WarningsAsErrors`.
+- `fix.zig`: fix-its (edits attached to findings), overlap rules and
+  applying them; `lint.zig` plans `--fix` (`planFixes`).
 - `compdb.zig`: the compile database for the escape hatch.
 - `tests/lint_diff.py`: the differential test against clang-tidy.

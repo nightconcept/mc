@@ -26,6 +26,11 @@ Or in VS Code: Extensions view → `...` → **Install from VSIX...**.
   a C file opens). Serves `c` documents, plus `*.h` files that VS Code
   labels C++ (its default). If you would rather VS Code treat headers as C
   everywhere, add `"files.associations": { "*.h": "c" }`.
+- `mc lint` findings in the Problems view (source `mc lint`), with their
+  fix-its as quick fixes (`Ctrl+.`) and **Fix all mc lint findings** under
+  **Source Action...**. To apply the fixes on save:
+  `"editor.codeActionsOnSave": { "source.fixAll.mc-lint": "explicit" }`
+  (see [Language server](lsp.md#code-actions)).
 - One `mc lsp` per project (see [Projects and multi-root
   workspaces](#projects-and-multi-root-workspaces)), started the first time a
   C file or header of that project opens.

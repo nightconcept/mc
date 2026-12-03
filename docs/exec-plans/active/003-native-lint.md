@@ -46,8 +46,11 @@ configuration and wins over `.clang-tidy`.
 - [x] `tests/lint_diff.py`: corpus and unit-snippet comparison with
   clang-tidy; numbers below.
 - [x] LSP: native findings published as source `mc lint`.
-- [ ] Phase 2: more token/index checks; LSP fix-its for token-safe checks;
-  macro bodies from included project headers.
+- [x] Fix-its (phase 2 item, done early): `mc lint --fix` and LSP quick
+  fixes plus `source.fixAll.mc-lint` for six checks; compared with
+  `clang-tidy --fix` by `lint_diff.py --fixes` (numbers below).
+- [ ] Phase 2: more token/index checks; macro bodies from included
+  project headers.
 - [ ] Phase 3: type-aware checks through a tcc hook in the fork.
 - [ ] Phase 4: retire the escape hatch and clang-tidy from
   `fetch_tools.py`.
@@ -165,10 +168,43 @@ native findings off. Removed in phase 4.
   `WarningsAsErrors` matches), range = the token at the finding. tcc's
   `clang-diagnostic-*` stay under source `mc` (the editor compile has no
   `-Wall`; `[lint]`/`.clang-tidy` don't change it).
-- Fix-its: only where a token-level edit is safe and clang-tidy offers one:
-  `readability-braces-around-statements` (insert `{`/`}` around a
-  single-line body), `clang-diagnostic-parentheses` (wrap the assignment),
-  `bugprone-macro-parentheses` (wrap the argument). Phase 2.
+- Fix-its: only where a token-level edit is safe and clang-tidy offers one
+  (the table and the skipped checks: `docs/lint.md#fix-its`). Edits hang
+  off `Finding.fixes` (`src/lint/fix.zig`), so the CLI and the LSP share
+  them. `--fix` follows clang-tidy: only reported findings, overlapping
+  fixes left for the next run, insertions at one point not a conflict
+  (nested bodies get both braces), no fixes in a file with compile errors.
+  Unlike clang-tidy it compiles the fixed text and leaves the file alone
+  when that fails (clang-tidy writes broken code for macros like
+  `#define A(a, b) a ## b`). `clang-diagnostic-parentheses` has two
+  alternatives, offered in the editor only (clang-tidy's `--fix` applies
+  neither note). Layout: mc indents moved lines and places `}` by the
+  statement's indentation; clang-tidy leaves that to a formatter.
+
+  `lint_diff.py --fixes` on the corpus (292 files clang compiles; a file
+  counts once per check when either tool changes it; "tokens" = same
+  tokens, comments and whitespace aside):
+
+  | Check | Changed | Same bytes | Same tokens | Only clang-tidy | Differ |
+  |---|---|---|---|---|---|
+  | `bugprone-macro-parentheses` | 35 | 31 | 31 | 3 | 1 |
+  | `bugprone-suspicious-string-compare` | 2 | 2 | 2 | 0 | 0 |
+  | `readability-braces-around-statements` | 150 | 0 | 139 | 1 | 10 |
+  | `readability-else-after-return` | 57 | 9 | 39 | 2 | 16 |
+
+  The rest are deliberate: the fixed file wouldn't compile (`bcheck.c`,
+  `55_lshift_type.c`, `67_macro_concat.c`, `bt-dll.c` define macros that
+  only work unparenthesized); braces around bodies ending in a macro call
+  clang-tidy skips (mc adds them; macros from headers aren't checked for
+  several statements) and statement expressions mc doesn't parse; for
+  else-after-return, a comment after `else {` (mc keeps the `else` rather
+  than drop the comment), a block declaring a name used earlier, and an
+  `else if` inside a removed block (clang-tidy needs a second run).
+  `bugprone-suspicious-semicolon` and `readability-duplicate-include` have
+  no findings in the corpus; the unit snippets agree byte for byte.
+
+  Remaining: fix-its for checks phase 2 adds, macro bodies from project
+  headers for the braces fix, keeping a comment after `else {`.
 
 ## Rule set
 
@@ -312,8 +348,7 @@ Everything in the checklist above marked done.
 - Expand function-like macros defined in the file and in project headers
   before the statement checks (the LSP index holds their text), to close
   the macro rows above.
-- LSP code actions for the fix-its listed under "LSP integration";
-  `mc lint --fix` for the same set.
+- Done: LSP code actions and `mc lint --fix` (see "LSP integration").
 - Parallelize `mc lint` per file.
 
 ### Phase 3: Types via the tcc hook
@@ -335,6 +370,8 @@ Everything in the checklist above marked done.
   `python tests/test_legacy.py`.
 - `python tests/lint_diff.py --unit` and `python tests/lint_diff.py` when a
   check changes; update the table above.
+- `python tests/lint_diff.py --unit --fixes` and `--fixes` when a fix-it
+  changes; update the fix-its table.
 - `cd editors/vscode && npm ci && npm test && npx tsc --noEmit` for the
   schema and `$mc-lint` matcher.
 
