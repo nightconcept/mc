@@ -70,10 +70,12 @@ pub fn commentSplit(text: []const u8, col: u32, limit: u32, tab_width: u32) ?Spl
         chars += width(text[max_bytes .. max_bytes + n], col + chars, tab_width);
         max_bytes += n;
     }
-    var space: ?usize = lastBlankAtOrBefore(text, max_bytes);
+    // (Searches backwards start before the given index, as LLVM's
+    // StringRef::find_last_of does.)
+    var space: ?usize = lastBlankBefore(text, max_bytes);
     while (space) |sp| {
         var lnb: ?usize = null;
-        var j = sp + 1;
+        var j = sp;
         while (j > 0) {
             j -= 1;
             if (!isBlank(text[j])) {
@@ -82,17 +84,17 @@ pub fn commentSplit(text: []const u8, col: u32, limit: u32, tab_width: u32) ?Spl
             }
         }
         if (lnb != null and text[lnb.?] == '\\') {
-            space = lastBlankAtOrBefore(text, lnb.?);
+            space = lastBlankBefore(text, lnb.?);
             continue;
         }
         if (numberedListAt(text[sp..])) {
-            space = if (sp == 0) null else lastBlankAtOrBefore(text, sp - 1);
+            space = lastBlankBefore(text, sp);
             continue;
         }
         break;
     }
     const all_blank_before = if (space) |sp| blk: {
-        for (text[0 .. sp + 1]) |c| if (!isBlank(c)) break :blk false;
+        for (text[0..sp]) |c| if (!isBlank(c)) break :blk false;
         break :blk true;
     } else true;
     if (space == null or all_blank_before) {
@@ -118,8 +120,8 @@ pub fn commentSplit(text: []const u8, col: u32, limit: u32, tab_width: u32) ?Spl
     return .{ .start = before.len, .len = after - before.len };
 }
 
-fn lastBlankAtOrBefore(text: []const u8, pos: usize) ?usize {
-    var i = @min(pos + 1, text.len);
+fn lastBlankBefore(text: []const u8, pos: usize) ?usize {
+    var i = @min(pos, text.len);
     while (i > 0) {
         i -= 1;
         if (isBlank(text[i])) return i;
