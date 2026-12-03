@@ -1269,8 +1269,44 @@ const Engine = struct {
                 } else t.role = .binary;
             } else if (isAssignOp(p)) {
                 t.role = .assign;
+                e.pointersBeforeAssign(first, k);
             } else if (isBinaryOp(p)) {
                 t.role = .binary;
+            }
+        }
+    }
+
+    /// An assignment makes the `*` and `&` of its left side declarators
+    /// (`ElfW(Sym) *sym = ...`), as clang-format's annotator does, unless
+    /// the line starts with a unary operator.
+    fn pointersBeforeAssign(e: *Engine, first: u32, k: u32) void {
+        const f = e.nextCode(first);
+        if (f < k and e.toks[f].role == .unary) return;
+        var j = k;
+        while (j > first + 1) {
+            j -= 1;
+            if (e.isP(j - 1, ",") or e.isP(j - 1, ";")) break;
+            if (e.isP(j, ")") or e.isP(j, "]")) {
+                var depth: u32 = 0;
+                const close_c: u8 = e.text(j)[0];
+                const open_c: u8 = if (close_c == ')') '(' else '[';
+                var m = j + 1;
+                while (m > first) {
+                    m -= 1;
+                    const tm = e.text(m);
+                    if (e.kind(m) != .punct or tm.len != 1) continue;
+                    if (tm[0] == close_c) depth += 1;
+                    if (tm[0] == open_c) {
+                        depth -= 1;
+                        if (depth == 0) break;
+                    }
+                }
+                j = m;
+            }
+            if (e.isP(j, "(") or e.isP(j, "[") or e.isP(j, "{")) break;
+            const r = e.toks[j].role;
+            if ((e.isP(j, "*") or e.isP(j, "&")) and (r == .binary or r == .unary) and !e.isP(j - 1, "=")) {
+                e.toks[j].role = .pointer;
             }
         }
     }
@@ -1295,7 +1331,7 @@ const Engine = struct {
                 }
                 // `Sint64(SDLCALL *size)(T *p);`: a function pointer member
                 // with a calling convention macro.
-                if ((ctx == .top or ctx == .record) and stack.len == 0 and !isKeyword(w) and
+                if ((ctx == .top or ctx == .record) and stack.len == 0 and (isTypeWord(w) or !isKeyword(w)) and
                     e.kind(e.nextCode(k + 1)) == .ident and e.isP(e.nextCode(e.nextCode(k + 1) + 1), "*"))
                 {
                     const name = e.nextCode(e.nextCode(e.nextCode(k + 1) + 1) + 1);
@@ -1307,24 +1343,24 @@ const Engine = struct {
                     if (e.matchingClose(k, end)) |c| if (e.nextIn(c, end)) |n| if (e.isP(n, "(")) return .fnptr_lparen;
                 }
                 if (isTypeWord(w)) return .none;
-                if (isKeyword(w)) return e.castOrGroup(k, end);
+                if (isKeyword(w)) return e.castOrGroup(first, k, end);
                 if ((ctx == .top or ctx == .record) and stack.len == 0 and e.looksLikeDeclaration(first, pv)) return .decl_lparen;
                 return .call_lparen;
             }
             if (e.isP(pv, ")")) {
-                if (e.toks[pv].role == .cast_rparen) return e.castOrGroup(k, end);
+                if (e.toks[pv].role == .cast_rparen) return e.castOrGroup(first, k, end);
                 // `(*fp)(int)`: a function pointer declarator's parameters.
                 const open = e.matchingOpen(first, pv);
                 if (open != null and e.toks[open.?].role == .decl_lparen) return .decl_lparen;
                 if (open != null and e.isP(open.? + 1, "*") and (ctx == .top or ctx == .record or e.looksLikeDeclaration(first, open.?))) {
                     return .decl_lparen;
                 }
-                if (e.ctrlClose(pv)) return e.castOrGroup(k, end);
+                if (e.ctrlClose(pv)) return e.castOrGroup(first, k, end);
                 return .call_lparen;
             }
             if (e.isP(pv, "]")) return .call_lparen;
         }
-        return e.castOrGroup(k, end);
+        return e.castOrGroup(first, k, end);
     }
 
     fn matchingOpen(e: *const Engine, first: u32, close: u32) ?u32 {
@@ -1354,52 +1390,112 @@ const Engine = struct {
         return null;
     }
 
-    /// `(` at `k` is a C cast (`(int)x`, `(char *)p`) or a grouping paren.
-    fn castOrGroup(e: *Engine, k: u32, end: u32) Role {
+    /// `(` at `k` is a C cast (`(int)x`, `(char *)p`) or a grouping paren:
+    /// clang-format's rParenEndsCast heuristics, with the token roles it
+    /// would have inside the parentheses guessed from their neighbours.
+    fn castOrGroup(e: *Engine, first: u32, k: u32, end: u32) Role {
         const close = e.matchingClose(k, end) orelse return .none;
         if (close == k + 1) return .none;
-        var has_type = false;
-        var idents: u32 = 0;
-        var fn_ptr = false;
+        const after = e.nextIn(close, end) orelse return .none;
+        const before = e.prevCode(k, close) orelse return .none;
+        var left = e.prevCode(first, k);
+        if (left) |lp| {
+            if (e.isP(lp, ")") and e.toks[lp].role != .cast_rparen) {
+                const o = e.matchingOpen(first, lp) orelse return .none;
+                left = e.prevCode(first, o) orelse return .none;
+            }
+        }
+        if (left) |lp| {
+            // A word before the parentheses: a call, `sizeof (x)`, `if (x)`.
+            if (e.kind(lp) == .ident and !e.isW(lp, "return") and !e.isW(lp, "case")) return .none;
+            if (e.isP(lp, "]") or e.isP(lp, "...")) return .none;
+        }
+        if (e.isP(after, "?")) return .none;
+        if (e.isP(after, "&&") and !(e.kind(before) == .ident and isClangTypeName(e.text(before)))) return .none;
+        if (e.isW(after, "volatile") or e.isW(after, "const")) return .none;
+        // A literal (not a string) after the parentheses.
+        if (e.isW(after, "sizeof") or e.isW(after, "alignof") or e.isW(after, "_Alignof") or
+            e.kind(after) == .number or e.kind(after) == .char) return .cast_lparen;
+        // The parentheses hold a type: they end in a type name or a `*`.
+        var last = before;
+        while (last > k and (e.isW(last, "const") or e.isW(last, "volatile") or e.isW(last, "restrict") or
+            e.isW(last, "__restrict") or e.isW(last, "__restrict__")))
+        {
+            last = e.prevCode(k, last) orelse break;
+        }
+        const is_type = (e.kind(before) == .ident and isClangTypeName(e.text(before))) or (e.isP(last, "*") and last > k);
+        const could_end_decl = e.isP(after, "=") or e.isP(after, ";") or e.isP(after, "{") or e.isP(after, ">");
+        if (is_type and !could_end_decl) return .cast_lparen;
+        if (left == null) return .none;
+        // A binary operator inside means an expression.
         var j = k + 1;
+        while (j < close) : (j += 1) if (e.innerBinary(k, j)) return .none;
+        const ak = e.kind(after);
+        if (ak == .ident and !isKeyword(e.text(after))) return .cast_lparen;
+        if (e.isP(after, "(")) {
+            // `(x)(`: a parenthesized name before parentheses.
+            var p = before;
+            while (e.kind(p) == .ident and !isKeyword(e.text(p))) {
+                p = e.prevCode(k, p) orelse break;
+                if (p == k) return .cast_lparen;
+            }
+        }
+        const after2 = e.nextIn(after, end) orelse return .none;
+        const amp_or_star = e.isP(after, "&") or e.isP(after, "*");
+        const unary = e.isP(after, "-") or e.isP(after, "!") or e.isP(after, "~") or e.isP(after, "++") or
+            e.isP(after, "--");
+        if (!(unary or amp_or_star)) return .none;
+        const a2k = e.kind(after2);
+        if (!((a2k == .ident and !isKeyword(e.text(after2))) or a2k == .number)) return .none;
+        const in_pp = e.toks[k].t.in_pp;
+        if (amp_or_star and (a2k == .number or in_pp)) return .none;
+        if (in_pp and e.isP(after, "-")) return .none;
+        if (e.isP(before, ")")) {
+            // A function pointer type: `(*)(int)`.
+            if (e.toks[before].role == .cast_rparen) return .none;
+            const po = e.matchingOpen(k + 1, before) orelse return .none;
+            const pc = e.prevCode(k, po) orelse return .none;
+            if (!e.isP(pc, ")")) return .none;
+            const fo = e.matchingOpen(k + 1, pc) orelse return .none;
+            return if (e.isP(e.nextCode(fo + 1), "*")) .cast_lparen else .none;
+        }
+        j = k + 1;
         while (j < close) : (j += 1) {
             if (e.isComment(j)) continue;
-            if (e.kind(j) == .ident) {
-                const w = e.text(j);
-                if (isTypeWord(w)) has_type = true else if (isKeyword(w)) return .none else idents += 1;
-            } else if (e.isP(j, "(") and !fn_ptr and e.isP(e.nextCode(j + 1), "*")) {
-                // `(*)(params)`: a function pointer type.
-                var m = e.nextCode(j + 1);
-                while (e.isP(m, "*")) m = e.nextCode(m + 1);
-                if (!e.isP(m, ")")) return .none;
-                const params = e.nextCode(m + 1);
-                if (!e.isP(params, "(")) return .none;
-                const pc = e.matchingClose(params, close) orelse return .none;
-                if (e.nextCode(pc + 1) != close) return .none;
-                fn_ptr = true;
-                j = pc;
-            } else if (!e.isP(j, "*")) return .none;
-        }
-        const ends_star = fn_ptr or e.isP(e.prevCode(k, close).?, "*");
-        const next = e.nextIn(close, end) orelse return .none;
-        const nk = e.kind(next);
-        const operand = nk == .ident or nk == .number or nk == .string or nk == .char;
-        if (has_type or ends_star) {
-            if (idents > 1 and !ends_star) return .none;
-            if (operand or e.isP(next, "(") or e.isP(next, "!") or e.isP(next, "~") or e.isP(next, "-") or
-                e.isP(next, "+") or e.isP(next, "*") or e.isP(next, "&") or e.isP(next, "++") or
-                e.isP(next, "--") or e.isP(next, "{"))
-            {
-                if (nk == .ident and isKeyword(e.text(next)) and !e.isW(next, "sizeof")) return .none;
-                return .cast_lparen;
-            }
+            if (e.isW(j, "const")) continue;
+            if (e.kind(j) == .ident and !isKeyword(e.text(j))) continue;
             return .none;
         }
-        if (idents == 1 and (operand or e.isP(next, "!") or e.isP(next, "~"))) {
-            if (nk == .ident and isKeyword(e.text(next)) and !e.isW(next, "sizeof")) return .none;
-            return .cast_lparen;
+        return .cast_lparen;
+    }
+
+    /// Whether token `j` inside the parentheses opened at `open` would be a
+    /// binary operator for clang-format.
+    fn innerBinary(e: *const Engine, open: u32, j: u32) bool {
+        if (e.kind(j) != .punct) return false;
+        const p = e.text(j);
+        const always = [_][]const u8{ "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "/", "%", "^", "|", "<", ">", "?" };
+        for (always) |o| if (std.mem.eql(u8, p, o)) return true;
+        if (isAssignOp(p)) return true;
+        const pv = e.prevCode(open, j) orelse return false;
+        if (pv == open) return false;
+        const operand_end = switch (e.kind(pv)) {
+            .number, .string, .char => true,
+            .ident => !isKeyword(e.text(pv)),
+            .punct => e.isP(pv, ")") or e.isP(pv, "]"),
+            else => false,
+        };
+        if (!operand_end) return false;
+        if (std.mem.eql(u8, p, "+") or std.mem.eql(u8, p, "-")) return true;
+        if (std.mem.eql(u8, p, "*") or std.mem.eql(u8, p, "&")) {
+            // `T *` before `)`, `,` or a qualifier is a pointer.
+            const nx = e.nextCode(j + 1);
+            if (e.isP(nx, ")") or e.isP(nx, ",") or e.isP(nx, "*") or e.isW(nx, "const") or e.isW(nx, "volatile") or
+                e.isW(nx, "restrict")) return false;
+            if (e.kind(pv) == .ident and isClangTypeName(e.text(pv))) return false;
+            return true;
         }
-        return .none;
+        return false;
     }
 
     /// Tokens `[first, name)` are a declaration's type: specifiers, a type
@@ -3151,6 +3247,19 @@ fn isCallLikeKeyword(w: []const u8) bool {
         "_Atomic",       "__volatile__", "volatile",
     };
     for (kws) |k| if (std.mem.eql(u8, w, k)) return true;
+    return false;
+}
+
+/// Type names clang-format knows in C (isTypeName: simple type specifiers
+/// and a few standard typedefs).
+fn isClangTypeName(w: []const u8) bool {
+    const names = [_][]const u8{
+        "void",      "char",     "short",     "int",     "long",     "float",    "double",   "signed",   "unsigned",
+        "_Bool",     "bool",     "_Complex",  "__int64", "__int128", "clock_t",  "int16_t",  "int32_t",  "int64_t",
+        "int8_t",    "intptr_t", "ptrdiff_t", "size_t",  "time_t",   "uint16_t", "uint32_t", "uint64_t", "uint8_t",
+        "uintptr_t",
+    };
+    for (names) |n| if (std.mem.eql(u8, w, n)) return true;
     return false;
 }
 

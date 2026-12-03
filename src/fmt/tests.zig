@@ -1645,3 +1645,36 @@ test "comments after a scope end are not aligned" {
         \\
     );
 }
+
+test "casts and calling convention function pointers" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\typedef void(SDLCALL *Callback)(void *userdata, Uint8 *stream, int len);
+        \\struct S {
+        \\  int(SDLCALL *close)(struct RW *context);
+        \\};
+        \\void f() {
+        \\  ElfW(Sym) *sym = &((ElfW(Sym) *)symtab->data)[i];
+        \\  if (t != (time_t)(l_timet)t || t == (time_t)(-1)) return;
+        \\  lua_CFunction f = (lua_CFunction)(voidf)GetProcAddress((HMODULE)lib, sym);
+        \\  right = ((sep)*vol) / 127;
+        \\  y = (DWORD)-4;
+        \\}
+        \\#define A ((wchar_t)-1)
+        \\
+    ,
+        \\typedef void(SDLCALL *Callback)(void *userdata, Uint8 *stream, int len);
+        \\struct S {
+        \\  int(SDLCALL *close)(struct RW *context);
+        \\};
+        \\void f() {
+        \\  ElfW(Sym) *sym = &((ElfW(Sym) *)symtab->data)[i];
+        \\  if (t != (time_t)(l_timet)t || t == (time_t)(-1))
+        \\    return;
+        \\  lua_CFunction f = (lua_CFunction)(voidf)GetProcAddress((HMODULE)lib, sym);
+        \\  right = ((sep)*vol) / 127;
+        \\  y = (DWORD)-4;
+        \\}
+        \\#define A ((wchar_t) - 1)
+        \\
+    );
+}
