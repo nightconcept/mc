@@ -1107,6 +1107,54 @@ def lint_test(tmp):
     res = lint(str(nolint_c))
     assert res.returncode == 1 and "[clang-tidy-nolint]" in res.stdout, res
 
+    # --fix applies the reported findings' fixes in place (NOLINT'd ones
+    # stay) and notes each one; a fix that overlaps an earlier one waits for
+    # the next run; a file with compile errors is left alone.
+    (lint_dir / "mc.toml").write_text(
+        '[project]\nname = "lint_test"\n\n[lint]\n'
+        'checks = "-*,bugprone-macro-parentheses,readability-braces-around-statements,readability-else-after-return,'
+        'readability-duplicate-include,clang-diagnostic-parentheses"\nwarnings_as_errors = false\n'
+    )
+    fix_c = lint_dir / "fix.c"
+    fix_c.write_text(
+        "#include <stdio.h>\n#include <stdio.h>\n#define ADD(a, b) a + b\n"
+        "int f(int a) {\n"
+        "    if (a = 2) return 1;\n"
+        "    if (a)\n        return ADD(a, 1);\n    else\n        a++;\n"
+        "    while (a) a--; // NOLINT\n"
+        "    return a;\n}\n"
+    )
+    res = lint("--fix", str(fix_c))
+    assert res.returncode == 0, res
+    out = res.stdout.replace("\r\n", "\n")
+    assert f"{fix_c.name}:2:1: warning: duplicate include [readability-duplicate-include]\n" in out, out
+    assert f"{fix_c.name}:2:1: note: FIX-IT applied suggested code changes\n" in out, out
+    assert f"{fix_c.name}:8:5: note: this fix will not be applied because it overlaps with another fix\n" in out, out
+    assert "mc lint: applied 5 of 6 suggested fixes." in res.stderr, res.stderr
+    head = "#include <stdio.h>\n#define ADD(a, b) (a + b)\nint f(int a) {\n    if (a = 2) { return 1; }\n"
+    tail = "    while (a) a--; // NOLINT\n    return a;\n}\n"
+    assert fix_c.read_text() == head + "    if (a) {\n        return ADD(a, 1);\n    } else {\n        a++;\n    }\n" + tail, fix_c.read_text()
+    # The next run: the else after the braced branch, and the arguments of
+    # the now parenthesized macro.
+    res = lint("--fix", str(fix_c))
+    assert res.returncode == 0 and "mc lint: applied 3 of 3 suggested fixes." in res.stderr, res
+    head = head.replace("(a + b)", "((a) + (b))")
+    fixed = head + "    if (a) {\n        return ADD(a, 1);\n    }\n    a++;\n" + tail
+    assert fix_c.read_text() == fixed, fix_c.read_text()
+    # Nothing left but the assignment, whose two fixes are alternatives for
+    # the editor that --fix doesn't apply (as clang-tidy's notes).
+    res = lint("--fix", str(fix_c))
+    assert res.returncode == 0 and fix_c.read_text() == fixed, res
+    assert "FIX-IT" not in res.stdout and "[clang-diagnostic-parentheses]" in res.stdout, res
+    broken = "#define ADD(a, b) a + b\nint f(void) { return ADD(1, 2) }\n"
+    fix_c.write_text(broken)
+    res = lint("--fix", str(fix_c))
+    assert res.returncode == 1 and fix_c.read_text() == broken, res
+    assert "found compile errors; fixes were not applied" in res.stderr, res.stderr
+    res = lint("--fix", "--list-checks")
+    assert res.returncode == 2, res
+    fix_c.unlink()
+
     # No files: the project's own sources (build sources, tests, headers).
     (lint_dir / ".clang-tidy").unlink()
     for f in (clean_c, invalid_c, bad_c, nolint_c):
@@ -1841,7 +1889,7 @@ def lsp_format_test(tmp):
     client = LspClient([str(mc_bin), "lsp"], cwd=proj)
     try:
         caps = client.request("initialize", {"processId": None, "rootUri": proj.resolve().as_uri(), "capabilities": {}})["result"]["capabilities"]
-        assert caps["codeActionProvider"] == {"codeActionKinds": ["quickfix"]}, caps
+        assert caps["codeActionProvider"] == {"codeActionKinds": ["quickfix", "source.fixAll.mc-lint"]}, caps
         client.notify("initialized", {})
 
         messy = "#include <stdio.h>\nint main(void){\nint x=1;\n      if(x){\nreturn x;}\n  return 0;\n}\n"
@@ -1914,6 +1962,37 @@ def lsp_format_test(tmp):
         })["result"]
         assert [a["title"] for a in actions] == ["Insert missing ';'"], actions
         assert apply_lsp_edits(broken, actions[0]["edit"]["changes"][uri]) == "int main(void) {\n    return 1 + 2;\n}\n", actions
+
+        # mc lint fix-its: a quick fix on each "mc lint" diagnostic, and "fix
+        # all" (source.fixAll.mc-lint) for the whole buffer.
+        (proj / "mc.toml").write_text(
+            '[project]\nname = "lspfmt"\n\n[build]\ninclude_dirs = ["include"]\n\n'
+            '[lint]\nchecks = "readability-braces-around-statements"\n'
+        )
+        linty = "#define ADD(a, b) a + b\nint main(void) {\n    int x = 1;\n    if (x)\n        return ADD(x, 1);\n    return 0;\n}\n"
+        client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 7}, "contentChanges": [{"text": linty}]})
+        diags = [d for d in client.diagnostics_for(uri)["diagnostics"] if d.get("source") == "mc lint"]
+        assert sorted(d["code"] for d in diags) == ["bugprone-macro-parentheses", "readability-braces-around-statements"], diags
+        braces = next(d for d in diags if d["code"] == "readability-braces-around-statements")
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": {"uri": uri}, "range": braces["range"], "context": {"diagnostics": [braces]},
+        })["result"]
+        quick = [a for a in actions if a["kind"] == "quickfix"]
+        assert [a["title"] for a in quick] == ["Add braces"] and quick[0]["isPreferred"] is True, actions
+        assert quick[0]["diagnostics"] == [braces], quick
+        assert apply_lsp_edits(linty, quick[0]["edit"]["changes"][uri]) == (
+            "#define ADD(a, b) a + b\nint main(void) {\n    int x = 1;\n    if (x) {\n        return ADD(x, 1);\n    }\n    return 0;\n}\n"
+        ), quick
+        all_fixed = "#define ADD(a, b) (a + b)\nint main(void) {\n    int x = 1;\n    if (x) {\n        return ADD(x, 1);\n    }\n    return 0;\n}\n"
+        fix_all = [a for a in actions if a["kind"] == "source.fixAll.mc-lint"]
+        assert len(fix_all) == 1 and apply_lsp_edits(linty, fix_all[0]["edit"]["changes"][uri]) == all_fixed, actions
+        # Asked for by kind, as editor.codeActionsOnSave does.
+        actions = client.request("textDocument/codeAction", {
+            "textDocument": {"uri": uri}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+            "context": {"diagnostics": [], "only": ["source.fixAll"]},
+        })["result"]
+        assert [a["kind"] for a in actions] == ["source.fixAll.mc-lint"], actions
+        assert apply_lsp_edits(linty, actions[0]["edit"]["changes"][uri]) == all_fixed, actions
 
         assert client.request("shutdown")["result"] is None
         client.notify("exit")

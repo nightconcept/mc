@@ -11,6 +11,8 @@ share of clang-tidy's that mc reports.
     python tests/lint_diff.py --check bugprone-macro-parentheses --samples 10
     python tests/lint_diff.py --corpus path/to/c/project
     python tests/lint_diff.py --unit                # the unit tests' snippets
+    python tests/lint_diff.py --fixes               # `mc lint --fix` vs `clang-tidy --fix`
+    python tests/lint_diff.py --unit --fixes        # the fix tests' snippets vs `clang-tidy --fix`
 
 The default corpus is the one tests/fmt_diff.py uses: mc's own C sources,
 the pinned TinyCC sources, and the mc-mods projects (lua, sqlite,
@@ -25,6 +27,13 @@ after a compile error. Needs build/mc and clang-tidy (PATH or .tools/).
 runs clang-tidy on each with the snippet's checks, and compares with the
 findings the test expects, so the tests keep matching the oracle where the
 semantics are meant to match.
+
+`--fixes` compares fix-its instead: each check that has them runs alone with
+`mc lint --fix` and `clang-tidy --fix` on copies of every file, and the
+fixed files are compared byte for byte and token for token (mc places
+braces and indentation by the file's layout, clang-tidy leaves that to a
+formatter, so "same tokens" is the agreement that matters). With `--unit`,
+the `expectFixed` snippets' expected text is compared with clang-tidy's.
 """
 import argparse
 import concurrent.futures
@@ -60,6 +69,17 @@ CHECKS = [
     "clang-diagnostic-unused-variable",
     "clang-diagnostic-unused-const-variable",
     "misc-unused-parameters",
+    "readability-braces-around-statements",
+    "readability-duplicate-include",
+    "readability-else-after-return",
+]
+
+# Checks with fix-its (`mc lint --fix` applies them). The others have none,
+# as in clang-tidy (or only note alternatives: clang-diagnostic-parentheses).
+FIX_CHECKS = [
+    "bugprone-macro-parentheses",
+    "bugprone-suspicious-semicolon",
+    "bugprone-suspicious-string-compare",
     "readability-braces-around-statements",
     "readability-duplicate-include",
     "readability-else-after-return",
@@ -332,6 +352,159 @@ def unit_mode(args):
     return 1 if bad else 0
 
 
+# ── --fixes ─────────────────────────────────────────────────────────────────
+
+C_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/|\w+|\S', re.S)
+
+
+def tokens(text):
+    """The text's C tokens, without whitespace and comments (where a comment
+    lands next to an inserted brace is layout, not code)."""
+    text = text.replace("\r", "").replace("\\\n", "")
+    return [t for t in C_TOKEN.findall(text) if not t.startswith(("//", "/*"))]
+
+
+def fix_with_clang_tidy(tidy, path, check, include_dir):
+    subprocess.run([tidy, str(path), f"--checks=-*,{PLACEHOLDER},{check}", "--fix", "--header-filter=^$", "--",
+                    *CLANG_FLAGS, f"-I{include_dir}"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return path.read_bytes()
+
+
+def fix_with_mc(path, check, include_dir):
+    (path.parent / "mc.toml").write_text(
+        '[project]\nname = "lintfix"\n\n[build]\ninclude_dirs = [' + toml_str(str(include_dir)) + ']\n\n'
+        '[lint]\nchecks = "-*,' + check + '"\n', encoding="utf-8")
+    subprocess.run([str(MC), "lint", "--fix", path.name], cwd=path.parent, capture_output=True, text=True,
+                   encoding="utf-8", errors="replace")
+    return path.read_bytes()
+
+
+def toml_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class FixTally:
+    def __init__(self):
+        self.rows = defaultdict(lambda: {"changed": 0, "bytes": 0, "tokens": 0, "only_mc": 0, "only_tidy": 0, "differ": 0})
+        self.samples = defaultdict(list)
+
+    def add(self, check, label, original, mine, theirs):
+        if mine == original and theirs == original:
+            return
+        r = self.rows[check]
+        r["changed"] += 1
+        if mine == theirs:
+            r["bytes"] += 1
+            r["tokens"] += 1
+            return
+        dm, dt = mine.decode("utf-8", "replace"), theirs.decode("utf-8", "replace")
+        if tokens(dm) == tokens(dt):
+            r["tokens"] += 1
+            return
+        kind = "only_tidy" if mine == original else "only_mc" if theirs == original else "differ"
+        r[kind] += 1
+        self.samples[check].append((kind, label, first_diff(tokens(dm), tokens(dt))))
+
+    def report(self, samples):
+        print(f"{'check':<38} {'changed':>7} {'bytes':>6} {'tokens':>6} {'only mc':>7} {'only tidy':>9} {'differ':>6}")
+        for check in FIX_CHECKS:
+            r = self.rows[check]
+            print(f"{check:<38} {r['changed']:>7} {r['bytes']:>6} {r['tokens']:>6} {r['only_mc']:>7} {r['only_tidy']:>9} {r['differ']:>6}")
+        for check in FIX_CHECKS:
+            if not self.samples[check] or not samples:
+                continue
+            print(f"\n{check}:")
+            for kind, label, diff in self.samples[check][:samples]:
+                print(f"  {kind:<9} {label}: {diff}")
+
+
+def first_diff(a, b):
+    """Where two token lists part, as `mc: ... | tidy: ...`."""
+    i = 0
+    while i < len(a) and i < len(b) and a[i] == b[i]:
+        i += 1
+    lo = max(0, i - 4)
+    return f"mc: {' '.join(a[lo:i + 6])[:70]!r} | tidy: {' '.join(b[lo:i + 6])[:70]!r}"
+
+
+def fixes_corpus_mode(args):
+    tidy = find_clang_tidy()
+    checks = [c for c in (args.check or FIX_CHECKS) if c in FIX_CHECKS]
+    corpus = collect([(Path(c).name, Path(c)) for c in args.corpus], args.max_size) if args.corpus else default_corpus(args.max_size)
+    if args.limit:
+        corpus = corpus[: args.limit]
+    print(f"corpus: {len(corpus)} files; checks: {len(checks)}")
+    tally = FixTally()
+    with tempfile.TemporaryDirectory(prefix="mc-lint-fixes-") as tmp:
+        # Files clang can't compile are left out, as in the findings mode.
+        def compiles(p):
+            return not run_clang_tidy(tidy, p, [PLACEHOLDER])[1]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            ok = list(pool.map(compiles, [p for _, p in corpus]))
+        files = [(label, p) for (label, p), good in zip(corpus, ok) if good]
+        print(f"compared: {len(files)} files ({len(corpus) - len(files)} left out: clang reports errors)\n")
+
+        def one(job):
+            k, check, label, p = job
+            base = Path(tmp) / f"{k}"
+            (base / "tidy").mkdir(parents=True)
+            (base / "mc").mkdir()
+            original = p.read_bytes()
+            (base / "tidy" / p.name).write_bytes(original)
+            (base / "mc" / p.name).write_bytes(original)
+            theirs = fix_with_clang_tidy(tidy, base / "tidy" / p.name, check, p.parent)
+            mine = fix_with_mc(base / "mc" / p.name, check, p.parent)
+            shutil.rmtree(base, ignore_errors=True)
+            return check, f"{label}/{p.name}", original, mine, theirs
+
+        jobs = [(k, check, label, p) for k, (check, (label, p)) in enumerate((c, f) for c in checks for f in files)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            for result in pool.map(one, jobs):
+                tally.add(*result)
+    tally.report(args.samples)
+
+
+FIX_HEAD = re.compile(r'expectFixed\("([^"]+)", "([^"]+)",\s*$')
+
+
+def fixed_cases(text):
+    """(path, checks, source, expected) of each multi-line `expectFixed` call."""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        m = FIX_HEAD.search(lines[i])
+        i += 1
+        if not m:
+            continue
+        parts = [[], []]
+        for part in parts:
+            while i < len(lines) and lines[i].lstrip().startswith("\\\\"):
+                part.append(lines[i].lstrip()[2:])
+                i += 1
+            if i < len(lines) and lines[i].strip() in (",", ");"):
+                i += 1
+        if parts[0] and parts[1]:
+            yield m.group(1), m.group(2), "\n".join(parts[0]), "\n".join(parts[1])
+
+
+def fixes_unit_mode(args):
+    tidy = find_clang_tidy()
+    tally = FixTally()
+    with tempfile.TemporaryDirectory(prefix="mc-lint-unit-fixes-") as tmp:
+        k = 0
+        for zig in sorted((ROOT / "src" / "lint").glob("*.zig")):
+            for name, check, src, expected in fixed_cases(zig.read_text(encoding="utf-8")):
+                if check not in FIX_CHECKS:
+                    continue
+                k += 1
+                path = Path(tmp) / f"case{k}{Path(name).suffix}"
+                path.write_text(src, encoding="utf-8", newline="\n")
+                theirs = fix_with_clang_tidy(tidy, path, check, tmp)
+                tally.add(check, f"{zig.name} case {k}", src.encode(), expected.encode(), theirs)
+    tally.report(args.samples)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="append", choices=CHECKS, help="checks to compare (default: all)")
@@ -340,9 +513,12 @@ def main():
     ap.add_argument("--max-size", type=int, default=1 << 20, help="skip files larger than this (bytes)")
     ap.add_argument("--limit", type=int, help="only the first N files (quick runs)")
     ap.add_argument("--unit", action="store_true", help="compare the unit tests' snippets instead")
+    ap.add_argument("--fixes", action="store_true", help="compare `--fix` results instead of findings")
     args = ap.parse_args()
     if not MC.exists():
         sys.exit(f"{MC} not found (run: python scripts/build.py)")
+    if args.fixes:
+        sys.exit(fixes_unit_mode(args) if args.unit else fixes_corpus_mode(args))
     if args.unit:
         sys.exit(unit_mode(args))
     corpus_mode(args)
