@@ -161,6 +161,15 @@ bridge (`mc lsp --clangd`) has been removed.
 
 ## Later
 
+- [ ] C library compatibility gaps found by the library survey
+      ([research 005](docs/research/005-existing-c-libraries.md)), independent
+      of `std`: `_alloca` and `strtoumax` in the runtime; a portable
+      `<intrin.h>` subset (`_umul128`, `_Interlocked*`); `#pragma comment(lib,
+      "x.lib")` resolving to the import library; missing Win32 headers
+      (`mmsystem.h`, `mswsock.h`, `timezoneapi.h`); `__sync_*` builtins;
+      `u""`/`U""` literals; the tcc bug rejecting `char *p[*n]` parameters; a
+      clear `mc add` error for repos without `mc.toml`, and checking that
+      `[package].sources` exist.
 - [ ] Native `mc fmt` phase 4 — see
       [plan 002](docs/exec-plans/active/002-native-fmt.md). Phase 1 is done.
       Phase 2 (non-breaking layout: macro bodies, directives, comments,
