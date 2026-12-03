@@ -1701,3 +1701,58 @@ test "inline asm operand lists break before every colon" {
         \\
     );
 }
+
+test "chained conditionals line up their question marks" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f() {
+        \\  x = a ? 1 : 2;
+        \\  yyyy = bbbb ? 3 : 4;
+        \\  if (a ? b : c) g();
+        \\  int is_null = mc_test__is_addr(v.kind) ? v.p == 0 : mc_test__is_integral(v.kind) ? mc_test__as_addr(v) == 0 : 0;
+        \\  r = (cond_a ? first_value_long_name : cond_b ? second_value_long : third_value_name_x) + 1;
+        \\  g(aaaaaaaaaaaaaaaaaaaa ? bbbbbbbbbbbbbbbbbbbbbbbb : cccccccccccccccc, xxxxxxxxxxxxxxxxxxxxx ? y : z);
+        \\  return bt == VT_BYTE || bt == VT_BOOL ? 1 : bt == VT_SHORT ? 2 : bt == VT_INT ? 4 : bt == VT_LLONG ? 8 : 0;
+        \\}
+        \\
+    ,
+        \\void f() {
+        \\  x = a ? 1 : 2;
+        \\  yyyy = bbbb ? 3 : 4;
+        \\  if (a ? b : c)
+        \\    g();
+        \\  int is_null = mc_test__is_addr(v.kind)       ? v.p == 0
+        \\                : mc_test__is_integral(v.kind) ? mc_test__as_addr(v) == 0
+        \\                                               : 0;
+        \\  r = (cond_a   ? first_value_long_name
+        \\       : cond_b ? second_value_long
+        \\                : third_value_name_x) +
+        \\      1;
+        \\  g(aaaaaaaaaaaaaaaaaaaa ? bbbbbbbbbbbbbbbbbbbbbbbb : cccccccccccccccc,
+        \\    xxxxxxxxxxxxxxxxxxxxx ? y : z);
+        \\  return bt == VT_BYTE || bt == VT_BOOL ? 1
+        \\         : bt == VT_SHORT               ? 2
+        \\         : bt == VT_INT                 ? 4
+        \\         : bt == VT_LLONG               ? 8
+        \\                                        : 0;
+        \\}
+        \\
+    );
+}
+
+test "function pointer typedefs with a pointer macro" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\typedef void (APIENTRYP PFNA)(GLenum mode);
+        \\typedef GLuint (APIENTRYP PFNB)(GLenum mode);
+        \\typedef const GLubyte *(APIENTRYP PFNC)(GLenum name);
+        \\struct S { void (APIENTRYP f)(int); };
+        \\
+    ,
+        \\typedef void(APIENTRYP PFNA)(GLenum mode);
+        \\typedef GLuint(APIENTRYP PFNB)(GLenum mode);
+        \\typedef const GLubyte *(APIENTRYP PFNC)(GLenum name);
+        \\struct S {
+        \\  void(APIENTRYP f)(int);
+        \\};
+        \\
+    );
+}

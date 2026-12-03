@@ -194,6 +194,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     if (e.style.align_consecutive_macros.enabled) e.alignMacros();
     if (e.style.align_consecutive_declarations.enabled) e.alignConsecutive(.declarations);
     if (e.style.align_consecutive_assignments.enabled) e.alignConsecutive(.assignments);
+    if (e.style.break_before_ternary_operators) e.alignChainedConditionals();
     if (e.style.align_trailing_comments != .never) e.alignTrailingComments();
     e.alignEscapedNewlines();
     e.alignBrokenDirectives();
@@ -1340,6 +1341,14 @@ const Engine = struct {
                 {
                     const name = e.nextCode(e.nextCode(e.nextCode(k + 1) + 1) + 1);
                     if (e.kind(name) == .ident and e.isP(e.nextCode(name + 1), ")") and e.isP(e.nextCode(e.nextCode(name + 1) + 1), "(") and
+                        e.looksLikeDeclaration(first, k)) return .decl_lparen;
+                }
+                // `typedef void(APIENTRYP NAME)(T p);`: a pointer macro.
+                if ((ctx == .top or ctx == .record) and stack.len == 0 and (isTypeWord(w) or !isKeyword(w))) {
+                    const m = e.nextCode(k + 1);
+                    const name = e.nextCode(m + 1);
+                    if (e.kind(m) == .ident and !isKeyword(e.text(m)) and e.kind(name) == .ident and !isKeyword(e.text(name)) and
+                        e.isP(e.nextCode(name + 1), ")") and e.isP(e.nextCode(e.nextCode(name + 1) + 1), "(") and
                         e.looksLikeDeclaration(first, k)) return .decl_lparen;
                 }
                 // `T (*name)(args)`: a function pointer declarator after a type.
@@ -2508,6 +2517,81 @@ const Engine = struct {
     }
 
     const AlignKind = enum { assignments, declarations };
+
+    /// clang-format's alignChainedConditionals (BreakBeforeTernaryOperators):
+    /// in a statement broken over rows, the `?`s that do not start a row
+    /// and the `:` before the last operand of a chain line up when they are
+    /// on consecutive rows at the same depth, one per row.
+    fn alignChainedConditionals(e: *Engine) void {
+        var seq: std.ArrayList(u32) = .empty;
+        defer seq.deinit(e.arena);
+        for (e.lines.items) |l| {
+            if (l.kind != .code or l.verbatim) continue;
+            var depth: u32 = 0;
+            var seq_depth: u32 = 0;
+            var row_has_match = false;
+            var k = l.first;
+            while (k < l.end) : (k += 1) {
+                const t = e.toks[k];
+                if (k > l.first and t.nl > 0) {
+                    if (!row_has_match) e.alignCondSeq(&seq);
+                    row_has_match = false;
+                }
+                if (e.isP(k, "(") or e.isP(k, "[") or e.isP(k, "{")) depth += 1;
+                if (e.isP(k, ")") or e.isP(k, "]") or e.isP(k, "}")) {
+                    depth -|= 1;
+                    if (seq.items.len > 0 and depth < seq_depth) e.alignCondSeq(&seq);
+                }
+                // Another argument or declarator.
+                if (e.isP(k, ",") and depth <= seq_depth) e.alignCondSeq(&seq);
+                const match = (t.role == .ternary_q and t.nl == 0) or
+                    (t.role == .ternary_colon and !e.conditionalFollows(k, l.end));
+                if (!match) continue;
+                if (row_has_match or (seq.items.len > 0 and depth != seq_depth)) e.alignCondSeq(&seq);
+                if (seq.items.len == 0) seq_depth = depth;
+                seq.append(e.arena, k) catch return;
+                row_has_match = true;
+            }
+            e.alignCondSeq(&seq);
+        }
+    }
+
+    /// The operand after the ternary `:` at `k` is itself a conditional.
+    fn conditionalFollows(e: *const Engine, k: u32, end: u32) bool {
+        var depth: u32 = 0;
+        var j = k + 1;
+        while (j < end) : (j += 1) {
+            if (e.isP(j, "(") or e.isP(j, "[") or e.isP(j, "{")) depth += 1;
+            if (e.isP(j, ")") or e.isP(j, "]") or e.isP(j, "}")) {
+                if (depth == 0) return false;
+                depth -= 1;
+            }
+            if (depth > 0) continue;
+            if (e.isP(j, ",") or e.isP(j, ";") or e.toks[j].role == .ternary_colon or e.toks[j].role == .assign) return false;
+            if (e.toks[j].role == .ternary_q) return true;
+        }
+        return false;
+    }
+
+    fn alignCondSeq(e: *Engine, seq: *std.ArrayList(u32)) void {
+        defer seq.clearRetainingCapacity();
+        if (seq.items.len < 2) return;
+        var col: u32 = 0;
+        for (seq.items) |k| col = @max(col, e.toks[k].col);
+        if (e.style.column_limit != 0) {
+            // Not past the column limit.
+            for (seq.items) |k| {
+                var w: u32 = col;
+                var j = k;
+                while (j < e.toks.len) : (j += 1) {
+                    if (j > k and (e.toks[j].nl > 0 or e.isFirstOfLine(j))) break;
+                    w += (if (j > k) e.toks[j].sp else 0) + e.firstLineWidth(j);
+                }
+                if (w > e.style.column_limit) return;
+            }
+        }
+        for (seq.items) |k| if (e.toks[k].col < col) e.shift(k, col - e.toks[k].col);
+    }
 
     /// AlignConsecutiveAssignments / AlignConsecutiveDeclarations: line up
     /// the `=` (or the declared names) of consecutive one-row statements at
