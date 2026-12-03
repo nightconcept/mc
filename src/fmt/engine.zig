@@ -761,8 +761,16 @@ const Engine = struct {
         }
         const header = try e.finishLine(line_start, level, ctx);
         if (e.atEnd() or e.isP(e.i, "}")) return .none;
-        const body_first: u32 = @intCast(e.lines.items.len);
+        var body_first: u32 = @intCast(e.lines.items.len);
         try e.statement(level + 1, ctx);
+        // Comments on their own lines before the body (`if (x)` `/* c */`
+        // `return;`): the statement after them is still the body.
+        while (body_first < e.lines.items.len and e.lines.items[e.lines.items.len - 1].kind == .comment and
+            !e.atEnd() and !e.isP(e.i, "}") and e.kind(e.i) != .hash and !e.isW(e.nextCode(e.i), "else"))
+        {
+            body_first = @intCast(e.lines.items.len);
+            try e.statement(level + 1, ctx);
+        }
         // A directive or comment first means the body is not simple.
         if (body_first < e.lines.items.len and e.lines.items[body_first].kind == .code) {
             try e.shorts.append(e.arena, .{ .header_line = header, .body_line = body_first, .kind = .loop, .has_else = false });
