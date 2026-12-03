@@ -23,7 +23,8 @@ gives the same output with the config's ColumnLimit and with ColumnLimit
 raised to 10000 (ignoring the padding before a macro's `\\`). It measures
 the engine without its line breaker (plan 002 phase 2); the full corpus
 measures the breaker too (phase 3). Every native output is also formatted a second time:
-files that change again are reported as not idempotent.
+files that change again are reported as not idempotent, with in parentheses how many of
+them clang-format does not keep stable either (its output changes on a second run).
 
 clang-format's outputs are cached in tests/.cache/fmt-oracle, keyed by the
 clang-format version, the style and the file's bytes.
@@ -274,6 +275,12 @@ def main():
             _, checks = run_batched([str(MC), "fmt", "--check"], paths, tree, env)
             unstable = sorted({line.split(": would be reformatted")[0] for _, text in checks
                                for line in text.splitlines() if "would be reformatted" in line})
+            # Files clang-format itself changes on a second run (its output is
+            # not stable either) are counted apart.
+            by_path = {str(p): i for i, p in enumerate(paths)}
+            idx = [by_path[u] for u in unstable if u in by_path]
+            again = oracle.outputs(flow(style), [(want[i], sources[i][1]) for i in idx])
+            oracle_unstable = {unstable[j] for j, i in enumerate(idx) if again[j] != want[i]}
             t_bench = None
             if args.bench:
                 btree = scratch / (name + "-bench")
@@ -310,13 +317,14 @@ def main():
                 return 100.0 * a / max(1, b)
 
             a, nb = stats["all"], stats["nb"]
-            summary.append((name, a, nb, unsafe, len(unstable), t_oracle, t_native, t_bench))
+            summary.append((name, a, nb, unsafe, f"{len(unstable)} ({len(oracle_unstable)})", t_oracle, t_native, t_bench))
             print(f"\n== {name} (ColumnLimit {limit}): {a[0]}/{a[1]} files identical ({pct(a[0], a[1]):.1f}%), "
                   f"{pct(a[2], a[3]):.1f}% of lines; no-break subset {nb[0]}/{nb[1]} ({pct(nb[0], nb[1]):.1f}%), "
                   f"{pct(nb[2], nb[3]):.1f}% of lines; {unsafe} refused by the safety check; "
-                  f"{len(unstable)} not idempotent; native {t_native:.1f}s")
+                  f"{len(unstable)} not idempotent ({len(oracle_unstable)} where clang-format is not either); "
+                  f"native {t_native:.1f}s")
             for u in unstable[:10]:
-                print(f"  not idempotent: {u}")
+                print(f"  not idempotent: {u}" + (" (clang-format: not either)" if u in oracle_unstable else ""))
             refused = [line for _, text in runs for line in text.splitlines() if "internal error" in line]
             for r in refused[:10]:
                 print(f"  refused: {r}")
@@ -342,7 +350,7 @@ def main():
                 if len(lines) > limit_l:
                     print(f"... ({len(lines) - limit_l} more diff lines)")
         print("\n| config | identical files | % files | % lines | no-break identical | % no-break | "
-              "% no-break lines | refused | not idempotent | native s" + (" | clang-format s |" if args.bench else " |"))
+              "% no-break lines | refused | not idempotent (clang-format too) | native s" + (" | clang-format s |" if args.bench else " |"))
         print("|---|---|---|---|---|---|---|---|---|---|" + ("---|" if args.bench else ""))
         for name, a, nb, unsafe, unstable, _, tn, tb in summary:
             row = (f"| {name} | {a[0]} / {a[1]} | {100.0 * a[0] / max(1, a[1]):.1f} | {100.0 * a[2] / max(1, a[3]):.1f} | "
