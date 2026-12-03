@@ -207,6 +207,8 @@ pub const Decision = struct {
     /// A string literal broken over several lines: the byte offsets in
     /// its text where each continuation starts (BreakStringLiterals).
     splits: []const u32 = &.{},
+    /// A block comment as printed (ReflowComments), when it was laid out.
+    rows: []const comment.Row = &.{},
 };
 
 const Format = struct {
@@ -1246,6 +1248,33 @@ const Indenter = struct {
         return b.penalty;
     }
 
+    /// A block comment is re-indented, broken past the limit and reflowed
+    /// (see comment.breakBlockComment); returns its penalty.
+    fn layoutBlockComment(ind: *Indenter, st: *State, k: u32) Error!u32 {
+        const cur = ind.toks()[k];
+        const s = ind.s;
+        const start = st.column - cur.width;
+        const b = try comment.breakBlockComment(if (ind.out != null) ind.l.arena else ind.alloc, cur.text, .{
+            .start_col = start,
+            .orig_col = cur.orig_col,
+            .first_in_line = k == 0,
+            .limit = if (ind.l.info.in_pp or s.column_limit == 0) 0 else ind.columnLimit(),
+            .tail = cur.tail,
+            .tab_width = s.tab_width,
+            .penalty_break = s.penalty_break_comment,
+            .penalty_excess = s.penalty_excess_character,
+            .reflow = s.reflow_always,
+        }, ind.out != null);
+        st.column = b.end_col;
+        if (b.broken) {
+            for (st.stack) |*p| p.break_before_parameter = true;
+            st.no_continuation = true;
+            st.top().last_space = start;
+        }
+        if (ind.out) |o| o[k].rows = b.rows;
+        return b.penalty;
+    }
+
     fn addToken(ind: *Indenter, st: *State, newline: bool, extra_spaces: u32) Error!u32 {
         st.no_continuation = false;
         var penalty: u32 = 0;
@@ -1449,7 +1478,9 @@ const Indenter = struct {
         var penalty: u32 = 0;
         // End of line: multi-line tokens and the excess over the limit.
         const limit = ind.columnLimit();
-        if (cur.multiline) {
+        if (cur.kind == .block_comment and s.reflow_comments) {
+            penalty +|= try ind.layoutBlockComment(st, k);
+        } else if (cur.multiline) {
             if (cur.kind == .block_comment) {
                 const shift: i64 = @as(i64, st.column - cur.width) - @as(i64, cur.orig_col);
                 st.column = @intCast(@max(0, @as(i64, cur.last_width) + shift));
@@ -1460,7 +1491,7 @@ const Indenter = struct {
                 if (used > limit) penalty +|= s.penalty_excess_character *| (used - limit);
             }
         }
-        if (cur.kind == .line_comment and s.reflow_comments and s.column_limit > 0) {
+        if (cur.kind == .line_comment and s.reflow_always and s.column_limit > 0) {
             // A line comment past the limit is broken (see comment.zig).
             const start = st.column - cur.width;
             const b = try comment.breakLineComment(null, cur.norm, start, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);

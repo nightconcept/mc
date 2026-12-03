@@ -123,6 +123,9 @@ pub const Style = struct {
     insert_newline_at_eof: bool = false,
     line_ending: LineEnding = .derive_lf,
     reflow_comments: bool = true,
+    /// ReflowComments: Always (false for IndentOnly: comments are
+    /// re-indented but not broken).
+    reflow_always: bool = true,
     spaces_in_line_comment_prefix_min: u32 = 1,
     spaces_in_line_comment_prefix_max: i32 = -1,
     break_adjacent_string_literals: bool = true,
@@ -754,9 +757,11 @@ fn applyOne(s: *Style, key: []const u8, v: Node, report: *Report) ApplyError!voi
     } else if (K.is(k, "ReflowComments")) {
         if (parseBool(v)) |b| {
             s.reflow_comments = b;
+            s.reflow_always = b;
         } else {
             const e = scalarOf(v) orelse return report.addBad(k, v);
             s.reflow_comments = !K.is(e, "Never");
+            s.reflow_always = K.is(e, "Always");
         }
     } else if (K.is(k, "SpacesInLineCommentPrefix")) {
         if (v != .map) return report.addBad(k, v);

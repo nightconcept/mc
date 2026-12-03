@@ -96,6 +96,9 @@ const Tok = struct {
     /// A comment broken to fit the column limit: its rows, the first at the
     /// token's column and the others below it.
     pieces: ?[]const []const u8 = null,
+    /// For a block comment's `pieces`: each row's column relative to the
+    /// token's (the first is 0).
+    row_offs: ?[]const i32 = null,
     /// A trailing line comment continued by the next `section` line
     /// comments (clang-format's line comment section): they print below
     /// it, at its column.
@@ -2122,6 +2125,7 @@ const Engine = struct {
                 t.nl = @max(1, @min(t.t.nl_before, e.style.max_empty_lines_to_keep + 1));
             } else t.nl = 0;
             t.sp = d.col;
+            if (d.rows.len > 0) e.setRows(tk, d.rows) catch return false;
             if (d.splits.len > 0) {
                 const tt = e.text(tk);
                 const pre = comment.stringPrefixLen(tt).?;
@@ -2295,7 +2299,8 @@ const Engine = struct {
             const s = e.text(k);
             const nl = std.mem.lastIndexOfScalar(u8, s, '\n');
             if (e.toks[k].pieces) |p| {
-                w = @max(w + textWidth(p[0]), textWidth(p[p.len - 1]));
+                const off: u32 = if (e.toks[k].row_offs) |o| @intCast(@max(0, @as(i64, w) + o[o.len - 1])) else 0;
+                w = @max(w + textWidth(p[0]), off + textWidth(p[p.len - 1]));
             } else if (nl) |n| {
                 w = @intCast(lex.columnAfter(s[n + 1 ..], 0, e.style.tab_width));
             } else w += textWidth(s);
@@ -2375,7 +2380,8 @@ const Engine = struct {
             }
             const s = t.t.text(e.src);
             if (t.pieces) |p| {
-                col = t.col + textWidth(p[p.len - 1]);
+                const off: i64 = if (t.row_offs) |o| o[o.len - 1] else 0;
+                col = @as(u32, @intCast(@max(0, @as(i64, t.col) + off))) + textWidth(p[p.len - 1]);
             } else if (std.mem.lastIndexOfScalar(u8, s, '\n')) |n| {
                 col = lex.columnAfter(s[n + 1 ..], 0, e.style.tab_width);
             } else col = t.col + textWidth(s);
@@ -2653,10 +2659,48 @@ const Engine = struct {
     }
 
     /// Breaks line comments that run past the column limit (ReflowComments).
+    fn setRows(e: *Engine, k: u32, rows: []const comment.Row) Error!void {
+        const texts = try e.arena.alloc([]const u8, rows.len);
+        const offs = try e.arena.alloc(i32, rows.len);
+        for (rows, texts, offs) |r, *t, *o| {
+            t.* = r.text;
+            o.* = r.off;
+        }
+        e.toks[k].pieces = texts;
+        e.toks[k].row_offs = offs;
+    }
+
+    /// A block comment re-indented and, past the limit, broken (when the
+    /// line breaker did not lay it out already).
+    fn layoutBlockComment(e: *Engine, k: u32) Error!void {
+        const s = e.style;
+        const t = e.toks[k];
+        const txt = e.text(k);
+        const multi = std.mem.indexOfScalar(u8, txt, '\n') != null;
+        const limit: u32 = if (t.t.in_pp) 0 else s.column_limit;
+        if (!multi and (limit == 0 or !s.reflow_always or t.col + textWidth(txt) <= limit)) return;
+        const l = e.lines.items[t.line];
+        const b = try comment.breakBlockComment(e.arena, txt, .{
+            .start_col = t.col,
+            .orig_col = t.t.col,
+            .first_in_line = l.first == k and !l.joined,
+            .limit = limit,
+            .tab_width = s.tab_width,
+            .penalty_break = s.penalty_break_comment,
+            .penalty_excess = s.penalty_excess_character,
+            .reflow = s.reflow_always,
+        }, true);
+        try e.setRows(k, b.rows);
+    }
+
     fn reflowComments(e: *Engine) Error!void {
         const s = e.style;
-        const breaking = s.column_limit > 0 and s.reflow_comments;
+        const breaking = s.column_limit > 0 and s.reflow_always;
         for (e.toks, 0..) |*t, k| {
+            if (t.t.kind == .block_comment and s.reflow_comments and t.pieces == null and !t.verbatim and !t.off) {
+                try e.layoutBlockComment(@intCast(k));
+                continue;
+            }
             if (t.t.kind != .line_comment or t.verbatim or t.off or t.t.in_pp or t.absorbed) continue;
             var pieces: std.ArrayList([]const u8) = .empty;
             var broken = false;
@@ -2933,20 +2977,22 @@ const Engine = struct {
             }
             if (t.pieces) |pieces| {
                 // A broken comment or string: its rows at the token's column.
+                var row_col = t.col;
                 for (pieces, 0..) |p, i| {
                     if (i > 0) {
                         while (out.items.len > 0 and out.items[out.items.len - 1] == ' ') out.items.len -= 1;
                         try out.append(e.arena, '\n');
-                        try e.appendIndent(&out, t.level, t.col, 0);
+                        row_col = if (t.row_offs) |o| @intCast(@max(0, @as(i64, t.col) + o[i])) else t.col;
+                        if (p.len > 0) try e.appendIndent(&out, t.level, row_col, 0);
                     }
                     try out.appendSlice(e.arena, p);
                 }
-                col = t.col + textWidth(pieces[pieces.len - 1]);
+                col = row_col + textWidth(pieces[pieces.len - 1]);
                 continue;
             }
             switch (t.t.kind) {
                 .line_comment => try e.printLineComment(&out, s),
-                .block_comment => try e.printBlockComment(&out, s, t.t.col, col),
+                .block_comment => try appendNoCr(e.arena, &out, s),
                 // Tokens can span lines (`\` continuations in #pragma text,
                 // strings): line endings are restored below.
                 else => try appendNoCr(e.arena, &out, s),
@@ -3004,59 +3050,6 @@ const Engine = struct {
             return;
         }
         try out.appendSlice(e.arena, s);
-    }
-
-    fn printBlockComment(e: *Engine, out: *std.ArrayList(u8), s: []const u8, orig_col: u32, new_col: u32) Error!void {
-        if (std.mem.indexOfScalar(u8, s, '\n') == null) return out.appendSlice(e.arena, s);
-        const tw = e.style.tab_width;
-        var lines: std.ArrayList([]const u8) = .empty;
-        var it = std.mem.splitScalar(u8, s, '\n');
-        while (it.next()) |l| try lines.append(e.arena, std.mem.trimEnd(u8, l, " \t\r"));
-        const n = lines.items.len;
-        // The decoration (clang-format's BreakableBlockComment): "* " shrunk
-        // to what every continuation line starts with; an empty last line
-        // (just `*/`) does not count.
-        var deco: []const u8 = "* ";
-        for (lines.items[1..], 1..) |l, i| {
-            if (deco.len == 0) break;
-            const c = content(l, i + 1 == n);
-            if (i + 1 == n) {
-                if (c.len == 0) break;
-            } else if (c.len > 0 and std.mem.startsWith(u8, deco, c)) continue;
-            while (!std.mem.startsWith(u8, c, deco)) deco = deco[0 .. deco.len - 1];
-        }
-        // `**` lines starting in the comment's own column keep the stars there.
-        var deco_off: u32 = 1;
-        if (n >= 2) {
-            const l1 = lines.items[1];
-            const body1 = std.mem.trimStart(u8, l1, " \t");
-            if (std.mem.startsWith(u8, content(l1, n == 2), "**") and lex.columnAfter(l1[0 .. l1.len - body1.len], 0, tw) == orig_col) deco_off = 0;
-        }
-        try out.appendSlice(e.arena, lines.items[0]);
-        const delta: i64 = @as(i64, new_col) - @as(i64, orig_col);
-        for (lines.items[1..]) |line| {
-            try out.append(e.arena, '\n');
-            const body = std.mem.trimStart(u8, line, " \t");
-            if (body.len == 0) continue;
-            const ws = line[0 .. line.len - body.len];
-            if (deco.len > 0) {
-                try e.appendIndent(out, e.toks[0].level, new_col + deco_off, 0);
-            } else if (delta == 0) {
-                try out.appendSlice(e.arena, ws);
-            } else {
-                const old_indent = lex.columnAfter(ws, 0, tw);
-                try e.appendIndent(out, e.toks[0].level, @intCast(@max(0, @as(i64, old_indent) + delta)), 0);
-            }
-            try out.appendSlice(e.arena, body);
-        }
-    }
-
-    /// A block comment line without its leading whitespace (and, on the
-    /// last line, without the closing `*/`).
-    fn content(line: []const u8, last: bool) []const u8 {
-        var c = std.mem.trimStart(u8, line, " \t");
-        if (last and std.mem.endsWith(u8, c, "*/")) c = c[0 .. c.len - 2];
-        return c;
     }
 };
 

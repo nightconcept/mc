@@ -88,8 +88,47 @@ fn same(sa: []const u8, a: Tok, sb: []const u8, b: Tok) bool {
     const ta = sa[a.start..a.end];
     const tb = sb[b.start..b.end];
     switch (a.kind) {
-        .line_comment, .block_comment, .pp_text => return eqlIgnoringSpace(ta, tb),
+        .block_comment => return eqlBlockComment(ta, tb),
+        .line_comment, .pp_text => return eqlIgnoringSpace(ta, tb),
         else => return std.mem.eql(u8, ta, tb),
+    }
+}
+
+/// Characters of a block comment that matter: not whitespace, and not the
+/// decoration `*` starting a continuation line (ReflowComments moves words
+/// between lines, adding or dropping decorations).
+const BlockChars = struct {
+    s: []const u8,
+    i: usize = 0,
+    line_start: bool = false,
+
+    fn next(it: *BlockChars) ?u8 {
+        while (it.i < it.s.len) {
+            const c = it.s[it.i];
+            it.i += 1;
+            if (c == '\n') {
+                it.line_start = true;
+                continue;
+            }
+            if (std.ascii.isWhitespace(c)) continue;
+            if (it.line_start) {
+                it.line_start = false;
+                if (c == '*' and !(it.i < it.s.len and it.s[it.i] == '/')) continue;
+            }
+            return c;
+        }
+        return null;
+    }
+};
+
+fn eqlBlockComment(a: []const u8, b: []const u8) bool {
+    var x: BlockChars = .{ .s = a };
+    var y: BlockChars = .{ .s = b };
+    while (true) {
+        const ca = x.next();
+        const cb = y.next();
+        if (ca != cb) return false;
+        if (ca == null) return true;
     }
 }
 
@@ -116,6 +155,9 @@ test "whitespace changes pass, token changes fail" {
     try std.testing.expect(try check(arena, "a; // c\nb;\n", "a; // c b;\n") != null);
     // Moving code onto a directive line changes the directive.
     try std.testing.expect(try check(arena, "#define X 1\nint y;\n", "#define X 1 int y;\n") != null);
+    // Block comments may gain or lose decorations when reflowed.
+    try std.testing.expect(try check(arena, "/* a\n * b c */\n", "/* a b\n * c */\n") == null);
+    try std.testing.expect(try check(arena, "/* a\n * b c */\n", "/* a b\n * d */\n") != null);
     // Splitting `+ +` into `++` changes tokens.
     try std.testing.expect(try check(arena, "a + +b;", "a ++b;") != null);
 }

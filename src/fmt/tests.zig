@@ -1587,3 +1587,35 @@ test "K&R parameter declarations end the line" {
         \\
     );
 }
+
+test "block comments are re-indented, broken and reflowed" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\/* Only enable HIDAPI support if you want to support Steam Controllers on iOS and tvOS */
+        \\int x; /* a trailing comment that is much too long to fit within the column limit */
+        \\void f() {
+        \\    /* decorated
+        \\       * badly
+        \\     */
+        \\  /*
+        \\   * Using the SDL_HINT_GAMECONTROLLERCONFIG hint or the SDL_GameControllerAddMapping() you
+        \\   * can add support.
+        \\   */
+        \\}
+        \\
+    ,
+        \\/* Only enable HIDAPI support if you want to support Steam Controllers on iOS
+        \\ * and tvOS */
+        \\int x; /* a trailing comment that is much too long to fit within the column
+        \\          limit */
+        \\void f() {
+        \\  /* decorated
+        \\   * badly
+        \\   */
+        \\  /*
+        \\   * Using the SDL_HINT_GAMECONTROLLERCONFIG hint or the
+        \\   * SDL_GameControllerAddMapping() you can add support.
+        \\   */
+        \\}
+        \\
+    );
+}
