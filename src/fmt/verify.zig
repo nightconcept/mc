@@ -45,6 +45,26 @@ fn mergeLineComments(arena: std.mem.Allocator, src: []const u8, toks: []const le
     var k: usize = 0;
     while (k < toks.len) {
         const t = toks[k];
+        if (t.kind == .string) {
+            // Adjacent string literals compare by their concatenation, so a
+            // literal split in two (BreakStringLiterals) is the same.
+            const first_text = t.text(src);
+            const pre = comment.stringPrefixLen(first_text);
+            var words: std.ArrayList(u8) = .empty;
+            const first = k;
+            while (k < toks.len and toks[k].kind == .string) : (k += 1) {
+                const s = toks[k].text(src);
+                const p = comment.stringPrefixLen(s);
+                if (k > first and pre != null and p != null and std.mem.eql(u8, s[0..p.?], first_text[0..pre.?])) {
+                    try words.appendSlice(arena, s[p.? .. s.len - 1]);
+                } else {
+                    if (k > first) try words.append(arena, 0);
+                    try words.appendSlice(arena, if (p != null) s[0 .. s.len - 1] else s);
+                }
+            }
+            try out.append(arena, .{ .kind = .string, .start = t.start, .end = toks[k - 1].end, .nl_before = toks[first].nl_before, .in_pp = t.in_pp, .words = words.items });
+            continue;
+        }
         if (t.kind != .line_comment) {
             try out.append(arena, .{ .kind = t.kind, .start = t.start, .end = t.end, .nl_before = t.nl_before, .in_pp = t.in_pp });
             k += 1;

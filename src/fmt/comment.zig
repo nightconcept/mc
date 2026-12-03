@@ -1,4 +1,5 @@
-//! Breaking comments that run past the column limit (ReflowComments), the
+//! Breaking comments (ReflowComments) and string literals
+//! (BreakStringLiterals) that run past the column limit, the
 //! way clang-format's BreakableToken does: a comment is split at the last
 //! blank that keeps a piece within the limit, and each continuation repeats
 //! the comment's prefix (`// `) at the comment's column.
@@ -208,4 +209,119 @@ test "line comment split" {
     try std.testing.expectEqual(@as(usize, 2), b.pieces.len);
     try std.testing.expectEqualStrings("// boolean is cast to int* in doom. so to keep size the same, make boolean an", b.pieces[0]);
     try std.testing.expectEqualStrings("// int.", b.pieces[1]);
+}
+
+// ---------------------------------------------------------------------------
+// String literals (BreakStringLiterals): `"abc def"` past the limit becomes
+// `"abc "` and `"def"` on the next line, at the literal's column.
+
+/// Length of the encoding prefix and opening quote of a string literal this
+/// can break (`"`, `u"`, `U"`, `u8"`, `L"`), or null.
+pub fn stringPrefixLen(text: []const u8) ?usize {
+    if (text.len < 2 or text[text.len - 1] != '"') return null;
+    for ([_][]const u8{ "\"", "u8\"", "u\"", "U\"", "L\"" }) |p| {
+        if (std.mem.startsWith(u8, text, p) and text.len >= p.len + 1) return p.len;
+    }
+    return null;
+}
+
+fn escapeLen(text: []const u8) usize {
+    if (text.len < 2) return text.len;
+    var n: usize = switch (text[1]) {
+        'u' => 6,
+        'U' => 10,
+        'x' => blk: {
+            var i: usize = 2;
+            while (i < text.len and std.ascii.isHex(text[i])) i += 1;
+            break :blk i;
+        },
+        '0'...'7' => blk: {
+            var i: usize = 1;
+            while (i < text.len and i < 4 and text[i] >= '0' and text[i] <= '7') i += 1;
+            break :blk i;
+        },
+        else => 1 + (std.unicode.utf8ByteSequenceLength(text[1]) catch 1),
+    };
+    n = @min(n, text.len);
+    return n;
+}
+
+/// Where to split string content `text` (starting at column `used`) so the
+/// first part ends by `limit`: after the last blank, else after the last
+/// `/`, else after the last punctuation, else as late as possible
+/// (clang-format's getStringSplit). Returns the byte length of the first
+/// part.
+pub fn stringSplit(text: []const u8, used: u32, limit: u32, tab_width: u32) ?usize {
+    if (text.len == 0 or limit <= used) return null;
+    const max_split = limit - used;
+    var chars: u32 = 0;
+    var space: usize = 0;
+    var slash: usize = 0;
+    var word: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        var adv: usize = undefined;
+        if (text[i] == '\\') {
+            adv = escapeLen(text[i..]);
+            chars += @intCast(adv);
+        } else {
+            adv = @min(text.len - i, std.unicode.utf8ByteSequenceLength(text[i]) catch 1);
+            chars += width(text[i .. i + adv], used + chars, tab_width);
+        }
+        if (chars > max_split or text.len - i <= adv) break;
+        if (isBlank(text[i])) space = i;
+        if (text[i] == '/') slash = i;
+        if (adv == 1 and !std.ascii.isAlphanumeric(text[i])) word = i;
+        i += adv;
+    }
+    if (space != 0) return space + 1;
+    if (slash != 0) return slash + 1;
+    if (word != 0) return word + 1;
+    if (i != 0) return i;
+    return null;
+}
+
+pub const BrokenString = struct {
+    penalty: u32,
+    /// Column after the last piece (before the unbreakable tail).
+    end_col: u32,
+    broken: bool,
+};
+
+/// Breaks string literal `text` starting at column `col`; `tail` columns
+/// that cannot be broken follow it. Offsets of the splits in `text` go to
+/// `splits` when given.
+pub fn breakString(text: []const u8, col: u32, limit: u32, tail: u32, tab_width: u32, penalty_break: u32, splits: ?*std.ArrayList(u32), arena: std.mem.Allocator) error{OutOfMemory}!BrokenString {
+    const pre = stringPrefixLen(text) orelse return .{ .penalty = 0, .end_col = col + width(text, col, tab_width), .broken = false };
+    const content = text[pre .. text.len - 1];
+    const content_col = col + @as(u32, @intCast(pre));
+    var csc = content_col;
+    var off: usize = 0;
+    var remaining = tail + 1 + width(content, csc, tab_width);
+    var penalty: u32 = 0;
+    var broken = false;
+    while (csc + remaining > limit) {
+        const sp = stringSplit(content[off..], csc, limit -| 1, tab_width) orelse break;
+        const new_remaining = tail + 1 + width(content[off + sp ..], content_col, tab_width);
+        if (new_remaining >= remaining) break;
+        if (splits) |l| try l.append(arena, @intCast(pre + off + sp));
+        penalty +|= penalty_break;
+        off += sp;
+        remaining = new_remaining;
+        csc = content_col;
+        broken = true;
+    }
+    return .{ .penalty = penalty, .end_col = csc + remaining - tail, .broken = broken };
+}
+
+test "string split" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var splits: std.ArrayList(u32) = .empty;
+    const text = "\"  -b           compile with built-in memory and bounds checker (implies -g)\\n\"";
+    const b = try breakString(text, 4, 80, 0, 8, 1000, &splits, arena);
+    try std.testing.expect(b.broken);
+    try std.testing.expectEqual(@as(usize, 1), splits.items.len);
+    try std.testing.expectEqualStrings("\"  -b           compile with built-in memory and bounds checker (implies ", text[0..splits.items[0]]);
 }

@@ -201,6 +201,9 @@ pub const Decision = struct {
     newline: bool,
     /// Column when `newline`, else spaces before the token.
     col: u32,
+    /// A string literal broken over several lines: the byte offsets in
+    /// its text where each continuation starts (BreakStringLiterals).
+    splits: []const u32 = &.{},
 };
 
 const Format = struct {
@@ -1201,6 +1204,24 @@ const Indenter = struct {
         return cs.indent;
     }
 
+    /// A string literal past the limit is split into adjacent literals.
+    fn breakString(ind: *Indenter, st: *State, k: u32) Error!u32 {
+        const cur = ind.toks()[k];
+        const s = ind.s;
+        const tail: u32 = if (st.next < ind.toks().len and ind.canBreak(st)) 0 else cur.tail;
+        const limit = ind.columnLimit();
+        if (tail >= limit) return 0;
+        const start = st.column - cur.width;
+        var splits: std.ArrayList(u32) = .empty;
+        const b = try comment.breakString(cur.text, start, limit, tail, s.tab_width, s.penalty_break_string, if (ind.out != null) &splits else null, ind.l.arena);
+        if (!b.broken) return 0;
+        st.column = b.end_col;
+        for (st.stack) |*p| p.break_before_parameter = true;
+        st.top().last_space = start;
+        if (ind.out) |o| o[k].splits = splits.items;
+        return b.penalty;
+    }
+
     fn addToken(ind: *Indenter, st: *State, newline: bool, extra_spaces: u32) Error!u32 {
         st.no_continuation = false;
         var penalty: u32 = 0;
@@ -1392,7 +1413,6 @@ const Indenter = struct {
         try ind.movePastFakeLParens(st, newline);
         ind.movePastScopeCloser(st);
         const allow_break = !st.topC().no_line_break and !st.topC().no_line_break_in_operand;
-        _ = allow_break;
         try ind.movePastScopeOpener(st, newline);
         ind.movePastFakeRParens(st);
         if (cur.isString() and st.start_of_string_literal == 0) {
@@ -1422,8 +1442,13 @@ const Indenter = struct {
             const b = try comment.breakLineComment(null, cur.norm, start, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
             penalty +|= b.penalty;
             st.column = b.end_col;
-        } else if (st.column > limit and s.column_limit > 0) {
-            penalty +|= s.penalty_excess_character *| (st.column - limit);
+        } else {
+            if (cur.isString() and !cur.multiline and allow_break and s.break_string_literals and
+                s.column_limit > 0 and !ind.l.info.in_pp)
+            {
+                penalty +|= try ind.breakString(st, k);
+            }
+            if (st.column > limit and s.column_limit > 0) penalty +|= s.penalty_excess_character *| (st.column - limit);
         }
         // Comma separated lists in columns.
         if (cur.list != none) {

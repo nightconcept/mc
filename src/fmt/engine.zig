@@ -2038,6 +2038,18 @@ const Engine = struct {
                 t.nl = @max(1, @min(t.t.nl_before, e.style.max_empty_lines_to_keep + 1));
             } else t.nl = 0;
             t.sp = d.col;
+            if (d.splits.len > 0) {
+                const tt = e.text(tk);
+                const pre = comment.stringPrefixLen(tt).?;
+                const pieces = e.arena.alloc([]const u8, d.splits.len + 1) catch return false;
+                var from: usize = 0;
+                for (d.splits, 0..) |at, i| {
+                    pieces[i] = std.mem.concat(e.arena, u8, &.{ if (i == 0) "" else tt[0..pre], tt[from..at], "\"" }) catch return false;
+                    from = at;
+                }
+                pieces[d.splits.len] = std.mem.concat(e.arena, u8, &.{ tt[0..pre], tt[from..] }) catch return false;
+                t.pieces = pieces;
+            }
         }
         if (e.style.column_limit > 0 and e.rowWidth(row_start, end) > e.style.column_limit) over = true;
         if (over) e.overflow += 1;
@@ -2198,7 +2210,9 @@ const Engine = struct {
             if (k > first) w += e.toks[k].sp;
             const s = e.text(k);
             const nl = std.mem.lastIndexOfScalar(u8, s, '\n');
-            if (nl) |n| {
+            if (e.toks[k].pieces) |p| {
+                w = @max(w + textWidth(p[0]), textWidth(p[p.len - 1]));
+            } else if (nl) |n| {
                 w = @intCast(lex.columnAfter(s[n + 1 ..], 0, e.style.tab_width));
             } else w += textWidth(s);
         }
@@ -2276,7 +2290,9 @@ const Engine = struct {
                 t.col = col + t.sp;
             }
             const s = t.t.text(e.src);
-            if (std.mem.lastIndexOfScalar(u8, s, '\n')) |n| {
+            if (t.pieces) |p| {
+                col = t.col + textWidth(p[p.len - 1]);
+            } else if (std.mem.lastIndexOfScalar(u8, s, '\n')) |n| {
                 col = lex.columnAfter(s[n + 1 ..], 0, e.style.tab_width);
             } else col = t.col + textWidth(s);
         }
@@ -2796,16 +2812,21 @@ const Engine = struct {
                 try e.appendIndent(&out, t.level, t.sp, col);
                 col += t.sp;
             }
-            switch (t.t.kind) {
-                .line_comment => if (t.pieces) |pieces| {
-                    for (pieces, 0..) |p, i| {
-                        if (i > 0) {
-                            try out.append(e.arena, '\n');
-                            try e.appendIndent(&out, t.level, t.col, 0);
-                        }
-                        try out.appendSlice(e.arena, p);
+            if (t.pieces) |pieces| {
+                // A broken comment or string: its rows at the token's column.
+                for (pieces, 0..) |p, i| {
+                    if (i > 0) {
+                        while (out.items.len > 0 and out.items[out.items.len - 1] == ' ') out.items.len -= 1;
+                        try out.append(e.arena, '\n');
+                        try e.appendIndent(&out, t.level, t.col, 0);
                     }
-                } else try e.printLineComment(&out, s),
+                    try out.appendSlice(e.arena, p);
+                }
+                col = t.col + textWidth(pieces[pieces.len - 1]);
+                continue;
+            }
+            switch (t.t.kind) {
+                .line_comment => try e.printLineComment(&out, s),
                 .block_comment => try e.printBlockComment(&out, s, t.t.col, col),
                 // Tokens can span lines (`\` continuations in #pragma text,
                 // strings): line endings are restored below.
