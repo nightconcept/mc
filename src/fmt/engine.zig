@@ -912,10 +912,17 @@ const Engine = struct {
                 // A directive inside a statement: the directive is a line,
                 // the statement's first part is formatted on its own and the
                 // rest keeps its original layout (marked verbatim).
-                if (k > start) {
-                    const idx = try e.addLine(start, k, level, ctx);
+                // Comments on their own lines just before the directive are
+                // comment lines (clang-format flushes them before it).
+                var cut = k;
+                while (cut > start and e.isComment(cut - 1)) cut -= 1;
+                while (cut < k and e.toks[cut].t.nl_before == 0) cut += 1;
+                if (cut > start) {
+                    const idx = try e.addLine(start, cut, level, ctx);
                     e.lines.items[idx].split = true;
                 }
+                e.i = cut;
+                while (e.i < k) try e.commentLine();
                 try e.directive(level);
                 const rest = e.i;
                 if (e.atEnd()) return;
