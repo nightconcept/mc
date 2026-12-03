@@ -38,7 +38,9 @@ wins over `.clang-format`.
 - [ ] Phase 2: close the remaining non-breaking diff categories (in
   progress: 86-92% of no-break files identical per config; `llvm` and
   `google` past the 90% target, the others not yet).
-- [ ] Phase 3 (phase B of line breaking): penalty-based line breaker.
+- [ ] Phase 3 (phase B of line breaking): penalty-based line breaker (in
+  progress: the breaker, string and line comment breaking are in; 67-73% of
+  all files identical per config against a 95% target).
 - [ ] Phase 4: drop the escape hatch and clang-format from `fetch_tools.py`
   for `fmt` (keep it only while `mc lint` needs clang-tidy).
 - [ ] Native lint (separate plan), with the same `[lint]` over
@@ -91,9 +93,9 @@ wins over `.clang-format`.
 | 8 | `AlignConsecutiveMacros`, `AlignTrailingComments` | done |
 | 9 | `SortIncludes`, `IncludeBlocks` (Preserve/Merge/Regroup with the preset's categories) | done; custom `IncludeCategories` ignored |
 | 10 | `MaxEmptyLinesToKeep`, `KeepEmptyLines*`, `InsertNewlineAtEOF`, `LineEnding` | done |
-| 11 | `ColumnLimit` | partial: used for merging decisions and `\` alignment, no breaking |
+| 11 | `ColumnLimit` | phase 3: lines that do not fit are broken |
 | 12 | `AlignConsecutiveAssignments/Declarations`, `AlignEscapedNewlines` | done in phase 2 (one-row statements; `AlignCompound`/`PadOperators` with phase 3) |
-| 13 | `BinPackArguments/Parameters`, `AlignAfterOpenBracket`, `BreakAfterReturnType`, `AlwaysBreakBeforeMultilineStrings`, `ReflowComments` | phase 3 (needs the line breaker) |
+| 13 | `BinPackArguments/Parameters`, `AlignAfterOpenBracket`, `BreakAfterReturnType`, `AlwaysBreakBeforeMultilineStrings`, `ReflowComments` | phase 3: in (`ReflowComments` for line comments only) |
 | — | `InsertBraces`, `RemoveBracesLLVM`, `RemoveParentheses`, `RemoveSemicolon`, `QualifierAlignment`, `SeparateDefinitionBlocks`, `IntegerLiteralSeparator`, `IndentCaseBlocks`, `AlignConsecutiveBitFields` | unsupported (note, ignored) |
 
 **`InsertBraces`:** not supported. It changes tokens, which the safety
@@ -116,10 +118,20 @@ macro and trailing-comment alignment → printer), `includes.zig`,
   one line; one that doesn't keeps the author's line breaks, with
   continuation lines re-indented by the same delta as the first line.
   `mc fmt` reports how many lines exceed `ColumnLimit`.
-- **Phase B (phase 3):** a penalty-based breaker like clang-format's
-  `ContinuationIndenter` + `UnwrappedLineFormatter` (Dijkstra over
-  break/no-break states, the `Penalty*` options, bin-packing and
-  `AlignAfterOpenBracket`).
+- **Phase B (phase 3, in):** `src/fmt/breaker.zig`, a penalty-based
+  breaker modelled on clang-format's `TokenAnnotator` (split penalties,
+  must/can-break rules, fake parentheses from its `ExpressionParser`,
+  comma-separated-list column formats), `ContinuationIndenter` (the indent
+  stack, `BreakBeforeParameter`, `NoLineBreak`, the new-line column rules)
+  and `UnwrappedLineFormatter` (best-first search over break/no-break
+  states, deduplicated, with clang-format's 50 000-state cutoff for the
+  paren stack; we give up and keep the author's breaks past 2 million).
+  `src/fmt/comment.zig` splits line comments and string literals like its
+  `BreakableToken`. clang-format's sources (Apache-2.0 WITH
+  LLVM-exception) were the behavioural reference; the code is our own.
+  The engine still builds unwrapped lines, joins short constructs and
+  aligns; it hands each line that does not fit (or has a must-break) to
+  the breaker.
 
 ### Verbatim regions
 
@@ -168,6 +180,53 @@ subset is what phase 2 is measured on. `--dump DIR` writes one `.diff` per
 differing file for bucketing.
 
 ### Results
+
+**Phase 3** (2026-12-02, `python tests/fmt_diff.py --subset`, same
+oracle and corpus, 782 files; "before" is the phase 2 engine on the same
+corpus).
+
+| config | identical files (before) | % files (before) | % lines (before) | no-break % (before) | refused | not idempotent (before) |
+|---|---|---|---|---|---|---|
+| mc-default | 567 / 782 (452) | **72.5** (57.8) | 96.1 (93.6) | 89.9 (85.9) | 0 | 0 (0) |
+| llvm | 538 / 782 (323) | **68.8** (41.3) | 95.1 (87.8) | 92.8 (91.6) | 0 | 2 (1) |
+| google | 523 / 782 (322) | **66.9** (41.2) | 95.0 (87.4) | 93.0 (91.7) | 0 | 2 (1) |
+| llvm-allman-4 | 544 / 782 (378) | 69.6 (48.3) | 95.5 (91.5) | 91.6 (88.9) | 0 | 2 (2) |
+| microsoft | 554 / 782 (453) | 70.8 (57.9) | 96.0 (92.6) | 89.4 (85.7) | 0 | 2 (0) |
+| llvm-align | 459 / 782 (309) | 58.7 (39.5) | 93.8 (87.2) | 90.9 (89.3) | 0 | 2 (1) |
+
+The exit criterion (95% of all files for llvm, google, mc-default) is not
+met. The files that are not idempotent are TinyCC's `testfp.c` (a stray
+`\` line splice, as before) and line comment sections clang-format itself
+changes on a second pass (`//STRIFE-FIXME` in doomgeneric's `d_iwad.c`
+gains a space; a comment after an Allman `{` in `arm-asm.c` becomes a
+section once the brace moves): our first pass matches clang-format's
+output in both.
+
+Speed: `mc fmt --stdout` on TinyCC's `tccgen.c` (8988 lines) takes about
+80 ms per run, against about 550 ms for clang-format; the phase 2 binary
+measures the same 80 ms on this machine today (the earlier 55 ms was a
+quieter run). The engine itself (no process start or style lookup)
+formats it in 30 ms against 20 ms for phase 2.
+
+Remaining buckets (files that differ for `llvm`, a file can be in
+several): comments 134, code 127, macro bodies 63, string literals 48,
+directives 41, braced lists 17. In detail:
+
+- Block comments are kept as written (clang-format reflows them past the
+  limit, re-joining lines); line comment sections are split but not
+  re-joined with the next line (clang-format's reflow).
+- Phase 2 annotation guesses that matter more now that lines break:
+  casts before a parenthesis or unary minus (`(time_t)(l_timet) t`,
+  `(DWORD) - 4`), `*` after an unknown macro type outside parameter lists,
+  function pointer typedefs with a calling-convention macro.
+- Statement expressions `({ ... })` and directive-split `if`/`else` chains
+  (the part after a directive keeps its original layout).
+- String literals inside `#define` bodies are not broken (they would need
+  a `\` per piece), and macro bodies with several statements are joined
+  differently.
+- TinyCC's preprocessor tests (macro-call lines without `;`).
+- Braced lists with comments, nested braces or a trailing comma split by
+  a directive still use the phase 2 one-per-line layout.
 
 **Phase 2** (2026-12-02, `python tests/fmt_diff.py --subset`, oracle
 clang-format 22.1.8, 776 files: the corpus above without files over
@@ -290,7 +349,7 @@ is at 86-92% per config (see Results) with 0 refusals: `llvm` and
 `llvm-allman-4` and `llvm-align` do not yet. The rest is the
 bucket list under Results; several of its items (column-layout braced
 lists, comments inside braced lists) are better done with phase 3's
-breaker than as special cases. Phase 3 has not started.
+breaker than as special cases. Phase 3 is in progress (see below).
 
 ---
 
@@ -305,6 +364,26 @@ breaker than as special cases. Phase 3 has not started.
 
 **Exit criteria:** ≥ 95% byte-identical on the whole corpus for `llvm`,
 `google` and `mc-default`; under the performance target.
+
+**Status:** [ ] in progress. In: the breaker (`breaker.zig`) with
+`ColumnLimit`, every `Penalty*` option, `BinPackArguments`/`Parameters`,
+`AlignAfterOpenBracket`, `AlignOperands`, `AllowAllArgumentsOnNextLine`,
+`AllowAllParametersOfDeclarationOnNextLine`, `BreakBeforeBinaryOperators`,
+`BreakBeforeTernaryOperators`, `ContinuationIndentWidth`,
+`BreakAfterReturnType`, `IndentWrappedFunctionNames`,
+`Cpp11BracedListStyle`/`BracedInitializerIndentWidth` and comma-separated
+list columns; `#if`/`#elif` conditions broken with aligned `\`;
+`BreakStringLiterals`; `ReflowComments` for line comments (split, and
+sections moved with their trailing comment); the short-construct joiner
+respecting forced breaks and `ColumnLimit: 0`; the safety check comparing
+split comments by their words and split literals by their concatenation.
+Reached: 72.5% / 68.8% / 66.9% of all files for mc-default / llvm /
+google (from 57.8 / 41.3 / 41.2), 95-96% of lines; the buckets left are
+under Results. `AlignArrayOfStructures` is not implemented. Speed is
+unchanged from phase 2 on a real run (about 80 ms for `tccgen.c` against
+clang-format's 550 ms), short of the 50 ms target set in phase 1.
+
+Phase 4 (below) starts once this criterion is met.
 
 ---
 
