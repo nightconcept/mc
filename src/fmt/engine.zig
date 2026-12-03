@@ -25,6 +25,7 @@
 const std = @import("std");
 const lex = @import("lex.zig");
 const style_mod = @import("style.zig");
+const breaker = @import("breaker.zig");
 const Style = style_mod.Style;
 
 pub const Options = struct {
@@ -1859,6 +1860,7 @@ const Engine = struct {
         if (last == li and !multi_line and l.kind == .code and e.layoutTrailingCommaList(first, end, indent)) return;
         const width = e.joinedWidth(li, last);
         const fits = width != null and (e.style.column_limit == 0 or indent + width.? <= e.style.column_limit);
+        if (last == li and e.breakLine(li, end, indent, must_break or multi_line or !fits)) return;
         if (!must_break and !multi_line and fits) return;
         if (last != li) return; // joined lines always fit
         // A line that fits but must break (after a comment, between
@@ -1931,6 +1933,88 @@ const Engine = struct {
             }
         }
         if (over) e.overflow += 1;
+    }
+
+    /// Lays out line `li` with the line breaker when it does not fit or has
+    /// to break (`needed`), or when it might (a comment on its own row, a
+    /// kept break without a column limit). Returns false, changing nothing,
+    /// for a line the breaker does not handle.
+    fn breakLine(e: *Engine, li: u32, end: u32, indent: u32, needed: bool) bool {
+        const l = e.lines.items[li];
+        if (l.kind != .code or l.verbatim) return false;
+        var want = needed;
+        var k = l.first + 1;
+        while (k < end) : (k += 1) {
+            if (e.toks[k].t.kind == .eod) {
+                if (k + 1 != end) return false;
+                continue;
+            }
+            if (e.toks[k].t.in_pp != e.toks[l.first].t.in_pp or e.toks[k].off) return false;
+            if (e.isComment(k) and e.toks[k].t.nl_before > 0) want = true;
+            if (e.style.column_limit == 0 and e.toks[k].t.nl_before > 0) want = true;
+        }
+        if (!want) return false;
+        var bt: std.ArrayList(breaker.Tok) = .empty;
+        var idx: std.ArrayList(u32) = .empty;
+        k = l.first;
+        while (k < end) : (k += 1) {
+            const t = e.toks[k];
+            if (t.t.kind == .eod) continue;
+            const role: breaker.Role = switch (t.role) {
+                .unary => .unary,
+                .binary => .binary,
+                .assign => .assign,
+                .pointer => .pointer,
+                .prefix_incdec => .prefix_incdec,
+                .postfix_incdec => .postfix_incdec,
+                .ternary_q, .ternary_colon => .ternary,
+                .cast_rparen => .cast_rparen,
+                .block_lbrace => .block_lbrace,
+                .braced_lbrace => .braced_lbrace,
+                .case_colon => .case_colon,
+                .label_colon => .label_colon,
+                .bitfield_colon => .bitfield_colon,
+                .ctrl_lparen => .ctrl_lparen,
+                .call_lparen => .call_lparen,
+                .decl_lparen => .decl_lparen,
+                else => .none,
+            };
+            const nl = if (k == l.first) 0 else t.t.nl_before + @intFromBool(t.t.esc_nl_before and l.in_macro and t.t.nl_before == 0);
+            bt.append(e.arena, .{
+                .text = e.text(k),
+                .kind = t.t.kind,
+                .role = role,
+                .spaces = t.sp,
+                .nl_before = nl,
+                .orig_col = t.t.col,
+                .keyword = t.t.kind == .ident and isKeyword(e.text(k)),
+            }) catch return false;
+            idx.append(e.arena, k) catch return false;
+        }
+        var scratch_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer scratch_state.deinit();
+        const info: breaker.LineInfo = .{
+            .first_indent = indent,
+            .level = l.level,
+            .must_be_decl = (l.ctx == .top or l.ctx == .record) and !l.in_macro,
+            .in_pp = l.in_macro or l.kind == .pp,
+            .multi_var = l.multi_var,
+        };
+        const decisions = (breaker.layout(e.arena, scratch_state.allocator(), &e.style, bt.items, info) catch return false) orelse return false;
+        var over = false;
+        var row_start = l.first;
+        for (idx.items[1..], decisions[1..]) |tk, d| {
+            const t = &e.toks[tk];
+            if (d.newline) {
+                if (e.style.column_limit > 0 and e.rowWidth(row_start, tk) > e.style.column_limit) over = true;
+                row_start = tk;
+                t.nl = @max(1, @min(t.t.nl_before, e.style.max_empty_lines_to_keep + 1));
+            } else t.nl = 0;
+            t.sp = d.col;
+        }
+        if (e.style.column_limit > 0 and e.rowWidth(row_start, end) > e.style.column_limit) over = true;
+        if (over) e.overflow += 1;
+        return true;
     }
 
     /// A braced list ending in a trailing comma (`{a, b, c,}`) breaks after

@@ -31,6 +31,8 @@ pub const ReturnTypeBreak = enum { none, automatic, exceptshortype, all, top_lev
 pub const BracketAlign = enum { dont_align, @"align", always_break, block_indent };
 pub const BinPackParams = enum { bin_pack, one_per_line, always_one_per_line };
 pub const BitFieldSpacing = enum { both, none, before, after };
+pub const BinaryOperatorBreak = enum { none, non_assignment, all };
+pub const OperandAlign = enum { dont_align, @"align", align_after_operator };
 
 pub const BraceWrapping = struct {
     after_case_label: bool = false,
@@ -125,6 +127,27 @@ pub const Style = struct {
     spaces_in_line_comment_prefix_max: i32 = -1,
     break_adjacent_string_literals: bool = true,
     always_break_before_multiline_strings: bool = false,
+    // Line breaking (see breaker.zig).
+    allow_all_arguments_on_next_line: bool = true,
+    allow_all_parameters_of_declaration_on_next_line: bool = true,
+    break_before_binary_operators: BinaryOperatorBreak = .none,
+    break_before_ternary_operators: bool = true,
+    break_string_literals: bool = true,
+    align_operands: OperandAlign = .@"align",
+    braced_initializer_indent_width: i32 = -1,
+    indent_wrapped_function_names: bool = false,
+    penalty_break_assignment: u32 = 2,
+    penalty_break_before_first_call_parameter: u32 = 19,
+    penalty_break_before_member_access: u32 = 150,
+    penalty_break_comment: u32 = 300,
+    penalty_break_first_less_less: u32 = 120,
+    penalty_break_open_parenthesis: u32 = 0,
+    penalty_break_scope_resolution: u32 = 500,
+    penalty_break_string: u32 = 1000,
+    penalty_break_template_declaration: u32 = 10,
+    penalty_excess_character: u32 = 1_000_000,
+    penalty_indented_whitespace: u32 = 0,
+    penalty_return_type_on_its_own_line: u32 = 60,
 
     /// The style `BasedOnStyle: <preset>` starts from (for C).
     pub fn preset(p: Preset) Style {
@@ -141,14 +164,19 @@ pub const Style = struct {
                 s.pointer_alignment = .left;
                 s.spaces_before_trailing_comments = 2;
                 s.align_escaped_newlines = .left;
+                s.penalty_break_before_first_call_parameter = 1;
+                s.penalty_return_type_on_its_own_line = 200;
                 if (p == .chromium) {
                     s.allow_short_functions = .@"inline";
                     s.bin_pack_parameters = .one_per_line;
+                    s.allow_all_parameters_of_declaration_on_next_line = false;
                 }
             },
             .mozilla => {
                 s.allow_short_functions = .@"inline";
                 s.break_after_return_type = .top_level;
+                s.allow_all_parameters_of_declaration_on_next_line = false;
+                s.penalty_return_type_on_its_own_line = 200;
                 s.bin_pack_arguments = false;
                 s.bin_pack_parameters = .one_per_line;
                 s.break_before_braces = .mozilla;
@@ -159,6 +187,8 @@ pub const Style = struct {
             },
             .webkit => {
                 s.align_after_open_bracket = .dont_align;
+                s.align_operands = .dont_align;
+                s.break_before_binary_operators = .all;
                 s.align_trailing_comments = .never;
                 s.allow_short_blocks = .empty;
                 s.break_before_braces = .webkit;
@@ -171,6 +201,7 @@ pub const Style = struct {
             },
             .gnu => {
                 s.break_after_return_type = .all_definitions;
+                s.break_before_binary_operators = .all;
                 s.break_before_braces = .gnu;
                 s.column_limit = 79;
                 s.cpp11_braced_list_style = false;
@@ -191,6 +222,7 @@ pub const Style = struct {
                 s.column_limit = 120;
                 s.indent_width = 4;
                 s.tab_width = 4;
+                s.penalty_return_type_on_its_own_line = 1000;
             },
         }
         s.expandBraces();
@@ -387,36 +419,30 @@ const no_effect_keys = [_][]const u8{
     "FixNamespaceComments",                       "ForEachMacros",                              "IfMacros",
     "IncludeCategories",                          "IncludeIsMainRegex",                         "IncludeIsMainSourceRegex",
     "IndentAccessModifiers",                      "IndentExportBlock",                          "IndentRequiresClause",
-    "IndentWrappedFunctionNames",                 "JavaImportGroups",                           "JavaScriptQuotes",
-    "JavaScriptWrapImports",                      "KeepFormFeed",                               "LambdaBodyIndentation",
-    "MacroBlockBegin",                            "MacroBlockEnd",                              "Macros",
-    "MainIncludeChar",                            "NamespaceIndentation",                       "NamespaceMacros",
-    "ObjCBinPackProtocolList",                    "ObjCBlockIndentWidth",                       "ObjCBreakBeforeNestedBlockParam",
-    "ObjCPropertyAttributeOrder",                 "ObjCSpaceAfterProperty",                     "ObjCSpaceBeforeProtocolList",
-    "PackConstructorInitializers",                "PenaltyBreakAssignment",                     "PenaltyBreakBeforeFirstCallParameter",
-    "PenaltyBreakBeforeMemberAccess",             "PenaltyBreakComment",                        "PenaltyBreakFirstLessLess",
-    "PenaltyBreakOpenParenthesis",                "PenaltyBreakScopeResolution",                "PenaltyBreakString",
-    "PenaltyBreakTemplateDeclaration",            "PenaltyExcessCharacter",                     "PenaltyIndentedWhitespace",
-    "PenaltyReturnTypeOnItsOwnLine",              "RawStringFormats",                           "ReferenceAlignment",
-    "RequiresClausePosition",                     "RequiresExpressionIndentation",              "ShortNamespaceLines",
-    "SortJavaStaticImport",                       "SortUsingDeclarations",                      "SpaceAfterOperatorKeyword",
-    "SpaceAfterTemplateKeyword",                  "SpaceBeforeCtorInitializerColon",            "SpaceBeforeInheritanceColon",
-    "SpaceBeforeJsonColon",                       "SpaceBeforeRangeBasedForLoopColon",          "SpacesInAngles",
-    "SpacesInContainerLiterals",                  "Standard",                                   "StatementAttributeLikeMacros",
-    "StatementMacros",                            "TableGenBreakInsideDAGArg",                  "TableGenBreakingDAGArgOperators",
-    "TypeNames",                                  "TypenameMacros",                             "VerilogBreakBetweenInstancePorts",
-    "WhitespaceSensitiveMacros",                  "WrapNamespaceBodyWithEmptyLines",            "AllowAllArgumentsOnNextLine",
-    "AllowAllParametersOfDeclarationOnNextLine",  "AllowAllConstructorInitializersOnNextLine",  "BreakBeforeBinaryOperators",
-    "BreakBeforeTernaryOperators",                "BreakBinaryOperations",                      "BreakStringLiterals",
+    "JavaImportGroups",                           "JavaScriptQuotes",                           "JavaScriptWrapImports",
+    "KeepFormFeed",                               "LambdaBodyIndentation",                      "MacroBlockBegin",
+    "MacroBlockEnd",                              "Macros",                                     "MainIncludeChar",
+    "NamespaceIndentation",                       "NamespaceMacros",                            "ObjCBinPackProtocolList",
+    "ObjCBlockIndentWidth",                       "ObjCBreakBeforeNestedBlockParam",            "ObjCPropertyAttributeOrder",
+    "ObjCSpaceAfterProperty",                     "ObjCSpaceBeforeProtocolList",                "PackConstructorInitializers",
+    "RawStringFormats",                           "ReferenceAlignment",                         "RequiresClausePosition",
+    "RequiresExpressionIndentation",              "ShortNamespaceLines",                        "SortJavaStaticImport",
+    "SortUsingDeclarations",                      "SpaceAfterOperatorKeyword",                  "SpaceAfterTemplateKeyword",
+    "SpaceBeforeCtorInitializerColon",            "SpaceBeforeInheritanceColon",                "SpaceBeforeJsonColon",
+    "SpaceBeforeRangeBasedForLoopColon",          "SpacesInAngles",                             "SpacesInContainerLiterals",
+    "Standard",                                   "StatementAttributeLikeMacros",               "StatementMacros",
+    "TableGenBreakInsideDAGArg",                  "TableGenBreakingDAGArgOperators",            "TypeNames",
+    "TypenameMacros",                             "VerilogBreakBetweenInstancePorts",           "WhitespaceSensitiveMacros",
+    "WrapNamespaceBodyWithEmptyLines",            "AllowAllConstructorInitializersOnNextLine",  "BreakBinaryOperations",
     "BreakAfterAttributes",                       "BreakArrays",                                "BinPackLongBracedList",
-    "BracedInitializerIndentWidth",               "BreakAfterOpenBracketBracedList",            "BreakAfterOpenBracketFunction",
-    "BreakAfterOpenBracketIf",                    "BreakAfterOpenBracketLoop",                  "BreakAfterOpenBracketSwitch",
-    "BreakBeforeCloseBracketBracedList",          "BreakBeforeCloseBracketFunction",            "BreakBeforeCloseBracketIf",
-    "BreakBeforeCloseBracketLoop",                "BreakBeforeCloseBracketSwitch",              "BreakFunctionDefinitionParameters",
-    "AlignOperands",                              "AllowShortCaseExpressionOnASingleLine",      "SkipMacroDefinitionBody",
-    "OneLineFormatOffRegex",                      "DeriveLineEnding",                           "UseCRLF",
-    "SpaceAroundPointerQualifiers",               "QualifierOrder",                             "IndentRequires",
-    "AlwaysBreakTemplateDeclarations",            "SpacesInConditionalStatement",               "AlignArrayOfStructures",
+    "BreakAfterOpenBracketBracedList",            "BreakAfterOpenBracketFunction",              "BreakAfterOpenBracketIf",
+    "BreakAfterOpenBracketLoop",                  "BreakAfterOpenBracketSwitch",                "BreakBeforeCloseBracketBracedList",
+    "BreakBeforeCloseBracketFunction",            "BreakBeforeCloseBracketIf",                  "BreakBeforeCloseBracketLoop",
+    "BreakBeforeCloseBracketSwitch",              "BreakFunctionDefinitionParameters",          "AllowShortCaseExpressionOnASingleLine",
+    "SkipMacroDefinitionBody",                    "OneLineFormatOffRegex",                      "DeriveLineEnding",
+    "UseCRLF",                                    "SpaceAroundPointerQualifiers",               "QualifierOrder",
+    "IndentRequires",                             "AlwaysBreakTemplateDeclarations",            "SpacesInConditionalStatement",
+    "AlignArrayOfStructures",
 };
 
 /// Options that change C output but that the native formatter does not
@@ -435,6 +461,26 @@ const unsupported_keys = [_]struct { []const u8, []const u8 }{
     .{ "NumericLiteralCase", "" },
     .{ "IndentCaseBlocks", "false" },
 };
+
+/// The `Penalty*` option named `key`.
+fn penaltyField(s: *Style, key: []const u8) ?*u32 {
+    const fields = .{
+        .{ "PenaltyBreakAssignment", "penalty_break_assignment" },
+        .{ "PenaltyBreakBeforeFirstCallParameter", "penalty_break_before_first_call_parameter" },
+        .{ "PenaltyBreakBeforeMemberAccess", "penalty_break_before_member_access" },
+        .{ "PenaltyBreakComment", "penalty_break_comment" },
+        .{ "PenaltyBreakFirstLessLess", "penalty_break_first_less_less" },
+        .{ "PenaltyBreakOpenParenthesis", "penalty_break_open_parenthesis" },
+        .{ "PenaltyBreakScopeResolution", "penalty_break_scope_resolution" },
+        .{ "PenaltyBreakString", "penalty_break_string" },
+        .{ "PenaltyBreakTemplateDeclaration", "penalty_break_template_declaration" },
+        .{ "PenaltyExcessCharacter", "penalty_excess_character" },
+        .{ "PenaltyIndentedWhitespace", "penalty_indented_whitespace" },
+        .{ "PenaltyReturnTypeOnItsOwnLine", "penalty_return_type_on_its_own_line" },
+    };
+    inline for (fields) |f| if (eqlNorm(key, f[0])) return &@field(s, f[1]);
+    return null;
+}
 
 fn applyOne(s: *Style, key: []const u8, v: Node, report: *Report) ApplyError!void {
     const K = struct {
@@ -622,6 +668,28 @@ fn applyOne(s: *Style, key: []const u8, v: Node, report: *Report) ApplyError!voi
         if (parseBool(v)) |b| {
             s.align_after_open_bracket = if (b) .@"align" else .dont_align;
         } else s.align_after_open_bracket = parseEnum(BracketAlign, v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "AllowAllArgumentsOnNextLine")) {
+        s.allow_all_arguments_on_next_line = parseBool(v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "AllowAllParametersOfDeclarationOnNextLine")) {
+        s.allow_all_parameters_of_declaration_on_next_line = parseBool(v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "BreakBeforeBinaryOperators")) {
+        if (parseBool(v)) |b| {
+            s.break_before_binary_operators = if (b) .all else .none;
+        } else s.break_before_binary_operators = parseEnum(BinaryOperatorBreak, v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "BreakBeforeTernaryOperators")) {
+        s.break_before_ternary_operators = parseBool(v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "BreakStringLiterals")) {
+        s.break_string_literals = parseBool(v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "AlignOperands")) {
+        if (parseBool(v)) |b| {
+            s.align_operands = if (b) .@"align" else .dont_align;
+        } else s.align_operands = parseEnum(OperandAlign, v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "BracedInitializerIndentWidth")) {
+        s.braced_initializer_indent_width = parseInt(i32, v) orelse return report.addBad(k, v);
+    } else if (K.is(k, "IndentWrappedFunctionNames")) {
+        s.indent_wrapped_function_names = parseBool(v) orelse return report.addBad(k, v);
+    } else if (penaltyField(s, k)) |f| {
+        f.* = parseInt(u32, v) orelse return report.addBad(k, v);
     } else if (K.is(k, "BinPackArguments")) {
         s.bin_pack_arguments = parseBool(v) orelse return report.addBad(k, v);
     } else if (K.is(k, "BinPackParameters")) {
@@ -644,7 +712,6 @@ fn applyOne(s: *Style, key: []const u8, v: Node, report: *Report) ApplyError!voi
             return report.addBad(k, v);
         // The deprecated definition-only option never weakens the newer one.
         if (!(K.is(k, "AlwaysBreakAfterDefinitionReturnType") and r == .none)) s.break_after_return_type = r;
-        if (s.break_after_return_type != .none) try report.addUnsupported("BreakAfterReturnType");
     } else if (K.is(k, "SortIncludes")) {
         switch (v) {
             .scalar => |e| {
