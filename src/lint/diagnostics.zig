@@ -8,6 +8,7 @@ const source = @import("source.zig");
 const rules = @import("rules.zig");
 const engine = @import("engine.zig");
 const misc = @import("misc.zig");
+const fix = @import("fix.zig");
 
 const Ctx = rules.Ctx;
 const Source = source.Source;
@@ -107,7 +108,27 @@ pub fn parentheses(ctx: *Ctx) !void {
             }
             if (assign == none and src.isOp(j, "=")) assign = j;
         }
-        if (assign != none) try ctx.reportTok(assign, "using the result of an assignment as a condition without parentheses", .{});
+        if (assign == none) continue;
+        // clang's two notes, offered in the editor; neither is applied by
+        // `mc lint --fix` (clang-tidy doesn't apply note fixes either).
+        const first = src.next(lo);
+        const last = src.prev(hi);
+        var fixes: []const fix.Fix = &.{};
+        if (first != none and last != none and first <= last and !src.anyDirectiveBetween(lo, hi)) {
+            const a = src.toks[first].start;
+            const b = src.toks[last].end;
+            const at = src.toks[assign].start;
+            fixes = try ctx.arena.dupe(fix.Fix, &.{
+                .{ .title = "Place parentheses around the assignment to silence this warning", .auto = false, .preferred = false, .edits = try ctx.arena.dupe(fix.Edit, &.{
+                    .{ .start = a, .end = a, .text = "(" },
+                    .{ .start = b, .end = b, .text = ")" },
+                }) },
+                .{ .title = "Use '==' to turn this assignment into an equality comparison", .auto = false, .preferred = false, .edits = try ctx.arena.dupe(fix.Edit, &.{
+                    .{ .start = at, .end = at + 1, .text = "==" },
+                }) },
+            });
+        }
+        try ctx.reportFix(src.toks[assign].start, fixes, "using the result of an assignment as a condition without parentheses", .{});
     };
 }
 
@@ -338,6 +359,11 @@ test "clang-diagnostic-parentheses" {
         .{ .line = 6, .col = 19, .check = "clang-diagnostic-parentheses" },
         .{ .line = 7, .col = 22, .check = "clang-diagnostic-parentheses" },
     });
+    // clang's two notes, neither applied by `--fix`.
+    try engine.expectFixes("a.c", "clang-diagnostic-parentheses", "void f(int a, int b) { while (a = b || a) a--; }", &.{
+        "void f(int a, int b) { while ((a = b || a)) a--; }",
+        "void f(int a, int b) { while (a == b || a) a--; }",
+    }, &.{ false, false });
 }
 
 test "clang-diagnostic-empty-body" {

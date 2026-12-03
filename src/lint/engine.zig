@@ -8,6 +8,7 @@ const config = @import("config.zig");
 const rules = @import("rules.zig");
 const nolint = @import("nolint.zig");
 const diagnostics = @import("diagnostics.zig");
+const fix = @import("fix.zig");
 
 pub const Finding = rules.Finding;
 pub const Severity = rules.Severity;
@@ -152,6 +153,40 @@ pub fn expectFindings(path: []const u8, checks: []const u8, text: []const u8, wa
         }
         return error.TestUnexpectedResult;
     }
+}
+
+/// Lint as `expectFindings` does, apply each finding's automatic fix in
+/// order (skipping overlapping ones, as `mc lint --fix`), and expect `want`.
+pub fn expectFixed(path: []const u8, checks: []const u8, text: []const u8, want: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cfg = try config.merge(arena, "-*", &.{}, .{ .checks = checks });
+    const r = try lintText(arena, path, text, &cfg, .{});
+    var edits: std.ArrayList([]const fix.Edit) = .empty;
+    for (r.findings) |f| for (f.fixes) |x| if (x.auto) try edits.append(arena, x.edits);
+    const applied = try fix.apply(arena, text, edits.items);
+    try std.testing.expectEqualStrings(want, applied.text);
+}
+
+/// Lint as `expectFindings` does and apply each fix of each finding on its
+/// own (alternatives included); expect the texts `want`, in order, and
+/// `auto` to say which fixes `mc lint --fix` would apply.
+pub fn expectFixes(path: []const u8, checks: []const u8, text: []const u8, want: []const []const u8, auto: []const bool) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cfg = try config.merge(arena, "-*", &.{}, .{ .checks = checks });
+    const r = try lintText(arena, path, text, &cfg, .{});
+    var got: std.ArrayList([]const u8) = .empty;
+    var got_auto: std.ArrayList(bool) = .empty;
+    for (r.findings) |f| for (f.fixes) |x| {
+        try got.append(arena, try fix.applyEdits(arena, text, x.edits));
+        try got_auto.append(arena, x.auto);
+    };
+    try std.testing.expectEqual(want.len, got.items.len);
+    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+    try std.testing.expectEqualSlices(bool, auto, got_auto.items);
 }
 
 pub fn lineCol(r: Result, offset: u32) [2]u32 {

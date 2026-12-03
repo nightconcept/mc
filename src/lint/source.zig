@@ -219,6 +219,14 @@ pub const Source = struct {
         return self.lineCol(self.toks[i].start).col;
     }
 
+    /// Is there any preprocessor line among the tokens strictly between
+    /// `a` and `b`?
+    pub fn anyDirectiveBetween(self: *const Source, a: u32, b: u32) bool {
+        var j = a + 1;
+        while (j < b and j < self.toks.len) : (j += 1) if (self.toks[j].kind == .directive) return true;
+        return false;
+    }
+
     /// Is there a preprocessor line among the tokens strictly between `a`
     /// and `b`, whose directive name is one of `names`?
     pub fn directiveBetween(self: *const Source, a: u32, b: u32, names: []const []const u8) bool {

@@ -7,10 +7,18 @@ const csyntax = cparse.csyntax;
 const source = @import("source.zig");
 const rules = @import("rules.zig");
 const engine = @import("engine.zig");
+const fix = @import("fix.zig");
 
 const Ctx = rules.Ctx;
 const Source = source.Source;
 const none = source.none;
+const Fix = fix.Fix;
+const Edit = fix.Edit;
+
+/// A fix of zero-length insertions and removals, for `reportFix`.
+fn oneFix(ctx: *Ctx, title: []const u8, edits: []const Edit) ![]const Fix {
+    return ctx.oneFix(.{ .title = title, .edits = try ctx.arena.dupe(Edit, edits) });
+}
 
 const assignment_ops = [_][]const u8{ "=", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|=" };
 
@@ -63,7 +71,17 @@ pub fn suspiciousSemicolon(ctx: *Ctx) !void {
             },
             else => continue,
         }
-        try ctx.reportTok(semi, "potentially unintended semicolon", .{});
+        // clang-tidy removes the `;`, making the next statement the body.
+        // That is a guess at the intent (not the preferred fix), and none
+        // when no statement follows to become the body.
+        const n = src.next(semi);
+        const fx: []const Fix = if (n == none or src.isPunct(n, '}') or src.isWord(n, "case") or src.isWord(n, "default") or src.anyDirectiveBetween(semi, n))
+            &.{}
+        else
+            try ctx.oneFix(.{ .title = "Remove the semicolon", .preferred = false, .edits = try ctx.arena.dupe(Edit, &.{
+                .{ .start = src.toks[semi].start, .end = src.toks[semi].end },
+            }) });
+        try ctx.reportFix(src.toks[semi].start, fx, "potentially unintended semicolon", .{});
     };
 }
 
@@ -226,6 +244,7 @@ pub fn suspiciousStringCompare(ctx: *Ctx) !void {
             if (!src.isPunct(open, '(') or src.match[open] == none) continue;
             const p0 = src.prev(i);
             if (p0 != none and (src.isPunct(p0, '.') or src.isOp(p0, "->"))) continue;
+            const call_end = src.toks[src.match[open]].end;
             // Strip grouping parentheses around the call.
             var l = p0;
             var r = src.next(src.match[open]);
@@ -242,12 +261,12 @@ pub fn suspiciousStringCompare(ctx: *Ctx) !void {
             if (implicit and l != none and r != none and src.isPunct(l, '(') and src.isPunct(r, ')') and src.match[l] == r) {
                 const kw = src.prev(l);
                 if (kw != none and (src.isWord(kw, "if") or src.isWord(kw, "while"))) {
-                    try ctx.reportTok(i, "function '{s}' is called without explicitly comparing result", .{name});
+                    try ctx.reportFix(src.toks[i].start, try compareFix(ctx, call_end, " != 0", none), "function '{s}' is called without explicitly comparing result", .{name});
                     continue;
                 }
             }
             if (implicit and l != none and r != none and isForCondition(src, l, r)) {
-                try ctx.reportTok(i, "function '{s}' is called without explicitly comparing result", .{name});
+                try ctx.reportFix(src.toks[i].start, try compareFix(ctx, call_end, " != 0", none), "function '{s}' is called without explicitly comparing result", .{name});
                 continue;
             }
             const l_logic = std.mem.eql(u8, lo, "&&") or std.mem.eql(u8, lo, "||");
@@ -256,12 +275,12 @@ pub fn suspiciousStringCompare(ctx: *Ctx) !void {
                 const l_ok = l_logic or (l != none and (src.isPunct(l, '(') or src.isPunct(l, ',') or src.isPunct(l, '?') or src.isPunct(l, ':') or src.isOp(src.opFirst(l), "=") or src.isWord(l, "return") or src.isPunct(l, ';')));
                 const r_ok = r_logic or (r != none and (src.isPunct(r, ')') or src.isPunct(r, ',') or src.isPunct(r, '?') or src.isPunct(r, ':') or src.isPunct(r, ';')));
                 if (l_ok and r_ok) {
-                    try ctx.reportTok(i, "function '{s}' is called without explicitly comparing result", .{name});
+                    try ctx.reportFix(src.toks[i].start, try compareFix(ctx, call_end, " != 0", none), "function '{s}' is called without explicitly comparing result", .{name});
                     continue;
                 }
             }
             if (logical_not and std.mem.eql(u8, lo, "!")) {
-                try ctx.reportTok(i, "function '{s}' is compared using logical not operator", .{name});
+                try ctx.reportFix(src.toks[i].start, try compareFix(ctx, call_end, " == 0", l), "function '{s}' is compared using logical not operator", .{name});
                 continue;
             }
             // Compared to a suspicious constant.
@@ -284,6 +303,18 @@ pub fn suspiciousStringCompare(ctx: *Ctx) !void {
             }
         }
     }
+}
+
+/// clang-tidy's fix: `op` (` != 0`, ` == 0`) after the call, and the `!`
+/// at token `not` removed.
+fn compareFix(ctx: *Ctx, call_end: u32, op: []const u8, not: u32) ![]const Fix {
+    const src = ctx.src;
+    const title = if (not == none) "Compare the result with != 0" else "Compare the result with == 0";
+    if (not == none) return oneFix(ctx, title, &.{.{ .start = call_end, .end = call_end, .text = op }});
+    return oneFix(ctx, title, &.{
+        .{ .start = src.toks[not].start, .end = src.toks[not].end },
+        .{ .start = call_end, .end = call_end, .text = op },
+    });
 }
 
 /// `l`/`r` are the `;`s around the condition clause of a `for` header.
@@ -531,7 +562,21 @@ fn macroReplacementList(ctx: *Ctx, m: Macro) !void {
             loc = t.offset;
         }
     }
-    if (loc) |l| try ctx.report(l, "macro replacement list should be enclosed in parentheses", .{});
+    if (loc) |l| {
+        const a = body[0].offset;
+        const last = body[body.len - 1];
+        const b: u32 = last.offset + @as(u32, @intCast(last.text.len));
+        // A body with a block or a `;` is code, not an expression (a
+        // function the macro defines): parentheses would break it.
+        const code = for (body) |t| {
+            if (t.kind == .punct and mIsAnyOf(t, &.{ "{", "}", ";" })) break true;
+        } else false;
+        const fx: []const Fix = if (code) &.{} else try oneFix(ctx, "Enclose the replacement list in parentheses", &.{
+            .{ .start = a, .end = a, .text = "(" },
+            .{ .start = b, .end = b, .text = ")" },
+        });
+        try ctx.reportFix(l, fx, "macro replacement list should be enclosed in parentheses", .{});
+    }
 }
 
 fn macroArguments(ctx: *Ctx, m: Macro) !void {
@@ -566,7 +611,11 @@ fn macroArguments(ctx: *Ctx, m: Macro) !void {
         if (mIs(prev_t, "(") and mIs(next_t, "*") and k + 2 < body.len and mIs(body[k + 2], ")")) continue;
         if ((mIs(prev_t, "=") or (prev_t.kind == .identifier and mIs(prev_t, "return"))) and mIs(next_t, ";")) continue;
         if (m.variadic) continue;
-        try ctx.report(t.offset, "macro argument should be enclosed in parentheses", .{});
+        const end: u32 = t.offset + @as(u32, @intCast(t.text.len));
+        try ctx.reportFix(t.offset, try oneFix(ctx, "Enclose the macro argument in parentheses", &.{
+            .{ .start = t.offset, .end = t.offset, .text = "(" },
+            .{ .start = end, .end = end, .text = ")" },
+        }), "macro argument should be enclosed in parentheses", .{});
     }
 }
 
@@ -725,6 +774,71 @@ test "bugprone-macro-parentheses" {
         .{ .line = 6, .col = 22, .check = "bugprone-macro-parentheses" },
         .{ .line = 13, .col = 23, .check = "bugprone-macro-parentheses" },
     });
+}
+
+test "bugprone fixes: macro parentheses, semicolons, string compares" {
+    // clang-tidy's edits: parentheses around the argument or the list.
+    try engine.expectFixed("a.c", "bugprone-macro-parentheses",
+        \\#define NEG -1
+        \\#define ADD(a,b) a+b
+        \\#define SUM3(a,b,c) (a+b+c)
+        \\#define LONG(a) (a + \
+        \\    1) * 2
+    ,
+        \\#define NEG (-1)
+        \\#define ADD(a,b) (a+b)
+        \\#define SUM3(a,b,c) ((a)+(b)+(c))
+        \\#define LONG(a) (((a) + \
+        \\    1) * 2)
+    );
+    // A macro whose body is code (it defines a function): reported, as by
+    // clang-tidy, but parentheses would break it.
+    const code = "#define DEF(n) API void *get##n(void) { return 0; }\n";
+    try expect("a.c", "bugprone-macro-parentheses", code, &.{.{ .line = 1, .col = 25, .check = "bugprone-macro-parentheses" }});
+    try engine.expectFixed("a.c", "bugprone-macro-parentheses", code, code);
+    // The `;` goes, so the next statement becomes the body (a guess at the
+    // intent, so not the preferred fix); none when no statement follows.
+    try engine.expectFixed("a.c", "bugprone-suspicious-semicolon",
+        \\int f(int a) {
+        \\    if (a);
+        \\        a++;
+        \\    for (;a;);
+        \\        a++;
+        \\    if (a);
+        \\}
+    ,
+        \\int f(int a) {
+        \\    if (a)
+        \\        a++;
+        \\    for (;a;)
+        \\        a++;
+        \\    if (a);
+        \\}
+    );
+    try engine.expectFixed("a.c", "bugprone-suspicious-string-compare",
+        \\int f(const char *a, const char *b) {
+        \\    if (strcmp(a, b)) return 1;
+        \\    while ((memcmp(a, b, 1)) && a) return 2;
+        \\    return strcmp(a, b) == -1;
+        \\}
+    ,
+        \\int f(const char *a, const char *b) {
+        \\    if (strcmp(a, b) != 0) return 1;
+        \\    while ((memcmp(a, b, 1) != 0) && a) return 2;
+        \\    return strcmp(a, b) == -1;
+        \\}
+    );
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cfg = try @import("config.zig").merge(arena, "-*", &.{}, .{
+        .checks = "bugprone-suspicious-string-compare",
+        .options = &.{.{ .key = "bugprone-suspicious-string-compare.WarnOnLogicalNotComparison", .value = "true" }},
+    });
+    const text = "int f(const char *a) { return !strcmp(a, \"x\"); }";
+    const r = try engine.lintText(arena, "a.c", text, &cfg, .{});
+    try std.testing.expectEqual(@as(usize, 1), r.findings.len);
+    try std.testing.expectEqualStrings("int f(const char *a) { return strcmp(a, \"x\") == 0; }", try fix.applyEdits(arena, text, r.findings[0].fixes[0].edits));
 }
 
 test {

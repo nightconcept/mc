@@ -13,11 +13,14 @@ const bugprone = @import("bugprone.zig");
 const readability = @import("readability.zig");
 const misc = @import("misc.zig");
 const diag = @import("diagnostics.zig");
+const fix = @import("fix.zig");
 
 pub const Source = source.Source;
 pub const Config = config.Config;
 
 pub const Severity = enum { warning, @"error" };
+pub const Edit = fix.Edit;
+pub const Fix = fix.Fix;
 
 pub const Finding = struct {
     check: []const u8,
@@ -25,6 +28,9 @@ pub const Finding = struct {
     offset: u32,
     message: []const u8,
     severity: Severity = .warning,
+    /// Fix-its (see fix.zig): at most one with `auto` set, which `mc lint
+    /// --fix` applies; the others are alternatives for the editor.
+    fixes: []const Fix = &.{},
 };
 
 /// What a check function gets.
@@ -42,6 +48,22 @@ pub const Ctx = struct {
             .offset = offset,
             .message = try std.fmt.allocPrint(self.arena, f, args),
         });
+    }
+
+    /// `report` with fix-its attached (`fx` lives in the arena).
+    pub fn reportFix(self: *Ctx, offset: u32, fx: []const Fix, comptime f: []const u8, args: anytype) !void {
+        try self.findings.append(self.arena, .{
+            .check = self.check,
+            .offset = offset,
+            .message = try std.fmt.allocPrint(self.arena, f, args),
+            .fixes = fx,
+        });
+    }
+
+    /// One fix, as a slice for `reportFix` (empty when `f` is null).
+    pub fn oneFix(self: *Ctx, f: ?Fix) ![]const Fix {
+        const one = f orelse return &.{};
+        return self.arena.dupe(Fix, &.{one});
     }
 
     /// Report at the start of token `tok`.
@@ -124,6 +146,7 @@ pub fn runAll(arena: std.mem.Allocator, src: *const Source, cfg: *const Config, 
 }
 
 test {
+    _ = fix;
     _ = bugprone;
     _ = readability;
     _ = misc;
