@@ -701,31 +701,54 @@ pub const Server = struct {
         }
     }
 
-    /// Quick fixes for the `mc` diagnostics in `context.diagnostics`.
+    /// Quick fixes for the `mc` and `mc lint` diagnostics in
+    /// `context.diagnostics`, and "fix all" (`source.fixAll.mc-lint`) for
+    /// the `mc lint` findings of the document.
     fn codeAction(self: *Server, arena: std.mem.Allocator, id: Value, params: Value) !void {
         const uri = stringField(field(params, "textDocument"), "uri") orelse
             return jsonrpc.writeError(self.out, arena, id, .invalid_params, "missing textDocument.uri");
         const context = field(params, "context");
         var actions: std.ArrayList(CodeAction) = .empty;
+        // `only` lists kinds or their parents (`source` covers
+        // `source.fixAll.mc-lint`).
         const only = field(context, "only");
-        if (only == .array) {
-            // Every action here is a `quickfix`; `only` lists kinds or
-            // their parents.
-            const wanted = for (only.array.items) |k| {
-                if (k == .string and std.mem.startsWith(u8, "quickfix", k.string)) break true;
-            } else false;
-            if (!wanted) return jsonrpc.writeResult(self.out, arena, id, actions.items);
-        }
-        const diags = field(context, "diagnostics");
-        if (diags != .array) return jsonrpc.writeResult(self.out, arena, id, actions.items);
+        const want_quickfix = only != .array or kindWanted(only, "quickfix");
+        const want_fix_all = only != .array or kindWanted(only, fix_all_kind);
+        if (!want_quickfix and !want_fix_all) return jsonrpc.writeResult(self.out, arena, id, actions.items);
         const view = try self.viewFor(arena, uri) orelse return jsonrpc.writeResult(self.out, arena, id, actions.items);
-        const version: ?i64 = if (self.docs.get(uri)) |doc| doc.version else null;
-        for (diags.array.items) |d| {
-            if (stringField(d, "source")) |src| if (!std.mem.eql(u8, src, "mc")) continue;
+        const doc = self.docs.get(uri);
+        const version: ?i64 = if (doc) |dc| dc.version else null;
+        // The buffer's lint findings with their fixes, computed once.
+        var linted: ?lint_pkg.engine.Result = null;
+        const diags = field(context, "diagnostics");
+        const diag_items: []const Value = if (diags == .array) diags.array.items else &.{};
+        var lint_diag_seen = false;
+        for (diag_items) |d| {
+            const source = stringField(d, "source") orelse "mc";
+            const is_lint = std.mem.eql(u8, source, "mc lint");
+            if (!is_lint and !std.mem.eql(u8, source, "mc")) continue;
+            if (!want_quickfix) continue;
             const message = stringField(d, "message") orelse continue;
             const start = positionOf(field(field(d, "range"), "start")) orelse continue;
             const at = view.file.offset(start);
             const for_diag = try arena.dupe(Value, &.{d});
+            if (is_lint) {
+                lint_diag_seen = true;
+                const check = stringField(d, "code") orelse continue;
+                const dc = doc orelse continue;
+                if (linted == null) linted = try self.lintDocument(arena, dc);
+                const r = linted orelse continue;
+                for (r.findings) |f| {
+                    if (f.offset != at or !std.mem.eql(u8, f.check, check)) continue;
+                    for (f.fixes) |x| try actions.append(arena, .{
+                        .title = x.title,
+                        .diagnostics = for_diag,
+                        .isPreferred = x.preferred,
+                        .edit = .{ .uri = uri, .version = version, .document_changes = self.document_changes, .edits = try lintEdits(arena, view.file, x.edits) },
+                    });
+                }
+                continue;
+            }
             if (codeaction.undeclaredName(message)) |name| {
                 const headers = try codeaction.headersDeclaring(arena, &self.index, &self.docs, view, name, max_include_fixes);
                 for (headers) |h| {
@@ -752,7 +775,38 @@ pub const Server = struct {
                 });
             }
         }
+        // "Fix all": asked for by kind (on save, a menu), or offered next
+        // to a quick fix for an `mc lint` finding.
+        if (want_fix_all and (only == .array or lint_diag_seen)) if (doc) |dc| {
+            if (linted == null) linted = try self.lintDocument(arena, dc);
+            if (linted) |r| {
+                const plan = try lint_pkg.planFixes(arena, r);
+                var edits: std.ArrayList(lint_pkg.Edit) = .empty;
+                for (r.findings, plan.state) |f, st| if (st == .applied) try edits.appendSlice(arena, lint_pkg.autoFix(f).?.edits);
+                if (edits.items.len > 0) try actions.append(arena, .{
+                    .title = "Fix all mc lint findings",
+                    .kind = fix_all_kind,
+                    .diagnostics = &.{},
+                    .isPreferred = false,
+                    .edit = .{ .uri = uri, .version = version, .document_changes = self.document_changes, .edits = try lintEdits(arena, view.file, edits.items) },
+                });
+            }
+        };
         return jsonrpc.writeResult(self.out, arena, id, actions.items);
+    }
+
+    /// The `mc lint` findings of an open document (with their fixes), as
+    /// published, reusing its last inactive regions. Null when linting is
+    /// off or fails.
+    fn lintDocument(self: *Server, arena: std.mem.Allocator, doc: *const documents.Document) !?lint_pkg.engine.Result {
+        if (!self.lint) return null;
+        const regions: []const inactive.Region = if (self.inactive_regions.get(doc.uri)) |e| e.regions else &.{};
+        const ranges = try arena.alloc(lint_pkg.LineRange, regions.len);
+        for (regions, ranges) |r, *o| o.* = .{ .first = r.start_line, .last = r.end_line };
+        return lint_pkg.lintBuffer(self.index.io, arena, self.index.cfg.project_root, doc.path, doc.text, ranges) catch |err| {
+            std.debug.print("mc lsp: cannot lint {s}: {s}\n", .{ doc.uri, @errorName(err) });
+            return null;
+        };
     }
 
     fn markDirty(self: *Server, uri: []const u8) !void {
@@ -935,6 +989,26 @@ const max_include_fixes = 5;
 
 const no_formatter_message = "formatting needs clang-format (MC_FMT_ENGINE=clang-format), which mc lsp did not find on PATH " ++
     "or in .tools/ when it started (install clang-format, or unset MC_FMT_ENGINE to use mc's own formatter, then restart the server)";
+
+/// The code action kind of "fix all mc lint findings".
+const fix_all_kind = "source.fixAll.mc-lint";
+
+/// Is `kind` among the kinds `only` asks for (itself or a parent kind)?
+fn kindWanted(only: Value, kind: []const u8) bool {
+    for (only.array.items) |k| {
+        if (k != .string) continue;
+        if (std.mem.eql(u8, k.string, kind)) return true;
+        if (std.mem.startsWith(u8, kind, k.string) and kind[k.string.len] == '.') return true;
+    }
+    return false;
+}
+
+/// Fix-it edits (byte ranges of the buffer) as LSP text edits.
+fn lintEdits(arena: std.mem.Allocator, file: *const csyntax.File, edits: []const lint_pkg.Edit) ![]const TextEdit {
+    const out = try arena.alloc(TextEdit, edits.len);
+    for (edits, out) |e, *o| o.* = .{ .range = rangeOf(file, e.start, e.end), .newText = e.text };
+    return out;
+}
 
 const CodeAction = struct {
     title: []const u8,
@@ -1164,7 +1238,7 @@ const InitializeResult = struct {
             triggerCharacters: []const []const u8 = &.{ ".", ">", "\"", "<", "/" },
             resolveProvider: bool = false,
         } = .{},
-        codeActionProvider: struct { codeActionKinds: []const []const u8 = &.{"quickfix"} } = .{},
+        codeActionProvider: struct { codeActionKinds: []const []const u8 = &.{ "quickfix", fix_all_kind } } = .{},
         /// Left out (null) when no formatter was found at startup.
         documentFormattingProvider: ?bool = null,
         documentRangeFormattingProvider: ?bool = null,
@@ -1576,12 +1650,47 @@ test "folding and selection range requests" {
     ));
 }
 
+test "code action request: mc lint fix-its and fix all" {
+    var h: TestHarness = undefined;
+    h.init();
+    defer h.deinit();
+    _ = try h.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    _ = try h.send(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:1","languageId":"c","version":3,"text":"#define ADD(a,b) a+b\n#include <a.h>\n#include <a.h>\n"}}}
+    );
+    const diag =
+        \\{"range":{"start":{"line":0,"character":18},"end":{"line":0,"character":19}},"severity":2,"code":"bugprone-macro-parentheses","source":"mc lint","message":"macro replacement list should be enclosed in parentheses"}
+    ;
+    const req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"untitled:1\"}," ++
+        "\"range\":{\"start\":{\"line\":0,\"character\":18},\"end\":{\"line\":0,\"character\":18}},\"context\":{\"diagnostics\":[" ++ diag ++ "]}}}";
+    const resp = try h.send(req);
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[" ++
+        "{\"title\":\"Enclose the replacement list in parentheses\",\"kind\":\"quickfix\",\"diagnostics\":[" ++ diag ++ "],\"isPreferred\":true," ++
+        "\"edit\":{\"changes\":{\"untitled:1\":[{\"range\":{\"start\":{\"line\":0,\"character\":17},\"end\":{\"line\":0,\"character\":17}},\"newText\":\"(\"}," ++
+        "{\"range\":{\"start\":{\"line\":0,\"character\":20},\"end\":{\"line\":0,\"character\":20}},\"newText\":\")\"}]}}}," ++
+        "{\"title\":\"Fix all mc lint findings\",\"kind\":\"source.fixAll.mc-lint\",\"diagnostics\":[],\"isPreferred\":false," ++
+        "\"edit\":{\"changes\":{\"untitled:1\":[{\"range\":{\"start\":{\"line\":0,\"character\":17},\"end\":{\"line\":0,\"character\":17}},\"newText\":\"(\"}," ++
+        "{\"range\":{\"start\":{\"line\":0,\"character\":20},\"end\":{\"line\":0,\"character\":20}},\"newText\":\")\"}," ++
+        "{\"range\":{\"start\":{\"line\":1,\"character\":14},\"end\":{\"line\":2,\"character\":14}},\"newText\":\"\"}]}}}]}", resp);
+
+    // Asked for by kind (`source` covers `source.fixAll.mc-lint`), without
+    // diagnostics; a quickfix-only request leaves it out.
+    const all = try h.send("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"untitled:1\"}," ++
+        "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"context\":{\"only\":[\"source\"],\"diagnostics\":[]}}}");
+    try std.testing.expect(std.mem.indexOf(u8, all, "\"title\":\"Fix all mc lint findings\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all, "quickfix") == null);
+    const quick = try h.send("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"untitled:1\"}," ++
+        "\"range\":{\"start\":{\"line\":0,\"character\":18},\"end\":{\"line\":0,\"character\":18}},\"context\":{\"only\":[\"quickfix\"],\"diagnostics\":[" ++ diag ++ "]}}}");
+    try std.testing.expect(std.mem.indexOf(u8, quick, "Enclose the replacement list") != null);
+    try std.testing.expect(std.mem.indexOf(u8, quick, "fixAll") == null);
+}
+
 test "code action request: missing ';' and formatting without a formatter" {
     var h: TestHarness = undefined;
     h.init();
     defer h.deinit();
     const init_resp = try h.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
-    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, init_resp, "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\",\"source.fixAll.mc-lint\"]}") != null);
     // No formatter: the capabilities are left out, and a request still
     // gets an error that says what is missing.
     try std.testing.expect(std.mem.indexOf(u8, init_resp, "FormattingProvider") == null);
