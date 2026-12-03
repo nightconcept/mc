@@ -39,8 +39,9 @@ wins over `.clang-format`.
   progress: 86-92% of no-break files identical per config; `llvm` and
   `google` past the 90% target, the others not yet).
 - [ ] Phase 3 (phase B of line breaking): penalty-based line breaker (in
-  progress: the breaker, string and line comment breaking are in; 67-73% of
-  all files identical per config against a 95% target).
+  progress: the breaker, string, line and block comment breaking are in;
+  76-79% of all files identical for llvm, google and mc-default against a
+  95% target).
 - [ ] Phase 4: drop the escape hatch and clang-format from `fetch_tools.py`
   for `fmt` (keep it only while `mc lint` needs clang-tidy).
 - [ ] Native lint (separate plan), with the same `[lint]` over
@@ -180,6 +181,83 @@ subset is what phase 2 is measured on. `--dump DIR` writes one `.diff` per
 differing file for bucketing.
 
 ### Results
+
+**Phase 3, second pass** (2026-12-02, `python tests/fmt_diff.py`, same
+oracle and corpus, 782 files; "before" is the first phase 3 table below).
+"not idempotent" counts files whose native output changes on a second
+run; in parentheses, how many of those clang-format's own output changes
+on a second run too (the harness now checks).
+
+| config | identical files (before) | % files (before) | % lines (before) | no-break % (before) | refused | not idempotent (clang-format too) |
+|---|---|---|---|---|---|---|
+| mc-default | 621 / 782 (567) | **79.4** (72.5) | 97.6 (96.1) | 91.8 (89.9) | 0 | 5 (4) |
+| llvm | 619 / 782 (538) | **79.2** (68.8) | 97.3 (95.1) | 94.1 (92.8) | 0 | 7 (5) |
+| google | 595 / 782 (523) | **76.1** (66.9) | 97.2 (95.0) | 94.3 (93.0) | 0 | 7 (5) |
+| llvm-allman-4 | 581 / 782 (544) | 74.3 (69.6) | 97.3 (95.5) | 92.6 (91.6) | 0 | 6 (3) |
+| microsoft | 599 / 782 (554) | 76.6 (70.8) | 97.4 (96.0) | 91.0 (89.4) | 0 | 6 (3) |
+| llvm-align | 497 / 782 (459) | 63.6 (58.7) | 95.5 (93.8) | 92.1 (90.9) | 0 | 9 (5) |
+
+Steps (llvm, identical files): K&R parameter declarations end the line
+(539, fixes the `tests/pp/20.c` regression); block comment reflow, a port
+of clang-format's `BreakableBlockComment` and the reflow loop of
+`breakProtrudingToken` (567); the trailing-comment rule for comments
+after a `}` that starts its line (571); casts per `rParenEndsCast`,
+declarators before `=`, calling-convention function pointers (596);
+inline asm colons (598); `void(APIENTRYP NAME)(...)` typedefs (600);
+`alignChainedConditionals` (607); `_Generic` colons and empty `\` lines
+in macro bodies (614); block comments broken inside directives with `\`
+(619).
+
+The exit criterion (95% of all files for llvm, google, mc-default) is
+still not met; 743 of 782 would be needed. Files not idempotent where
+clang-format is: TinyCC's `testfp.c` (the stray `\` splice, as before),
+`arm-asm.c` with Allman (as before), SDL's `SDL_opengl.h` (a trailing
+comment after a directive broken over rows is aligned on the second
+pass: the `#if` branch passes below) and two SDL headers with
+`AlignConsecutiveDeclarations`. The others (`liolib.c`, `lparser.c`,
+`tcc.h`, `elf.h`, `d_iwad.c`) are files clang-format itself does not
+keep stable.
+
+Speed: `mc fmt --stdout` on TinyCC's `tccgen.c` takes about 55 ms per
+run (clang-format: about 680 ms), so the 50 ms target is nearly met.
+
+What each part is based on (read for behaviour from clang-format 22.1.8,
+Apache-2.0 WITH LLVM-exception; the code is written for mc's token and
+line model, not translated): block comments from `BreakableBlockComment`
+(decoration, `IndentAtLineBreak`, `adjustWhitespace` with the `\` rule in
+directives, `mayReflowContent`) and `ContinuationIndenter::
+breakProtrudingToken` (the strict/non-strict penalty choice); casts from
+`TokenAnnotator::rParenEndsCast` and `FormatToken::isTypeName`; K&R
+definitions from `isC78ParameterDecl`; the trailing comment rule from
+`WhitespaceManager::alignTrailingComments`; chained conditionals from
+`WhitespaceManager::alignChainedConditionals` and `AlignTokens` (only the
+sequence rules seen in the corpus); asm colons from `TT_InlineASMColon`
+and `BreakBeforeInlineASMColon`.
+
+Remaining buckets (files that differ for `llvm`, 163; a file can be in
+several): code 83, block comments 73, directives 43, line comments 33,
+string literals 32, macro bodies 31. In detail, largest first:
+
+- `#if`/`#else` branch passes: clang-format formats each branch of a
+  conditional separately, so trailing comments on `#else /* }{ */` and
+  `#endif /* } */` line up (or not) by lines in other branches, and an
+  `if`/`else` chain split by a directive is laid out per pass. Needs the
+  multi-pass model; about 15 files.
+- Statement expressions `({ ... })` (TinyCC's `stdatomic.h`, `tcc.h`,
+  tests; 9 files): need child blocks inside an expression line.
+- Line comment sections are split but not re-joined with the next line.
+- Block comments inside enum bodies and before labels (clang-format
+  treats them as not first in line; indentation before a label).
+- String literals in `#define` bodies (need a `\` per piece).
+- Macro bodies: `if keyiswhite(n)` style macro-call conditions,
+  `try{a} catch`, several statements joined differently.
+- Braced lists with comments or nested braces still use the phase 2
+  one-per-line layout; `AlignArrayOfStructures` is not implemented (it is
+  now reported as such instead of ignored).
+- Smaller annotation guesses: `a.u<(T)b ? ... : a.u>(T)b` (clang-format
+  sees template brackets), `int [5]` abstract declarators, `&&` after a
+  cast, function-like macros at the end of `extern` declarations.
+- TinyCC's preprocessor tests (unbalanced parentheses, `str( : @\n)`).
 
 **Phase 3** (2026-12-02, `python tests/fmt_diff.py --subset`, same
 oracle and corpus, 782 files; "before" is the phase 2 engine on the same
@@ -377,11 +455,18 @@ list columns; `#if`/`#elif` conditions broken with aligned `\`;
 sections moved with their trailing comment); the short-construct joiner
 respecting forced breaks and `ColumnLimit: 0`; the safety check comparing
 split comments by their words and split literals by their concatenation.
-Reached: 72.5% / 68.8% / 66.9% of all files for mc-default / llvm /
-google (from 57.8 / 41.3 / 41.2), 95-96% of lines; the buckets left are
-under Results. `AlignArrayOfStructures` is not implemented. Speed is
-unchanged from phase 2 on a real run (about 80 ms for `tccgen.c` against
-clang-format's 550 ms), short of the 50 ms target set in phase 1.
+Second pass: block comment reflow (also in directives, with `\`),
+`ReflowComments: IndentOnly`, K&R definitions, casts per clang-format's
+`rParenEndsCast`, inline asm colons, chained conditional alignment,
+`_Generic` colons, the trailing comment rule after `}`, empty lines in
+macro bodies.
+Reached: 79.4% / 79.2% / 76.1% of all files for mc-default / llvm /
+google (from 72.5 / 68.8 / 66.9 at the first pass), 97% of lines, 0
+refusals. The criterion is not met; what is left is the bucket list
+under Results, and the largest items (the `#if` branch passes, statement
+expressions) are structural rather than more special cases.
+`AlignArrayOfStructures` is not implemented. Speed: about 55 ms for
+`tccgen.c` against clang-format's 680 ms.
 
 Phase 4 (below) starts once this criterion is met.
 
@@ -392,8 +477,22 @@ Phase 4 (below) starts once this criterion is met.
 **Objective:** Remove `MC_FMT_ENGINE=clang-format` and the clang-format
 download when nothing else needs it.
 
+**Starts when:** phase 3's criterion is met, or the remaining buckets are
+judged acceptable differences (listed in `docs/fmt.md`) and the
+structural items (the `#if` branch passes, statement expressions) are in.
+
+- Document the escape hatch as deprecated for one release
+  (`docs/fmt.md`, `mc fmt --help`).
+- Keep `tests/fmt_diff.py` running against a pinned clang-format in CI
+  (or as `just test-fmt-diff`) so regressions stay visible after the
+  download goes; the oracle cache makes it cheap.
+- Remove `MC_FMT_ENGINE=clang-format` and the clang-format download from
+  `scripts/fetch_tools.py` once `mc lint` no longer needs clang-tidy's
+  package (separate plan).
+
 **Exit criteria:** one release with the escape hatch documented as
-deprecated and no reported regressions.
+deprecated and no reported regressions; the differential harness runs
+without clang-format in the release build.
 
 ## Verification
 
