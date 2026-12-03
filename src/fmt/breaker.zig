@@ -128,6 +128,9 @@ pub const Tok = struct {
     list: u32 = none,
     /// A line comment as printed (see comment.normalizeLine).
     norm: []const u8 = "",
+    /// The line comments that continue this one on the next lines, as
+    /// printed (a line comment section).
+    section: []const []const u8 = &.{},
 
     fn isP(t: Tok, s: []const u8) bool {
         return t.kind == .punct and std.mem.eql(u8, t.text, s);
@@ -232,6 +235,9 @@ const Line = struct {
     info: LineInfo,
     might_be_fn_decl: bool = false,
     starts_with_for: bool = false,
+    /// The token after a leading macro clang-format would put on a line of
+    /// its own were it followed by a line break (none if there is none).
+    leading_macro_end: u32 = none,
     lists: std.ArrayList(List) = .empty,
     // Expression parser cursor.
     cur: u32 = 0,
@@ -290,6 +296,20 @@ fn isTypeName(t: Tok) bool {
     };
     for (names) |w| if (std.mem.eql(u8, t.text, w)) return true;
     return false;
+}
+
+/// `NTSYSAPI T f(...)` or `SHSTDAPI_(T) f(...)`: an all-caps word (five
+/// characters or more) or macro call that starts the line and is followed
+/// by a name (clang-format's FunctionLikeOrFreestandingMacro).
+fn leadingMacroEnd(toks: []const Tok) u32 {
+    if (toks.len < 3 or toks[0].kind != .ident or toks[0].keyword) return none;
+    for (toks[0].text) |c| if (std.ascii.isLower(c)) return none;
+    var end: u32 = 1;
+    if (toks[1].isP("(") and toks[1].match != none) {
+        end = toks[1].match + 1;
+    } else if (toks[0].text.len < 5) return none;
+    if (end >= toks.len or toks[end].kind != .ident) return none;
+    return end;
 }
 
 fn annotate(l: *Line) Error!void {
@@ -1165,6 +1185,10 @@ const Indenter = struct {
         if (next.isP("{") and next.block == .block) {
             return if (cur.nesting == 0) st.first_indent else cs.indent;
         }
+        // After a leading macro (`NTSYSAPI`, `SHSTDAPI_(T)`) the rest starts
+        // where a new line would: clang-format splits such a macro off
+        // when it ends its line, so this is what a second pass gives.
+        if (k == ind.l.leading_macro_end) return st.first_indent;
         if ((cur.isP("}") or cur.isP("]")) and st.stack.len > 1) {
             if (ind.l.closesBlockOrBlockTypeList(k)) return st.stack[st.stack.len - 2].nested_block_indent;
             if (cur.match != none and t[cur.match].block == .braced) return st.stack[st.stack.len - 2].last_space;
@@ -1442,6 +1466,9 @@ const Indenter = struct {
             const b = try comment.breakLineComment(null, cur.norm, start, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
             penalty +|= b.penalty;
             st.column = b.end_col;
+            for (cur.section) |more| {
+                penalty +|= (try comment.breakLineComment(null, more, start, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character)).penalty;
+            }
         } else {
             if (cur.isString() and !cur.multiline and allow_break and s.break_string_literals and
                 s.column_limit > 0 and !ind.l.info.in_pp)
@@ -1679,6 +1706,7 @@ pub fn layout(arena: std.mem.Allocator, scratch: std.mem.Allocator, style: *cons
     // Very deep nesting is probably generated code: leave it.
     for (toks) |t| if (t.nesting > 50) return null;
     annotate(&line) catch return null;
+    line.leading_macro_end = leadingMacroEnd(toks);
     for (toks) |t| if (t.nesting > 50) return null;
     var ind: Indenter = .{ .l = &line, .s = style, .alloc = scratch };
     const out = try arena.alloc(Decision, toks.len);

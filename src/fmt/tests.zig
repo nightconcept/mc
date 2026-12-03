@@ -1517,3 +1517,49 @@ test "comment before an unbraced body" {
         \\
     );
 }
+
+test "line comment section moves with its trailing comment" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\void f(void) {
+        \\  if (opcode_nos == 0xa || opcode_nos == 0xb || opcode_nos == 0x8 || opcode_nos == 0x9) // cmp
+        \\    operands |= ENCODE_SET_CONDITION_CODES; // force S set, otherwise it's a
+        \\                                            // completely different instruction.
+        \\}
+        \\
+    ,
+        \\void f(void) {
+        \\  if (opcode_nos == 0xa || opcode_nos == 0xb || opcode_nos == 0x8 ||
+        \\      opcode_nos == 0x9)                    // cmp
+        \\    operands |= ENCODE_SET_CONDITION_CODES; // force S set, otherwise it's a
+        \\                                            // completely different instruction.
+        \\}
+        \\
+    );
+}
+
+test "leading macro before a function name" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\SHSTDAPI_(HINSTANCE) ShellExecuteA(HWND hwnd,LPCSTR lpOperation,LPCSTR lpFile,LPCSTR lpParameters,LPCSTR lpDirectory,INT nShowCmd);
+        \\_CRTIMP _purecall_handler __cdecl _set_purecall_handler(_purecall_handler _Handler);
+        \\
+    ,
+        \\SHSTDAPI_(HINSTANCE)
+        \\ShellExecuteA(HWND hwnd, LPCSTR lpOperation, LPCSTR lpFile, LPCSTR lpParameters,
+        \\              LPCSTR lpDirectory, INT nShowCmd);
+        \\_CRTIMP _purecall_handler __cdecl
+        \\_set_purecall_handler(_purecall_handler _Handler);
+        \\
+    );
+}
+
+test "pointer parameters after macro types" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\HPEN CreatePenIndirect(CONST LOGPEN *plpen);
+        \\extern int __cdecl fegetenv(fenv_t *envp);
+        \\
+    ,
+        \\HPEN CreatePenIndirect(CONST LOGPEN *plpen);
+        \\extern int __cdecl fegetenv(fenv_t *envp);
+        \\
+    );
+}

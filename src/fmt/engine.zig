@@ -96,6 +96,12 @@ const Tok = struct {
     /// A comment broken to fit the column limit: its rows, the first at the
     /// token's column and the others below it.
     pieces: ?[]const []const u8 = null,
+    /// A trailing line comment continued by the next `section` line
+    /// comments (clang-format's line comment section): they print below
+    /// it, at its column.
+    section: u32 = 0,
+    /// Printed as part of the trailing comment before it (`section`).
+    absorbed: bool = false,
 };
 
 const LineKind = enum { code, pp, comment, dead };
@@ -171,6 +177,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     e.resolveVerbatim();
     if (opts.lines) |r| e.restrictToLines(r);
     e.macroVerbatim();
+    e.lineCommentSections();
     try e.join();
     for (e.lines.items, 0..) |*l, k| {
         if (l.joined) continue;
@@ -1358,7 +1365,8 @@ const Engine = struct {
                 .ident => {
                     const w = e.text(j);
                     if (isKeyword(w) and !isTypeWord(w) and !std.mem.eql(u8, w, "__attribute__") and
-                        !std.mem.eql(u8, w, "__declspec") and !std.mem.eql(u8, w, "__extension__")) return false;
+                        !std.mem.eql(u8, w, "__declspec") and !std.mem.eql(u8, w, "__extension__") and
+                        !std.mem.eql(u8, w, "__cdecl") and !std.mem.eql(u8, w, "__stdcall")) return false;
                     words += 1;
                 },
                 .punct => {
@@ -1398,7 +1406,9 @@ const Engine = struct {
                 const pp_starts = pp == null or (e.kind(pp.?) == .ident and isTypeWord(e.text(pp.?))) or
                     (e.kind(pp.?) == .ident and (e.isW(pp.?, "struct") or e.isW(pp.?, "union") or e.isW(pp.?, "enum")));
                 if (top == .decl_lparen) {
-                    if (pp_starts or e.isP(pp.?, "(") or e.isP(pp.?, ",")) return .pointer;
+                    // `(CONST T *p)`: two words before `*` in a parameter
+                    // list are a type and a pointer declarator.
+                    if (pp_starts or e.isP(pp.?, "(") or e.isP(pp.?, ",") or e.kind(pp.?) == .ident) return .pointer;
                     return .binary;
                 }
                 if (stack.len == 0 and pp_starts) {
@@ -2001,7 +2011,7 @@ const Engine = struct {
                 continue;
             }
             if (e.toks[k].t.in_pp != e.toks[l.first].t.in_pp or e.toks[k].off) return false;
-            if (e.isComment(k) and e.toks[k].t.nl_before > 0) want = true;
+            if (e.isComment(k) and (e.toks[k].t.nl_before > 0 or e.toks[k].section > 0)) want = true;
             if (e.style.column_limit == 0 and e.toks[k].t.nl_before > 0) want = true;
         }
         if (!want and e.returnTypeBreaks(l)) want = true;
@@ -2039,7 +2049,12 @@ const Engine = struct {
                 .spaces = t.sp,
                 .nl_before = nl,
                 .orig_col = t.t.col,
-                .keyword = t.t.kind == .ident and isKeyword(e.text(k)),
+                .keyword = t.t.kind == .ident and isKeyword(e.text(k)) and !std.mem.eql(u8, e.text(k), "__cdecl") and !std.mem.eql(u8, e.text(k), "__stdcall"),
+                .section = if (t.section == 0) &.{} else blk: {
+                    const more = e.arena.alloc([]const u8, t.section) catch return false;
+                    for (more, k + 1..) |*m, j| m.* = comment.normalizeLine(e.arena, e.text(@intCast(j)), e.style.spaces_in_line_comment_prefix_min) catch return false;
+                    break :blk more;
+                },
             }) catch return false;
             idx.append(e.arena, k) catch return false;
         }
@@ -2595,13 +2610,44 @@ const Engine = struct {
     /// Breaks line comments that run past the column limit (ReflowComments).
     fn reflowComments(e: *Engine) Error!void {
         const s = e.style;
-        if (s.column_limit == 0 or !s.reflow_comments) return;
+        const breaking = s.column_limit > 0 and s.reflow_comments;
         for (e.toks, 0..) |*t, k| {
-            if (t.t.kind != .line_comment or t.verbatim or t.off or t.t.in_pp) continue;
-            const norm = try comment.normalizeLine(e.arena, e.text(@intCast(k)), s.spaces_in_line_comment_prefix_min);
-            if (t.col + textWidth(norm) <= s.column_limit) continue;
-            const b = try comment.breakLineComment(e.arena, norm, t.col, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
-            if (b.pieces.len > 1) t.pieces = b.pieces;
+            if (t.t.kind != .line_comment or t.verbatim or t.off or t.t.in_pp or t.absorbed) continue;
+            var pieces: std.ArrayList([]const u8) = .empty;
+            var broken = false;
+            for (k..k + 1 + t.section) |j| {
+                const norm = try comment.normalizeLine(e.arena, e.text(@intCast(j)), s.spaces_in_line_comment_prefix_min);
+                if (breaking and t.col + textWidth(norm) > s.column_limit) {
+                    const b = try comment.breakLineComment(e.arena, norm, t.col, s.column_limit, s.tab_width, s.penalty_break_comment, s.penalty_excess_character);
+                    if (b.pieces.len > 1) broken = true;
+                    try pieces.appendSlice(e.arena, b.pieces);
+                } else try pieces.append(e.arena, norm);
+            }
+            if (broken or t.section > 0) t.pieces = pieces.items;
+        }
+    }
+
+    /// A line comment on the line after a trailing line comment, at or
+    /// right of the start of that comment's row, continues it (clang-format's
+    /// continuesLineCommentSection): it moves with that comment.
+    fn lineCommentSections(e: *Engine) void {
+        var k: u32 = 1;
+        while (k < e.toks.len) : (k += 1) {
+            const t = e.toks[k];
+            if (t.t.kind != .line_comment or t.t.nl_before != 1 or t.verbatim or t.off or t.t.in_pp) continue;
+            var first = k - 1;
+            while (first > 0 and e.toks[first].absorbed) first -= 1;
+            const p = e.toks[first];
+            if (p.t.kind != .line_comment or p.t.nl_before > 0 or p.verbatim or p.off or p.t.in_pp or first == 0) continue;
+            // The first token of the trailing comment's row (or a `{` the
+            // comment follows).
+            var row = first;
+            while (row > 0 and e.toks[row].t.nl_before == 0 and !e.toks[row].t.esc_nl_before) row -= 1;
+            var min_col = e.toks[row].t.col + @intFromBool(e.toks[row].t.kind != .line_comment);
+            if (e.isP(first - 1, "{")) min_col = e.toks[first - 1].t.col + 1;
+            if (t.t.col < min_col) continue;
+            e.toks[k].absorbed = true;
+            e.toks[first].section += 1;
         }
     }
 
@@ -2664,7 +2710,7 @@ const Engine = struct {
         var prev_trailing = false;
         var k: u32 = 0;
         while (k < e.toks.len) : (k += 1) {
-            if (e.kind(k) == .eod) continue;
+            if (e.kind(k) == .eod or e.toks[k].absorbed) continue;
             const nl = e.outNewlines(k);
             newlines += nl;
             const trailing = e.isTrailingComment(k);
@@ -2732,8 +2778,12 @@ const Engine = struct {
         if (e.toks[k].pieces) |p| return textWidth(p[0]);
         const s = e.text(k);
         const line = if (std.mem.indexOfScalar(u8, s, '\n')) |n| s[0..n] else s;
-        // A line comment's trailing whitespace is not printed.
-        return textWidth(if (e.toks[k].t.kind == .line_comment) std.mem.trimEnd(u8, line, " \t\r") else line);
+        // A line comment is printed normalized (`//x` as `// x`, no
+        // trailing whitespace).
+        if (e.toks[k].t.kind == .line_comment) {
+            return textWidth(comment.normalizeLine(e.arena, line, e.style.spaces_in_line_comment_prefix_min) catch line);
+        }
+        return textWidth(line);
     }
 
     fn alignCommentRange(e: *Engine, start: usize, end: usize, column: u32) void {
@@ -2816,7 +2866,7 @@ const Engine = struct {
                 try out.appendNTimes(e.arena, '\n', t.nl);
                 break;
             }
-            if (t.t.kind == .eod) continue;
+            if (t.t.kind == .eod or t.absorbed) continue;
             const first_of_line = k == 0 or t.nl > 0 or e.isFirstOfLine(@intCast(k));
             if (first_of_line) {
                 if (k == 0) {
