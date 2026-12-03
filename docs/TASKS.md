@@ -9,6 +9,7 @@ what happened, not a living description.
 
 ## Done
 
+- [x] Native fmt phase 3, second part (wip/fmt3b): block-comment reflow incl. `ReflowComments: IndentOnly`, K&R parameter lines (pp/20.c), `}` comment rule, cast/declarator guesses, inline asm and `_Generic` colons, chained `?:`, APIENTRYP typedefs, comments in directives, harness crash/idempotence reporting; llvm 538→619/782 identical files. Exit (≥95%) not met: `#if` branch passes and statement expressions are the structural items left.
 - [x] Native `mc fmt` line breaker (phase 3, first part): ColumnLimit with penalty search, bin-packing, return-type breaks, string and line-comment splitting, `#if` breaking; byte-identical files vs clang-format 22 rose to 67-73% (from 41-58%), still ~7x faster.
 - [x] Added lint fix-its: `mc lint --fix` and LSP quick fixes/fix-all for macro-parentheses, braces-around-statements, else-after-return, suspicious-string-compare, suspicious-semicolon, duplicate-include and parentheses; token-identical to clang-tidy's fixes in most cases, re-compiled before writing.
 - [x] Replaced TinyCC's `bcheck.o` (-b) with a clean-room first-party bounds checker (fixes signal()/SIG_IGN crashes, invalid free, calloc overflow, never-fatal modes; MC_BOUNDS_* aliases; 5 more legacy -b tests on Windows, 2 on Linux); independent review clean.
