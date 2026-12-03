@@ -111,6 +111,8 @@ const BlockChars = struct {
                 continue;
             }
             if (std.ascii.isWhitespace(c)) continue;
+            // A line splice (a comment broken in a directive).
+            if (c == '\\' and it.i < it.s.len and (it.s[it.i] == '\n' or it.s[it.i] == '\r')) continue;
             if (it.line_start) {
                 it.line_start = false;
                 if (c == '*' and !(it.i < it.s.len and it.s[it.i] == '/')) continue;

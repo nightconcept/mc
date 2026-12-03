@@ -1778,3 +1778,68 @@ test "generic selections and empty lines in macro bodies" {
         \\
     );
 }
+
+test "block comments in directives break with escaped newlines" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#define ARM64_MUL_REG 0x1B000000U /* Base opcode, Rm/Rn/Rd must be filled in */
+        \\#if defined(SDL_VIDEO_DRIVER_MIR) /* no longer available, left for API/ABI compatibility. Remove in 2.1! */
+        \\#endif
+        \\#if defined(__MINGW32__) && defined(GL_NO_STDCALL) || defined(UNDER_CE) /* The generated DLLs by MingW with STDCALL are not compatible with the ones done by Microsoft compilers */
+        \\#endif
+        \\
+    ,
+        \\#define ARM64_MUL_REG 0x1B000000U /* Base opcode, Rm/Rn/Rd must be filled in   \
+        \\                                   */
+        \\#if defined(SDL_VIDEO_DRIVER_MIR) /* no longer available, left for API/ABI     \
+        \\                                     compatibility. Remove in 2.1! */
+        \\#endif
+        \\#if defined(__MINGW32__) && defined(GL_NO_STDCALL) ||                          \
+        \\    defined(                                                                   \
+        \\        UNDER_CE) /* The generated DLLs by MingW with STDCALL are not          \
+        \\                     compatible with the ones done by Microsoft compilers */
+        \\#endif
+        \\
+    );
+}
+
+test "block comments in directives with AlignEscapedNewlines Left" {
+    try expectFormat("{BasedOnStyle: LLVM, AlignEscapedNewlines: Left}",
+        \\#define ARM64_MUL_REG 0x1B000000U /* Base opcode, Rm/Rn/Rd must be filled in */
+        \\#if defined(SDL_VIDEO_DRIVER_MIR) /* no longer available, left for API/ABI compatibility. Remove in 2.1! */
+        \\#endif
+        \\#if defined(__MINGW32__) && defined(GL_NO_STDCALL) || defined(UNDER_CE) /* The generated DLLs by MingW with STDCALL are not compatible with the ones done by Microsoft compilers */
+        \\#endif
+        \\
+    ,
+        \\#define ARM64_MUL_REG 0x1B000000U /* Base opcode, Rm/Rn/Rd must be filled in \
+        \\                                   */
+        \\#if defined(SDL_VIDEO_DRIVER_MIR) /* no longer available, left for API/ABI \
+        \\                                     compatibility. Remove in 2.1! */
+        \\#endif
+        \\#if defined(__MINGW32__) && defined(GL_NO_STDCALL) ||                 \
+        \\    defined(                                                          \
+        \\        UNDER_CE) /* The generated DLLs by MingW with STDCALL are not \
+        \\                     compatible with the ones done by Microsoft compilers */
+        \\#endif
+        \\
+    );
+}
+
+test "block comments broken in macro definitions" {
+    try expectFormat("{BasedOnStyle: Google}",
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO12 529 /* DTP-rel. ADD imm. from 11:0. */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO12 529 /* DTP-rel. ADD imm. from 11:0.  */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO1 529 /* DTP-rel. ADD imm. from 11:0. more */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO1 529 /* DTP-rel. ADD imm. from 11:0. more words here and more words still and more */
+        \\
+    ,
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO12 529 /* DTP-rel. ADD imm. from 11:0. */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO12 529 /* DTP-rel. ADD imm. from 11:0. */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO1 \
+        \\  529 /* DTP-rel. ADD imm. from 11:0. more */
+        \\#define R_AARCH64_TLSLD_ADD_DTPREL_LO1                                         \
+        \\  529 /* DTP-rel. ADD imm. from 11:0. more words here and more words still and \
+        \\         more */
+        \\
+    );
+}

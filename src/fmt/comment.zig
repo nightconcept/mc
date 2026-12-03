@@ -240,6 +240,9 @@ pub const BlockParams = struct {
     limit: u32,
     /// Columns after the comment that cannot be broken from it.
     tail: u32 = 0,
+    /// In a directive: a `\` ending a line is not content (the rows get
+    /// theirs back when printed).
+    in_pp: bool = false,
     tab_width: u32,
     penalty_break: u32,
     penalty_excess: u32,
@@ -304,6 +307,7 @@ const BlockModel = struct {
             const prev = m.lines[i - 1];
             const prev_start = @intFromPtr(m.content[i - 1].ptr) - @intFromPtr(prev.ptr);
             var eop: usize = prev.len;
+            if (p.in_pp and eop > 0 and prev[eop - 1] == '\\') eop -= 1;
             while (eop > 0 and isBlankC(prev[eop - 1])) eop -= 1;
             m.content[i - 1] = prev[prev_start..@max(prev_start, eop)];
             const line = m.lines[i];

@@ -95,6 +95,9 @@ const Tok = struct {
     /// Spaces before the `\` that ends the row before this token (a
     /// line break inside a macro body); 0 = no backslash.
     esc: u32 = 0,
+    /// A block comment broken over rows in a directive: the column of the
+    /// `\` ending its rows (0: not in a directive).
+    esc_col: u32 = 0,
     /// A comment broken to fit the column limit: its rows, the first at the
     /// token's column and the others below it.
     pieces: ?[]const []const u8 = null,
@@ -2824,29 +2827,40 @@ const Engine = struct {
     /// AlignEscapedNewlines: the `\` ending each row of a macro laid out
     /// over several lines (clang-format's WhitespaceManager).
     fn alignEscapedNewlines(e: *Engine) void {
-        const s = e.style;
-        const mode = s.align_escaped_newlines;
         for (e.macros.items) |m| {
             if (e.lines.items[m.head].verbatim) continue;
             if (e.lines.items[m.first].joined) continue;
-            const first = e.lines.items[m.head].first;
-            const eod = e.lines.items[m.end - 1].end - 1;
-            var column: u32 = if (mode == .left or mode == .left_with_last_line) 0 else s.column_limit;
-            var k = first + 1;
-            while (k <= eod) : (k += 1) {
-                const last = k == eod;
-                if (!last and !e.rowStart(k)) continue;
-                const end = e.toks[k - 1].col + e.tokenWidth(k - 1);
-                if (!last or (mode == .left_with_last_line and (s.column_limit == 0 or end + 2 <= s.column_limit))) {
-                    column = @max(column, end + 2);
-                }
+            e.escapeRows(e.lines.items[m.head].first, e.lines.items[m.end - 1].end - 1);
+        }
+    }
+
+    /// Set the escaped newlines ending the rows of `[first, eod)`, a
+    /// directive broken over several rows (AlignEscapedNewlines), the rows
+    /// of a block comment broken in it included.
+    fn escapeRows(e: *Engine, first: u32, eod: u32) void {
+        const s = e.style;
+        const mode = s.align_escaped_newlines;
+        var column: u32 = if (mode == .left or mode == .left_with_last_line) 0 else s.column_limit;
+        var k = first + 1;
+        while (k <= eod) : (k += 1) {
+            const last = k == eod;
+            if (e.toks[k - 1].pieces != null and e.kind(k - 1) == .block_comment) {
+                // Rows of a broken comment but its last.
+                const t = e.toks[k - 1];
+                for (t.pieces.?[0 .. t.pieces.?.len - 1], 0..) |p, i| column = @max(column, e.pieceCol(k - 1, i) + textWidth(p) + 2);
             }
-            k = first + 1;
-            while (k < eod) : (k += 1) {
-                if (!e.rowStart(k)) continue;
-                const end = e.toks[k - 1].col + e.tokenWidth(k - 1);
-                e.toks[k].esc = if (mode == .dont_align or end + 1 > column) 1 else @max(1, column - end - 1);
+            if (!last and !e.rowStart(k)) continue;
+            const end = e.rowEnd(k - 1);
+            if (!last or (mode == .left_with_last_line and (s.column_limit == 0 or end + 2 <= s.column_limit))) {
+                column = @max(column, end + 2);
             }
+        }
+        k = first + 1;
+        while (k < eod) : (k += 1) {
+            if (e.toks[k].pieces != null and e.kind(k) == .block_comment) e.toks[k].esc_col = if (mode == .dont_align) 1 else @max(1, column -| 1);
+            if (!e.rowStart(k)) continue;
+            const end = e.rowEnd(k - 1);
+            e.toks[k].esc = if (mode == .dont_align or end + 1 > column) 1 else @max(1, column - end - 1);
         }
     }
 
@@ -2869,7 +2883,8 @@ const Engine = struct {
         const t = e.toks[k];
         const txt = e.text(k);
         const multi = std.mem.indexOfScalar(u8, txt, '\n') != null;
-        const limit: u32 = if (t.t.in_pp) 0 else s.column_limit;
+        // In a directive a comment's rows end in `\`: two columns less.
+        const limit: u32 = if (!t.t.in_pp or s.column_limit == 0) s.column_limit else s.column_limit -| 2;
         if (!multi and (limit == 0 or !s.reflow_always or t.col + textWidth(txt) <= limit)) return;
         const l = e.lines.items[t.line];
         const b = try comment.breakBlockComment(e.arena, txt, .{
@@ -2877,6 +2892,7 @@ const Engine = struct {
             .orig_col = t.t.col,
             .first_in_line = l.first == k and !l.joined,
             .limit = limit,
+            .in_pp = t.t.in_pp,
             .tab_width = s.tab_width,
             .penalty_break = s.penalty_break_comment,
             .penalty_excess = s.penalty_excess_character,
@@ -2935,29 +2951,33 @@ const Engine = struct {
     /// The escaped newlines of a directive the breaker broke over several
     /// rows, aligned like a macro's.
     fn alignBrokenDirectives(e: *Engine) void {
-        const s = e.style;
-        const mode = s.align_escaped_newlines;
-        for (e.broken_pp.items) |li| {
-            const l = e.lines.items[li];
+        lines: for (e.lines.items, 0..) |l, li| {
+            if (l.kind != .pp or l.joined or l.verbatim) continue;
             var eod = l.first + 1;
             while (eod < e.toks.len and e.toks[eod].t.kind != .eod) eod += 1;
-            var column: u32 = if (mode == .left or mode == .left_with_last_line) 0 else s.column_limit;
-            var k = l.first + 1;
-            while (k <= eod) : (k += 1) {
-                const last = k == eod;
-                if (!last and !e.rowStart(k)) continue;
-                const row_end = e.toks[k - 1].col + e.tokenWidth(k - 1);
-                if (!last or (mode == .left_with_last_line and (s.column_limit == 0 or row_end + 2 <= s.column_limit))) {
-                    column = @max(column, row_end + 2);
-                }
-            }
-            k = l.first + 1;
-            while (k < eod) : (k += 1) {
-                if (!e.rowStart(k)) continue;
-                const row_end = e.toks[k - 1].col + e.tokenWidth(k - 1);
-                e.toks[k].esc = if (mode == .dont_align or row_end + 1 > column) 1 else @max(1, column - row_end - 1);
-            }
+            var broken = std.mem.indexOfScalar(u32, e.broken_pp.items, @intCast(li)) != null;
+            if (!broken) for (l.first..eod) |j| if (e.toks[j].pieces != null and e.kind(@intCast(j)) == .block_comment) {
+                broken = true;
+            };
+            if (!broken) continue;
+            // Macros with a body of their own: alignEscapedNewlines.
+            for (e.macros.items) |m| if (m.head == li and !e.lines.items[m.first].joined) continue :lines;
+            e.escapeRows(l.first, eod);
         }
+    }
+
+    /// The column of row `i` of a token broken into pieces.
+    fn pieceCol(e: *const Engine, k: u32, i: usize) u32 {
+        const t = e.toks[k];
+        if (i == 0) return t.col;
+        return if (t.row_offs) |o| @intCast(@max(0, @as(i64, t.col) + o[i])) else t.col;
+    }
+
+    /// Where token `k` ends on its (last) row.
+    fn rowEnd(e: *const Engine, k: u32) u32 {
+        const t = e.toks[k];
+        if (t.pieces) |p| return e.pieceCol(k, p.len - 1) + textWidth(p[p.len - 1]);
+        return t.col + e.tokenWidth(k);
     }
 
     fn rowStart(e: *const Engine, k: u32) bool {
@@ -3221,6 +3241,13 @@ const Engine = struct {
                 for (pieces, 0..) |p, i| {
                     if (i > 0) {
                         while (out.items.len > 0 and out.items[out.items.len - 1] == ' ') out.items.len -= 1;
+                        if (t.esc_col > 0) {
+                            // In a directive.
+                            const end_col = row_col + textWidth(pieces[i - 1]);
+                            const pad: u32 = if (t.esc_col == 1 or end_col + 1 > t.esc_col) 1 else t.esc_col - end_col;
+                            try out.appendNTimes(e.arena, ' ', pad);
+                            try out.append(e.arena, '\\');
+                        }
                         try out.append(e.arena, '\n');
                         row_col = if (t.row_offs) |o| @intCast(@max(0, @as(i64, t.col) + o[i])) else t.col;
                         if (p.len > 0) try e.appendIndent(&out, t.level, row_col, 0);
