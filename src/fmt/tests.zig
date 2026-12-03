@@ -1756,3 +1756,25 @@ test "function pointer typedefs with a pointer macro" {
         \\
     );
 }
+
+test "generic selections and empty lines in macro bodies" {
+    try expectFormat("{BasedOnStyle: LLVM}",
+        \\#define V(x) _Generic((x), _Bool: vb, unsigned long long: vu, default: vd)
+        \\int g = _Generic(x, char: 1, default: 2);
+        \\#define R \
+        \\  REDIR(a) \
+        \\  \
+        \\  REDIR(b)
+        \\#define A(expr) extern void t(int[(expr) ? 1 : -1])
+        \\
+    ,
+        \\#define V(x) _Generic((x), _Bool: vb, unsigned long long: vu, default: vd)
+        \\int g = _Generic(x, char: 1, default: 2);
+        \\#define R                                                                      \
+        \\  REDIR(a)                                                                     \
+        \\                                                                               \
+        \\  REDIR(b)
+        \\#define A(expr) extern void t(int[(expr) ? 1 : -1])
+        \\
+    );
+}

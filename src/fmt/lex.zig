@@ -35,6 +35,8 @@ pub const Token = struct {
     ws_before: bool = false,
     /// A backslash-newline in the whitespace before this token.
     esc_nl_before: bool = false,
+    /// How many backslash-newlines.
+    esc_nls: u16 = 0,
     /// Column of the token start (tabs expanded) in the original.
     col: u32 = 0,
     /// Inside a preprocessor directive (`hash` and `eod` included).
@@ -83,6 +85,7 @@ pub fn tokenize(arena: std.mem.Allocator, src: []const u8, tab_width: u32) ![]To
     var nl: u32 = 0;
     var ws = false;
     var esc = false;
+    var esc_n: u16 = 0;
     // At the first token of a physical line (a `#` there starts a directive).
     var at_line_start = true;
     var in_pp = false;
@@ -109,15 +112,17 @@ pub fn tokenize(arena: std.mem.Allocator, src: []const u8, tab_width: u32) ![]To
                 line_start = i;
                 ws = true;
                 esc = true;
+                esc_n +|= 1;
             } else break;
         }
         const col = columnAfter(src[line_start..i], 0, tab_width);
         if (in_pp and (i >= src.len or src[i] == '\n')) {
-            try toks.append(arena, .{ .kind = .eod, .start = @intCast(i), .end = @intCast(i), .ws_before = ws, .esc_nl_before = esc, .col = col, .in_pp = true });
+            try toks.append(arena, .{ .kind = .eod, .start = @intCast(i), .end = @intCast(i), .ws_before = ws, .esc_nl_before = esc, .esc_nls = esc_n, .col = col, .in_pp = true });
             in_pp = false;
             pp_word = null;
             ws = false;
             esc = false;
+            esc_n = 0;
             continue;
         }
         if (i >= src.len) {
@@ -188,12 +193,14 @@ pub fn tokenize(arena: std.mem.Allocator, src: []const u8, tab_width: u32) ![]To
             .nl_before = nl,
             .ws_before = ws,
             .esc_nl_before = esc,
+            .esc_nls = esc_n,
             .col = col,
             .in_pp = in_pp,
         });
         nl = 0;
         ws = false;
         esc = false;
+        esc_n = 0;
         if (kind != .line_comment and kind != .block_comment) at_line_start = false;
         // A block comment can end on a later line.
         if (kind == .block_comment) {

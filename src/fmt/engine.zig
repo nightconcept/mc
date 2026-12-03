@@ -1267,6 +1267,9 @@ const Engine = struct {
                 if (ternary > 0) {
                     ternary -= 1;
                     t.role = .ternary_colon;
+                } else if (depth > 0 and stack[depth - 1].tok > first and e.isW(e.prevCode(first, stack[depth - 1].tok) orelse first, "_Generic")) {
+                    // `_Generic(x, int: a, default: b)`.
+                    t.role = .label_colon;
                 } else if (isAsmWord(e.text(e.nextCode(first)))) {
                     t.role = .asm_colon;
                 } else if (ctx == .record) {
@@ -2432,7 +2435,8 @@ const Engine = struct {
                 prev = e.lineGroupEnd(@intCast(li));
                 continue;
             }
-            const orig = t.t.nl_before;
+            // In a macro body the line breaks are escaped.
+            const orig = if (l.in_macro) t.t.nl_before + t.t.esc_nls else t.t.nl_before;
             if (prev == null) {
                 t.nl = if (s.keep_empty_lines_at_start_of_file) @min(orig, s.max_empty_lines_to_keep + 1) else 0;
                 // `nl` counts line breaks; for the first line it is the
@@ -3195,8 +3199,15 @@ const Engine = struct {
                     if (t.esc > 0) {
                         try out.appendNTimes(e.arena, ' ', t.esc);
                         try out.append(e.arena, '\\');
-                    }
-                    try out.appendNTimes(e.arena, '\n', @max(t.nl, 1));
+                        // Empty lines in a macro body keep their `\`, in
+                        // the same column.
+                        for (1..@max(t.nl, 1)) |_| {
+                            try out.append(e.arena, '\n');
+                            try out.appendNTimes(e.arena, ' ', col + t.esc);
+                            try out.append(e.arena, '\\');
+                        }
+                        try out.append(e.arena, '\n');
+                    } else try out.appendNTimes(e.arena, '\n', @max(t.nl, 1));
                 }
                 try e.appendIndent(&out, t.level, t.sp, 0);
                 col = t.sp;
