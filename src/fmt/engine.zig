@@ -163,6 +163,7 @@ pub fn format(arena: std.mem.Allocator, src: []const u8, style: Style, opts: Opt
     const toks = try arena.alloc(Tok, ltoks.len);
     for (ltoks, toks) |l, *t| t.* = .{ .t = l };
     var e: Engine = .{ .arena = arena, .src = src, .style = style, .toks = toks };
+    defer e.scratch.deinit();
     if (style.disable_format) return .{ .text = src };
     e.markOffRegions();
     try e.parse();
@@ -199,6 +200,8 @@ const Engine = struct {
     /// Directive lines (not macro bodies) the breaker broke: their rows
     /// end with an escaped newline.
     broken_pp: std.ArrayList(u32) = .empty,
+    /// The line breaker's search memory, reset for every line.
+    scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
     /// Parsing a macro body: its `eod` ends the input.
     in_macro: bool = false,
     /// Comment lines waiting for the level of the next code line.
@@ -2040,8 +2043,7 @@ const Engine = struct {
             }) catch return false;
             idx.append(e.arena, k) catch return false;
         }
-        var scratch_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-        defer scratch_state.deinit();
+        defer _ = e.scratch.reset(.{ .retain_with_limit = 4 << 20 });
         const info: breaker.LineInfo = .{
             .first_indent = indent,
             .level = l.level,
@@ -2049,7 +2051,7 @@ const Engine = struct {
             .in_pp = l.in_macro or l.kind == .pp,
             .multi_var = l.multi_var,
         };
-        const decisions = (breaker.layout(e.arena, scratch_state.allocator(), &e.style, bt.items, info) catch return false) orelse return false;
+        const decisions = (breaker.layout(e.arena, e.scratch.allocator(), &e.style, bt.items, info) catch return false) orelse return false;
         var over = false;
         var row_start = l.first;
         for (idx.items[1..], decisions[1..]) |tk, d| {
